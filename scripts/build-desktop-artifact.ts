@@ -48,6 +48,7 @@ import { resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Config from "effect/Config";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -2808,6 +2809,9 @@ export function resolveDesktopProductName(version: string): string {
     : (desktopPackageJson.productName ?? "T3 Code");
 }
 
+const ownerResourceConfigError = (message: string, cause?: unknown) =>
+  new Config.ConfigError(new ConfigProvider.SourceError({ message, cause }));
+
 export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   platform: typeof BuildPlatform.Type,
   target: string,
@@ -2833,20 +2837,25 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     if (Option.isSome(ownerDirectory)) {
       if (!path.isAbsolute(ownerDirectory.value)) {
         return yield* Effect.fail(
-          new Error("T3CODE_DESKTOP_OWNER_RESOURCES_DIR must be absolute."),
+          ownerResourceConfigError("T3CODE_DESKTOP_OWNER_RESOURCES_DIR must be absolute."),
         );
       }
       for (const name of ["local-instructions.md", "claude-tool-denials.json"]) {
         const from = path.join(ownerDirectory.value, name);
-        const stat = yield* Effect.tryPromise(() =>
-          NodeFSP.lstat(from).catch((error: NodeJS.ErrnoException) => {
-            if (error.code === "ENOENT") return undefined;
-            throw error;
-          }),
-        );
+        const stat = yield* Effect.tryPromise({
+          try: () =>
+            NodeFSP.lstat(from).catch((error: NodeJS.ErrnoException) => {
+              if (error.code === "ENOENT") return undefined;
+              throw error;
+            }),
+          catch: (cause) =>
+            ownerResourceConfigError(`Could not inspect owner resource: ${name}.`, cause),
+        });
         if (stat === undefined && name === "claude-tool-denials.json") continue;
         if (!stat?.isFile()) {
-          return yield* Effect.fail(new Error(`Expected a regular owner resource file: ${name}.`));
+          return yield* Effect.fail(
+            ownerResourceConfigError(`Expected a regular owner resource file: ${name}.`),
+          );
         }
         ownerResources.push({ from, to: `owner/${name}` });
       }
