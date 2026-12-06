@@ -644,6 +644,29 @@ it.layer(
     }),
   );
 
+  it.effect("reads and closes a terminal id only in its owning thread", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager();
+      const { threadId, terminalId, pid } = yield* manager.open(openInput());
+      const other = { threadId: "other-thread", terminalId };
+      expect((yield* manager.getSnapshot(other).pipe(Effect.flip))._tag).toBe(
+        "TerminalSessionLookupError",
+      );
+      yield* manager.close(other);
+      expect(yield* manager.getSnapshot({ threadId, terminalId })).toMatchObject({
+        status: "running",
+        pid,
+        exitCode: null,
+      });
+      yield* manager.close({ threadId, terminalId });
+      expect((yield* manager.getSnapshot({ threadId, terminalId }).pipe(Effect.flip))._tag).toBe(
+        "TerminalSessionLookupError",
+      );
+      yield* manager.open(openInput());
+      expect(ptyAdapter.spawnInputs).toHaveLength(2);
+    }),
+  );
+
   it.effect("keeps attach streams live when a terminal id is closed and reopened", () =>
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager();
