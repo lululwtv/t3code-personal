@@ -132,6 +132,8 @@ import {
   RpcClientId,
   EnvironmentAuthorizationError,
   ThreadId,
+  ServerSettingsError,
+  ProjectId,
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
   WS_METHODS,
@@ -279,6 +281,7 @@ import * as ProjectService from "./project/ProjectService.ts";
 import { threadWorkspaceRoot } from "./project/threadWorkspaceRoot.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
+import { canBindCoordinator } from "./coordinatorBindings.ts";
 import { mutateProjectWithClone } from "./project/ProjectMutation.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
@@ -3661,6 +3664,32 @@ export const layerWsRpc = (
             sparseResult,
             settingsDefaultsDigest,
           }) {
+            const invalidBinding = () =>
+              new ServerSettingsError({
+                settingsPath: config.settingsPath,
+                operation: "validate-coordinator",
+              });
+            const bindings = Object.entries(patch.projectMainThreadIds ?? {});
+            for (const [projectId, threadId] of [
+              ...bindings,
+              [undefined, patch.globalMainThreadId] as const,
+            ]) {
+              if (threadId == null) continue;
+              const shell = yield* threadManagement
+                .getThreadShell(threadId)
+                .pipe(Effect.mapError(invalidBinding));
+              if (
+                !canBindCoordinator(shell, projectId) ||
+                (projectId !== undefined &&
+                  Option.isNone(
+                    yield* projectService
+                      .getById(ProjectId.make(projectId))
+                      .pipe(Effect.mapError(invalidBinding)),
+                  ))
+              ) {
+                return yield* invalidBinding();
+              }
+            }
             const deviceHosts = patch.deviceHosts
               ? yield* remoteSshDeviceHosts(patch.deviceHosts).pipe(
                   Effect.provide(deviceHostContext),

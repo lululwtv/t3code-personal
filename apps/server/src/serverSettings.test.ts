@@ -11,6 +11,7 @@ import {
   SecretProviderId,
   ServerSettings,
   ServerSettingsPatch,
+  ThreadId,
   UsageLimitSourceConfig,
   UsageLimitSourceId,
   type SettingsSecretValue,
@@ -112,6 +113,22 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect("keeps the global role pinned until the bridge pairing is removed", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const clear = { globalMainThreadId: null };
+      const change = { globalMainThreadId: ThreadId.make("other") };
+      yield* service.start;
+      const synced = yield* service.updateSettings({ syncTelegramMain: ThreadId.make("paired") });
+      assert.equal(synced.globalMainThreadId, "paired");
+      for (const patch of [clear, change]) {
+        const error = yield* service.updateSettings(patch).pipe(Effect.flip);
+        assert.equal(error.operation, "telegram-main-pinned");
+      }
+      yield* service.updateSettings({ syncTelegramMain: null });
+      assert.equal((yield* service.updateSettings(change)).globalMainThreadId, "other");
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
   it.effect("persists and broadcasts model preferences to other connected clients", () =>
     Effect.scoped(
       Effect.gen(function* () {

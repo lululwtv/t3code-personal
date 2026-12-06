@@ -36,6 +36,7 @@ import { openThreadWorkspaceDialog, readCanMoveThreadWorkspace } from "../state/
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
+import { readCoordinatorBindings, useSaveCoordinator } from "../state/coordinatorBindings";
 import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
@@ -77,6 +78,7 @@ export function useThreadActionMenu(input: {
   readonly canShareWithGuest: boolean;
 }) {
   const { threadRef, projectCwd, onStartRename, onFind, canShareWithGuest } = input;
+  const saveCoordinator = useSaveCoordinator();
   const router = useRouter();
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -137,7 +139,9 @@ export function useThreadActionMenu(input: {
     };
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
+    const coordinatorBindings = readCoordinatorBindings(threadRef, thread.projectId);
     const items = buildThreadActionMenuItems({
+      ...(coordinatorBindings && { coordinatorBindings }),
       canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
       canTriage: threadTriagePermitted(threadRef.environmentId),
       canFind: onFind !== undefined,
@@ -205,6 +209,11 @@ export function useThreadActionMenu(input: {
         }
       };
       switch (action) {
+        case "global-main":
+        case "project-main":
+          if (coordinatorBindings)
+            await saveCoordinator(threadRef, thread.projectId, action, coordinatorBindings);
+          return;
         case "find":
           onFind?.(threadRef);
           return;

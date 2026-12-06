@@ -878,6 +878,31 @@ describe("ThreadSettlementServiceV2 worker", () => {
     }),
   );
 
+  it.effect("keeps the global and project mains visible when other idle threads settle", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const globalMain = makeThread("global-main");
+      const projectMain = makeThread("project-main");
+      const ordinary = makeThread("ordinary");
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([globalMain, projectMain, ordinary]),
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          sidebarAutoSettleAfterDays: 3,
+          globalMainThreadId: globalMain.id,
+          projectMainThreadIds: { [projectMain.projectId]: projectMain.id },
+        },
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
+          ordinary.id,
+        ]);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("does not auto-settle a thread whose terminal has an active subprocess", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));

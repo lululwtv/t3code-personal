@@ -871,6 +871,7 @@ export const make = Effect.gen(function* () {
     serverSettings.getSettings.pipe(
       Effect.flatMap(({ projectSettingsOverrides }) =>
         serverSettings.updateSettings({
+          projectMainThreadIds: { [projectId]: null },
           projectSettingsOverrides: {
             [projectId]: deletedProjectOverridePatch(projectSettingsOverrides[projectId]),
           },

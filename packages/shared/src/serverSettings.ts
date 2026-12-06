@@ -402,6 +402,10 @@ export function applyServerSettingsPatch(
     backgroundActivity,
     worktreeCleanup: worktreeCleanupPatch,
     // Merged per entry below; its `null` removals must not reach deepMerge.
+    discoverProjectMain,
+    retireCoordinatorThread,
+    syncTelegramMain,
+    projectMainThreadIds: requestedProjectMainPatch,
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
     secretProviders: secretProvidersPatch,
@@ -416,6 +420,33 @@ export function applyServerSettingsPatch(
     projectScriptOverrides: _legacyScripts,
     ...patchForMerge
   } = patch;
+  // Match the retired thread under the settings write lock. A newer assignment wins.
+  const explicitProjectMainPatch =
+    requestedProjectMainPatch ??
+    (retireCoordinatorThread
+      ? Object.fromEntries(
+          Object.entries(current.projectMainThreadIds)
+            .filter(([, threadId]) => threadId === retireCoordinatorThread)
+            .map(([projectId]) => [projectId, null]),
+        )
+      : undefined);
+  const projectMainPatch =
+    discoverProjectMain &&
+    !Object.hasOwn(current.projectMainThreadIds, discoverProjectMain.projectId) &&
+    !Object.hasOwn(current.clearedProjectMains, discoverProjectMain.projectId)
+      ? { [discoverProjectMain.projectId]: discoverProjectMain.threadId }
+      : explicitProjectMainPatch;
+  const clearedProjectMains = explicitProjectMainPatch
+    ? mergeSettingsEntries(
+        current.clearedProjectMains,
+        Object.fromEntries(
+          Object.entries(explicitProjectMainPatch).map(([id, threadId]) => [
+            id,
+            threadId === null ? (true as const) : null,
+          ]),
+        ),
+      )
+    : current.clearedProjectMains;
   const currentBackgroundActivity = normalizeServerBackgroundActivitySettings(current);
   const backgroundActivityPatch =
     backgroundActivityProfile !== undefined
@@ -506,6 +537,16 @@ export function applyServerSettingsPatch(
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
     ...next,
+    clearedProjectMains,
+    ...(retireCoordinatorThread === current.globalMainThreadId && !current.telegramMainPinned
+      ? { globalMainThreadId: null }
+      : {}),
+    ...(syncTelegramMain !== undefined
+      ? {
+          telegramMainPinned: syncTelegramMain !== null,
+          ...(syncTelegramMain === null ? {} : { globalMainThreadId: syncTelegramMain }),
+        }
+      : {}),
     favorites,
     providerModelPreferences: nextModelPreferences,
     ...(worktreeCleanupPatch === undefined
@@ -613,6 +654,14 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }
+      : {}),
+    ...(projectMainPatch !== undefined
+      ? {
+          projectMainThreadIds: mergeSettingsEntries(
+            current.projectMainThreadIds,
+            projectMainPatch,
+          ),
+        }
       : {}),
     ...(usageLimitSourcesPatch !== undefined
       ? {

@@ -284,13 +284,24 @@ const access = Effect.gen(function* () {
 export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
   t3_environment_read: McpToolAccess.reads(() =>
     Effect.gen(function* () {
-      const { descriptor, settings } = yield* access;
+      const { descriptor, settings, caller } = yield* access;
       const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
       return {
         environmentId: descriptor.environmentId,
         label: descriptor.label,
         serverVersion: descriptor.serverVersion,
         platform: descriptor.platform,
+        ...(caller && caller.id === current.globalMainThreadId
+          ? {
+              globalMainThreadId: current.globalMainThreadId,
+              projectMainThreadIds: current.projectMainThreadIds,
+            }
+          : caller && caller.id === current.projectMainThreadIds[caller.projectId]
+            ? {
+                globalMainThreadId: current.globalMainThreadId,
+                projectMainThreadIds: { [caller.projectId]: caller.id },
+              }
+            : {}),
         preferences: preferences(current),
         machine: yield* machine,
       };

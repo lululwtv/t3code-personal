@@ -31,6 +31,54 @@ import {
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 
+it("merges and clears coordinator assignments independently", () => {
+  const initial = applyServerSettingsPatch(
+    DEFAULT_SERVER_SETTINGS,
+    decodeServerSettingsPatch({
+      globalMainThreadId: "global",
+      projectMainThreadIds: { alpha: "first", beta: "second" },
+    }),
+  );
+  const changed = applyServerSettingsPatch(
+    initial,
+    decodeServerSettingsPatch({
+      globalMainThreadId: null,
+      projectMainThreadIds: { alpha: null, gamma: "third" },
+    }),
+  );
+  expect(changed.globalMainThreadId).toBeNull();
+  expect(changed.projectMainThreadIds).toEqual({ beta: "second", gamma: "third" });
+});
+
+it("retires only matching assignments and preserves the paired Telegram destination", () => {
+  const apply = (settings: ServerSettings, patch: unknown) =>
+    applyServerSettingsPatch(settings, decodeServerSettingsPatch(patch));
+  const bindings = apply(DEFAULT_SERVER_SETTINGS, {
+    globalMainThreadId: "old",
+    projectMainThreadIds: { a: "old", b: "replacement" },
+  });
+  const retired = apply(bindings, { retireCoordinatorThread: "old" });
+  expect(retired.globalMainThreadId).toBeNull();
+  expect(retired.projectMainThreadIds).toEqual({ b: "replacement" });
+  expect(retired.clearedProjectMains).toEqual({ a: true });
+  const pinned = apply(bindings, { syncTelegramMain: "old", projectMainThreadIds: { a: "new" } });
+  const replay = apply(pinned, { retireCoordinatorThread: "old" });
+  expect(replay.globalMainThreadId).toBe("old");
+  expect(replay.projectMainThreadIds).toEqual(pinned.projectMainThreadIds);
+});
+
+it("discovers the first project main once and preserves a later explicit clear", () => {
+  const apply = (settings: ServerSettings, patch: unknown) =>
+    applyServerSettingsPatch(settings, decodeServerSettingsPatch(patch));
+  const discovered = apply(DEFAULT_SERVER_SETTINGS, {
+    discoverProjectMain: { projectId: "one", threadId: "first" },
+  });
+  const retry = { discoverProjectMain: { projectId: "one", threadId: "second" } };
+  expect(apply(discovered, retry).projectMainThreadIds).toEqual({ one: "first" });
+  expect(
+    apply(apply(discovered, { projectMainThreadIds: { one: null } }), retry).projectMainThreadIds,
+  ).toEqual({});
+});
 const FOLDED_SERVER_SETTINGS = { ...DEFAULT_SERVER_SETTINGS, projectSettingsFolded: true };
 
 describe("fallbackTextGenerationModelSelection", () => {

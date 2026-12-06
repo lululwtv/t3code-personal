@@ -5,6 +5,8 @@ import { msg } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 
 export type ThreadActionMenuId =
+  | "global-main"
+  | "project-main"
   | "find"
   | "new-thread-on-branch"
   | "filter-by-project"
@@ -96,6 +98,11 @@ export function buildDraftActionMenuItems(
 }
 
 export interface ThreadActionMenuState {
+  readonly coordinatorBindings?: {
+    readonly pinned: boolean;
+    readonly global: boolean;
+    readonly project: boolean;
+  };
   readonly canOperate: boolean;
   /** Settle, snooze and their undo stay available until the host denies the operate scope. */
   readonly canTriage?: boolean;
@@ -184,6 +191,32 @@ export function buildThreadActionMenuItems(
             id: "new-thread-on-branch" as const,
             label: resolve(msg`New thread on ${{ branch: state.branch }}`),
             icon: "message-square-plus",
+          },
+        ]
+      : []),
+    ...(state.coordinatorBindings
+      ? [
+          {
+            id: "global-main" as const,
+            ...(state.coordinatorBindings.pinned
+              ? {
+                  disabled: true,
+                  detail: resolve(
+                    msg(
+                      "Change the Telegram bridge pairing and restart to choose another global main.",
+                    ),
+                  ),
+                }
+              : {}),
+            label: state.coordinatorBindings.global
+              ? resolve(msg("Clear global main"))
+              : resolve(msg("Set as global main")),
+          },
+          {
+            id: "project-main" as const,
+            label: state.coordinatorBindings.project
+              ? resolve(msg("Clear project main"))
+              : resolve(msg("Set as project main")),
           },
         ]
       : []),

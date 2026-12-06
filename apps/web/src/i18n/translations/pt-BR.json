@@ -23102,5 +23102,11 @@
     " concluídas"
   ],
   "e92b4f4d94d0df3b": "Tarefa sem título",
-  "f11f4ec1dc8b3d24": "O campo de mensagem do chat principal ainda não está pronto. Tente de novo quando o carregamento terminar."
+  "f11f4ec1dc8b3d24": "O campo de mensagem do chat principal ainda não está pronto. Tente de novo quando o carregamento terminar.",
+  "26c1c16107808242": "Remover a definição de chat principal do projeto",
+  "33a9ebd5f9018f57": "Remover a definição de chat principal global",
+  "416dd3500fe4577e": "Altere o pareamento da ponte do Telegram e reinicie o aplicativo para escolher outro chat principal global.",
+  "5d93267ca1f2a4be": "Definir como chat principal do projeto",
+  "68e309816ab50199": "O Codex não está disponível para o coordenador global.",
+  "ab737ce16006d5ff": "Definir como chat principal global"
 }

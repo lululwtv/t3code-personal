@@ -22801,5 +22801,11 @@
     " complete"
   ],
   "e92b4f4d94d0df3b": "Untitled task",
-  "f11f4ec1dc8b3d24": "The main chat composer is not ready. Try again when it has loaded."
+  "f11f4ec1dc8b3d24": "The main chat composer is not ready. Try again when it has loaded.",
+  "26c1c16107808242": "Clear project main",
+  "33a9ebd5f9018f57": "Clear global main",
+  "416dd3500fe4577e": "Change the Telegram bridge pairing and restart to choose another global main.",
+  "5d93267ca1f2a4be": "Set as project main",
+  "68e309816ab50199": "Codex is unavailable for the global coordinator.",
+  "ab737ce16006d5ff": "Set as global main"
 }

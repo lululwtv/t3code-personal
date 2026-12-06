@@ -23086,5 +23086,11 @@
     " completadas"
   ],
   "e92b4f4d94d0df3b": "Tarea sin título",
-  "f11f4ec1dc8b3d24": "El campo de mensaje del chat principal aún no está listo. Vuelve a intentarlo cuando termine de cargarse."
+  "f11f4ec1dc8b3d24": "El campo de mensaje del chat principal aún no está listo. Vuelve a intentarlo cuando termine de cargarse.",
+  "26c1c16107808242": "Quitar la designación de chat principal del proyecto",
+  "33a9ebd5f9018f57": "Quitar la designación de chat principal global",
+  "416dd3500fe4577e": "Cambia el emparejamiento del puente de Telegram y reinicia la aplicación para elegir otro chat principal global.",
+  "5d93267ca1f2a4be": "Establecer como chat principal del proyecto",
+  "68e309816ab50199": "Codex no está disponible para el coordinador global.",
+  "ab737ce16006d5ff": "Establecer como chat principal global"
 }

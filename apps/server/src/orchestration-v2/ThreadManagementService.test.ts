@@ -176,6 +176,51 @@ it.effect(
   },
 );
 
+it.effect.each([true, false])(
+  "validates the paired main's effective Codex provider (enabled=%s)",
+  (enabled) => {
+    const threadId = ThreadId.make("thread:thread-management:chokepoint");
+    const projectId = ProjectId.make("project:thread-management:chokepoint");
+    const previous = ProviderInstanceId.make("codex_work");
+    const codex = ProviderInstanceId.make("codex");
+    const dispatched: string[] = [];
+    const layer = layerDispatchChokepointTest(
+      ServerSettings.layerTest({
+        globalMainThreadId: threadId,
+        projectSettingsOverrides: {
+          [projectId]: {
+            providerInstances: {
+              [codex]: { enabled },
+              [previous]: { enabled: false },
+            },
+          },
+        },
+      }),
+    )(dispatched);
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      for (const explicit of [false, true]) {
+        const id = "paired-" + String(explicit);
+        const send = threads.dispatch({
+          type: "message.dispatch",
+          threadId,
+          commandId: CommandId.make(id),
+          messageId: MessageId.make(id),
+          text: "paired owner message",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+          ...(explicit ? { modelSelection: { instanceId: previous, model: "stale" } } : {}),
+        });
+        if (enabled) yield* send;
+        else expect(yield* Effect.flip(send)).toMatchObject({ projectId, instanceId: codex });
+      }
+      expect(dispatched.length).toBe(enabled ? 2 : 0);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
 it.effect(
   "a replay of an already-accepted command id dispatches despite the instance now being disabled",
   () => {

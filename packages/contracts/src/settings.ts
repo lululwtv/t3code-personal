@@ -1450,6 +1450,10 @@ export const ServerSettings = Schema.Struct({
   projectMainThreadIds: Schema.Record(ProjectId, ThreadId).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  clearedProjectMains: Schema.Record(ProjectId, Schema.Literal(true)).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  telegramMainPinned: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -2097,6 +2101,8 @@ export const ServerSettingsOperation = Schema.Literals([
   "write-secret-provider",
   "write-file",
   "prepare-directory",
+  "validate-coordinator",
+  "telegram-main-pinned",
   "write-managed-setting",
   "use-disallowed-provider",
 ]);
@@ -2122,6 +2128,11 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
   },
 ) {
   override get message(): string {
+    if (this.operation === "telegram-main-pinned")
+      return "Telegram pins the global main. Change the bridge pairing and restart to select another thread.";
+    if (this.operation === "validate-coordinator") {
+      return "Select an active local thread in the correct project.";
+    }
     if (this.operation === "write-managed-setting") {
       return `${this.managedSetting ?? "This setting"} is managed by ${this.managedBy ?? "your organization"} and cannot be changed.`;
     }
@@ -2154,6 +2165,13 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  retireCoordinatorThread: Schema.optionalKey(ThreadId),
+  discoverProjectMain: Schema.optionalKey(
+    Schema.Struct({ projectId: ProjectId, threadId: ThreadId }),
+  ),
+  syncTelegramMain: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  globalMainThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  projectMainThreadIds: Schema.optionalKey(Schema.Record(ProjectId, Schema.NullOr(ThreadId))),
   setModelFavorites: Schema.optionalKey(
     Schema.Array(Schema.Struct({ ...ModelFavorite.fields, favorite: Schema.Boolean })),
   ),
@@ -2361,7 +2379,15 @@ export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
 /** The theme service sets theme defaults after it validates them, so clients cannot. */
 export const ClientServerSettingsPatch = ServerSettingsPatch.mapFields(
-  Struct.omit(["defaultTheme", "defaultThemeSetAt", "defaultAppearance", "defaultAppearanceSetAt"]),
+  Struct.omit([
+    "retireCoordinatorThread",
+    "discoverProjectMain",
+    "syncTelegramMain",
+    "defaultTheme",
+    "defaultThemeSetAt",
+    "defaultAppearance",
+    "defaultAppearanceSetAt",
+  ]),
 );
 
 /** The host runs saved project scripts, some without anyone asking: on worktree creation and on settle. */
@@ -2418,7 +2444,11 @@ export function requiredScopesForServerSettingsPatch(
     ...(changesProviders ? [AuthProvidersManageScope] : []),
     ...(changesAccess ? [AuthAccessWriteScope] : []),
     // Saving a script is choosing a command for the host to run, wherever the patch carries it.
-    ...(carriesProjectScripts(patch) ? [AuthOrchestrationOperateScope] : []),
+    ...(carriesProjectScripts(patch) ||
+    patch.globalMainThreadId !== undefined ||
+    patch.projectMainThreadIds !== undefined
+      ? [AuthOrchestrationOperateScope]
+      : []),
   ];
 }
 

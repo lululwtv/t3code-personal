@@ -162,6 +162,13 @@ describe("getComposerReasoningStep", () => {
     });
   }
 
+  it("returns no change for either effort shortcut on the fixed coordinator model", () => {
+    for (const direction of [-1, 1] as const) {
+      expect(step({ effortLocked: true, direction })).toBeNull();
+      expect(step({ effortLocked: false, direction })).not.toBeNull();
+    }
+  });
+
   it("walks the catalog order, wrapping at both ends and keeping the other traits", () => {
     const models = modelWith([
       selectDescriptor("contextWindow", [

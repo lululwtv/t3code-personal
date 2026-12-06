@@ -1819,6 +1819,7 @@ const make = Effect.gen(function* () {
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
+    readonly roleDefault?: ModelSelection | null;
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
     readonly skipAgentModeRefusal?: boolean;
@@ -1897,16 +1898,23 @@ const make = Effect.gen(function* () {
       );
     }
 
-    const inheritedSelection = input.parent.thread.modelSelection;
+    const inheritedSelection =
+      input.roleDefault === undefined
+        ? input.parent.thread.modelSelection
+        : input.roleDefault?.instanceId === instanceId
+          ? input.roleDefault
+          : undefined;
     const requestedModel = input.target?.model;
     const antigravityTarget =
       requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
     const model =
       antigravityTarget?.model ??
       requestedModel ??
-      (instanceId === inheritedSelection.instanceId
+      (instanceId === inheritedSelection?.instanceId
         ? inheritedSelection.model
-        : provider.models[0]?.slug);
+        : ((input.roleDefault !== undefined
+            ? provider.models.find((candidate) => candidate.isDefault)?.slug
+            : undefined) ?? provider.models[0]?.slug));
     if (model === undefined) {
       return yield* failure(
         "model_unavailable",
@@ -1941,7 +1949,7 @@ const make = Effect.gen(function* () {
     }
 
     const inheritsOptions =
-      instanceId === inheritedSelection.instanceId &&
+      instanceId === inheritedSelection?.instanceId &&
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
     let options = inheritsOptions
@@ -3126,9 +3134,25 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      );
+      const coordinator =
+        settings.globalMainThreadId === parent.thread.id ||
+        settings.projectMainThreadIds[parent.thread.projectId] === parent.thread.id;
+      const roleDriver =
+        coordinator && !input.target && (input.role === "implementation" || input.role === "review")
+          ? ProviderDriverKind.make(input.role === "implementation" ? "codex" : "claudeAgent")
+          : undefined;
       const target = yield* resolveTargetRechecking({
         parent,
-        target: input.target,
+        target: roleDriver ? { driverKind: roleDriver } : input.target,
+        ...(roleDriver
+          ? {
+              roleDefault: resolveProjectSettings(settings, parent.thread.projectId).settings
+                .defaultModelSelection,
+            }
+          : {}),
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
