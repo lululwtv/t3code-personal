@@ -632,6 +632,8 @@ export const RunExecutionServiceV2Error = Schema.Union([
 export type RunExecutionServiceV2Error = typeof RunExecutionServiceV2Error.Type;
 
 export interface RunExecutionServiceV2StartRootRunInput {
+  readonly ownerInstructions?: string;
+  readonly claudeCustomHomeDisallowedTools?: readonly string[];
   readonly commandId: CommandId;
   readonly appThread: OrchestrationV2AppThread;
   readonly providerSessionId: ProviderSessionId;
@@ -2315,6 +2317,12 @@ export const layer: Layer.Layer<
           rootNodeId: input.rootNode.id,
           providerThread: input.providerThread,
           message: input.message,
+          ...(input.ownerInstructions === undefined
+            ? {}
+            : { ownerInstructions: input.ownerInstructions }),
+          ...(input.claudeCustomHomeDisallowedTools === undefined
+            ? {}
+            : { claudeCustomHomeDisallowedTools: input.claudeCustomHomeDisallowedTools }),
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),

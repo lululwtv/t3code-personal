@@ -47,7 +47,10 @@ import { ProviderOptionSelection, ProviderOptionSelectionValue } from "./model.t
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
-const OrchestratorMcpPrompt = TrimmedNonEmptyString.check(Schema.isMaxLength(120_000));
+export const ORCHESTRATOR_MCP_PROMPT_MAX_CHARS = 120_000;
+const OrchestratorMcpPrompt = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(ORCHESTRATOR_MCP_PROMPT_MAX_CHARS),
+);
 const OrchestratorMcpTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(512));
 export const OrchestratorMcpClientRequestId = TrimmedNonEmptyString.check(Schema.isMaxLength(256))
   .check(
@@ -170,8 +173,46 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+const OrchestratorMcpHandoverContext = Schema.Struct({
+  steering: OrchestratorMcpTitle,
+  commitments: Schema.NonEmptyArray(
+    Schema.Struct({
+      work: OrchestratorMcpTitle,
+      owner: OrchestratorMcpTitle,
+      nextStep: OrchestratorMcpTitle,
+      disposition: Schema.Literals([
+        "continue",
+        "pause",
+        "transfer",
+        "cancel",
+        "supersede",
+        "clarify",
+      ]),
+      basis: OrchestratorMcpTitle,
+    }),
+  ).check(Schema.isMaxLength(32)),
+}).annotate({
+  description:
+    "For a follow-up or handover, list the affected open commitments, including unpublished work, the named owner, next step and source for each disposition. Keep existing owners and pauses unless the user changes them. Send only context relevant to this child.",
+});
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
+  handoverContext: Schema.optional(OrchestratorMcpHandoverContext),
+  senderContext: Schema.optional(
+    Schema.Struct({
+      recipient: OrchestratorMcpTitle,
+      conversation: OrchestratorMcpTitle,
+      purpose: OrchestratorMcpTitle,
+      priorExchange: OrchestratorMcpTitle,
+      authorizationSource: OrchestratorMcpTitle,
+      stage: Schema.Literals(["first-ask", "follow-up"]),
+      wordingSource: Schema.Literals(["user-dictated", "assistant-draft", "compose"]),
+    }).annotate({
+      description:
+        "For an external message, pass the recipient, thread and source references the sender must verify. Use minimal context. This handoff does not grant permission.",
+    }),
+  ),
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
     Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
@@ -555,6 +596,7 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
+  handoverContext: Schema.optional(OrchestratorMcpHandoverContext),
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   message: OrchestratorMcpPrompt,

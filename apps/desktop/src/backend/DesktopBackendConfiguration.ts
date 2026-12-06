@@ -133,6 +133,10 @@ const nodeBinDirOf = (nodePath: string): string => {
 const backendChildEnvPatch = (): Record<string, string | undefined> =>
   Object.fromEntries(DESKTOP_BACKEND_ENV_NAMES.map((name) => [name, undefined]));
 
+// Read the live environment after login-shell discovery, matching the child's inherited environment.
+const hasOwnerInstructionsOverride = () =>
+  process.env.T3CODE_HOME !== undefined || process.env.T3CODE_OWNER_INSTRUCTIONS_FILE !== undefined;
+
 const getWslEnvEntryName = (entry: string): string => {
   const slashIndex = entry.indexOf("/");
   return slashIndex === -1 ? entry : entry.slice(0, slashIndex);
@@ -535,11 +539,29 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
   ): Effect.fn.Return<
     DesktopBackendManager.DesktopBackendStartConfig,
     never,
-    DesktopEnvironment.DesktopEnvironment | DesktopServerExposure.DesktopServerExposure
+    | DesktopEnvironment.DesktopEnvironment
+    | DesktopServerExposure.DesktopServerExposure
+    | FileSystem.FileSystem
   > {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
     const backendExposure = yield* serverExposure.backendConfig;
+    const fileSystem = yield* FileSystem.FileSystem;
+    let ownerInstructionsFile: string | undefined;
+    if (
+      environment.platform === "darwin" &&
+      environment.isPackaged &&
+      !environment.isDevelopment &&
+      !hasOwnerInstructionsOverride()
+    ) {
+      const candidate = environment.path.join(
+        environment.resourcesPath,
+        "owner",
+        "local-instructions.md",
+      );
+      const stat = yield* fileSystem.stat(candidate).pipe(Effect.orElseSucceed(() => null));
+      if (stat?.type === "File") ownerInstructionsFile = candidate;
+    }
 
     const bootstrap = {
       mode: "desktop" as const,
@@ -580,6 +602,9 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         ELECTRON_RUN_AS_NODE: "1",
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
+        ...(ownerInstructionsFile === undefined
+          ? {}
+          : { T3CODE_OWNER_INSTRUCTIONS_FILE: ownerInstructionsFile }),
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
       },
       extendEnv: true,
@@ -883,6 +908,7 @@ export const make = Effect.gen(function* () {
     }).pipe(
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
       Effect.provideService(DesktopServerExposure.DesktopServerExposure, serverExposure),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
     );
   });
 

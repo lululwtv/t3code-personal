@@ -313,6 +313,54 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }),
   );
 
+  it.effect("includes only named owner resources in opted-in mac builds", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const required = path.join(root, "local-instructions.md");
+      const optional = path.join(root, "claude-tool-denials.json");
+      yield* fs.writeFileString(path.join(root, "unrelated.txt"), "fixture");
+      const config = (platform: "mac" | "linux", directory: string | undefined) =>
+        createBuildConfig(
+          platform,
+          "dir",
+          "0.0.33-pr.8182.1",
+          false,
+          false,
+          undefined,
+          undefined,
+        ).pipe(
+          Effect.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env:
+                  directory === undefined ? {} : { T3CODE_DESKTOP_OWNER_RESOURCES_DIR: directory },
+              }),
+            ),
+          ),
+        );
+      const ownerResources = (build: Record<string, unknown>) =>
+        (build.extraResources as ReadonlyArray<{ from: string; to: string }>).filter(({ to }) =>
+          to.startsWith("owner/"),
+        );
+
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(config("mac", root))));
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(config("mac", "relative"))));
+      yield* fs.writeFileString(required, "fixture");
+      assert.deepEqual(ownerResources(yield* config("mac", root)), [
+        { from: required, to: "owner/local-instructions.md" },
+      ]);
+      yield* fs.writeFileString(optional, "[]");
+      assert.deepEqual(ownerResources(yield* config("mac", root)), [
+        { from: required, to: "owner/local-instructions.md" },
+        { from: optional, to: "owner/claude-tool-denials.json" },
+      ]);
+      assert.deepEqual(ownerResources(yield* config("mac", undefined)), []);
+      assert.deepEqual(ownerResources(yield* config("linux", root)), []);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("omits update feeds for pull request preview builds", () =>
     Effect.gen(function* () {
       const preview = yield* createBuildConfig(

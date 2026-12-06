@@ -17,6 +17,7 @@ import {
   ProjectUpdatePayload,
   ProjectId,
   OrchestratorMcpClientRequestId,
+  ORCHESTRATOR_MCP_PROMPT_MAX_CHARS,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   SourceControlCloneRepositoryInput,
@@ -157,7 +158,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
       }),
     ),
     message: Schema.optional(
-      Schema.String.check(Schema.isMaxLength(120000)).annotate({
+      Schema.String.check(Schema.isMaxLength(ORCHESTRATOR_MCP_PROMPT_MAX_CHARS)).annotate({
         description: "First prompt. Omit it and `attachments` for idle.",
       }),
     ),

@@ -7,6 +7,7 @@ import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
+import { validateRemotePrompt, withHandoverContext } from "../../delegatedTaskModes.ts";
 import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -194,6 +195,13 @@ const handlers = {
         const remote = yield* RemoteDelegation.RemoteDelegation;
         return yield* remote.followUp(scope, environmentId, input, sent);
       }),
+    // Linked sends use the old wire shape and keep that same text in the follow-up record.
+    ({ handoverContext, ...input }) =>
+      handoverContext === undefined
+        ? Effect.succeed(input)
+        : validateRemotePrompt(withHandoverContext(input.message, handoverContext)).pipe(
+            Effect.map((message) => ({ ...input, message })),
+          ),
   ),
   t3_thread_wait: McpToolAccess.reads((input) =>
     Effect.gen(function* () {

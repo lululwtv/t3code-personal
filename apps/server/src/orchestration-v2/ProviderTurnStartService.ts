@@ -31,6 +31,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Config from "effect/Config";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -40,6 +41,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
+import { ownerInstructionsApply, readOwnerInstructions } from "./OwnerInstructions.ts";
 import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
@@ -427,6 +429,13 @@ export const layer: Layer.Layer<
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const { stateDir } = yield* ServerConfig.ServerConfig;
+    const ownerInstructionsFallback = yield* Config.option(
+      Config.String("T3CODE_OWNER_INSTRUCTIONS_FILE"),
+    ).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    );
     const projects = yield* ProjectService.ProjectService;
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
@@ -1289,6 +1298,32 @@ export const layer: Layer.Layer<
       }
       const session = sessionResult.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      const ownerInstructionsResult = (yield* ownerInstructionsApply(
+        projection.thread,
+        providerMessage,
+        session.driver,
+        projectionStore.getThread,
+      ))
+        ? yield* Effect.result(
+            readOwnerInstructions(
+              fileSystem,
+              path,
+              stateDir,
+              ownerInstructionsFallback,
+              session.driver === "claudeAgent",
+            ),
+          )
+        : undefined;
+      if (ownerInstructionsResult?._tag === "Failure") {
+        yield* settleStartFailure({
+          signal: "invalid-owner-instructions",
+          title: "Owner configuration failed to load",
+          error: ownerInstructionsResult.failure,
+          message: ownerInstructionsResult.failure.message,
+        });
+        return;
+      }
+      const ownerInstructions = ownerInstructionsResult?.success;
       // A compaction carries no inline history, so with a full summary still pending the native
       // session holds none of the conversation: compacting it would summarize nothing.
       if (
@@ -2888,6 +2923,7 @@ export const layer: Layer.Layer<
         ? makeDeliverySession(session, startWithHandoffs)
         : session;
       return runExecution.startRootRun({
+        ...ownerInstructions,
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
         providerSessionId,

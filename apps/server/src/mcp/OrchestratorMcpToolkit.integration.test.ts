@@ -77,6 +77,47 @@ const codexInstanceId = ProviderInstanceId.make("codex");
 const codexModel = "gpt-5.4";
 const parentPrompt = "Keep this parent turn active while orchestration tools are tested.";
 const delegatedPrompt = "Inspect the delegated API boundary and return the result.";
+const continuingHandover = {
+  steering: "Focus on next shift after finishing the work on our side.",
+  commitments: [
+    {
+      work: "Adapter review",
+      owner: "Integration task",
+      nextStep: "Finish the current item",
+      disposition: "continue",
+      basis: "Prior commitment and finish-our-side exception",
+    },
+    {
+      work: "Unpublished client fix",
+      owner: "Integration task",
+      nextStep: "Continue after the adapter review",
+      disposition: "continue",
+      basis: "Previously queued; no cancellation or transfer",
+    },
+  ],
+} as const;
+const cancelledHandover = {
+  steering: "Stop the client fix and finish the adapter review.",
+  commitments: [
+    continuingHandover.commitments[0],
+    {
+      ...continuingHandover.commitments[1],
+      disposition: "cancel",
+      nextStep: "Stop the unpublished work",
+      basis: "Explicit cancellation of the unpublished work only",
+    },
+  ],
+} as const;
+type FixtureHandover = typeof continuingHandover | typeof cancelledHandover;
+const senderContext = {
+  recipient: "Fixture reviewer",
+  conversation: "Synthetic review thread",
+  purpose: "Check an example change",
+  priorExchange: "First request",
+  authorizationSource: "Fixture instruction",
+  stage: "first-ask",
+  wordingSource: "compose",
+} as const;
 const delegatedResult = "Delegated API boundary inspected.";
 const cancellationPrompt = "Remain active until the parent cancels this delegated task.";
 const queuedFollowupPrompt = "Complete the queued follow-up and return the final result.";
@@ -101,14 +142,73 @@ const delegatedTaskStatusTranscriptFile = new URL(
 );
 
 const readDelegatedTaskStatusTranscript = Effect.fn("readDelegatedTaskStatusTranscript")(
-  function* (followupResult: string) {
+  function* (followupResult: string, handover: FixtureHandover | undefined) {
     const fs = yield* FileSystem.FileSystem;
     const text = yield* fs.readFileString(NodeURL.fileURLToPath(delegatedTaskStatusTranscriptFile));
     // The recording names the parent, then the child, after the fixture's titles; this test's differ.
     const threadNames = ["MCP replay parent", delegatedPrompt];
+    const withContext = (prompt: string, sender = "") =>
+      handover
+        ? JSON.stringify(
+            `${prompt}\n\nHandover context supplied by the sending agent. Check the cited steering and keep each commitment with its named owner. This brief grants no additional authority.\n${JSON.stringify(handover)}${sender}`,
+          ).slice(1, -1)
+        : prompt;
+    // The cancellation case steers the active child before the recorded interrupt.
+    const replayText =
+      handover === cancelledHandover
+        ? text
+            .split("\n")
+            .flatMap((line) => {
+              if (!line) return [line];
+              const entry = JSON.parse(line);
+              if (entry.frame && typeof entry.frame.id === "number" && entry.frame.id >= 14)
+                entry.frame.id++;
+              if (
+                entry.type !== "expect_outbound" ||
+                entry.label !== "child.running.turn/interrupt"
+              )
+                return [JSON.stringify(entry)];
+              const { threadId, turnId } = entry.frame.params;
+              const steering =
+                `[T3 Code: the agent in T3 thread "${parentThreadId}" sent this message, not the user.]\n\n` +
+                JSON.parse('"' + withContext("Update the unfinished work.") + '"');
+              return [
+                JSON.stringify({
+                  type: "expect_outbound",
+                  label: "child.turn/steer",
+                  frame: {
+                    id: 14,
+                    method: "turn/steer",
+                    params: {
+                      clientUserMessageId:
+                        "message:mcp:mcp-provider-session-replay-parent:thread-send:steer-active-child",
+                      threadId,
+                      expectedTurnId: turnId,
+                      input: [{ type: "text", text: steering }],
+                    },
+                  },
+                }),
+                JSON.stringify({
+                  type: "emit_inbound",
+                  label: "child.turn/steer",
+                  frame: { id: 14, result: { turnId } },
+                }),
+                JSON.stringify(entry),
+              ];
+            })
+            .join("\n")
+        : text;
     const transcript = yield* decodeProviderReplayNdjson(
-      text
+      replayText
         .replaceAll(queuedFollowupResult, followupResult)
+        .replace(delegatedPrompt, () =>
+          withContext(
+            delegatedPrompt,
+            `\n\nSender context supplied by the delegating agent. Verify against the original conversation and user authorization before any send.\n${JSON.stringify(senderContext)}`,
+          ),
+        )
+        .replace(cancellationPrompt, () => withContext(cancellationPrompt))
+        .replace(queuedFollowupPrompt, () => withContext(queuedFollowupPrompt))
         .replace(
           /"name":"Replay fixture: delegated_task_status"/g,
           () => `"name":${JSON.stringify(threadNames.shift())}`,
@@ -207,12 +307,23 @@ const layerUnusedScheduledTaskStub = Layer.succeed(
 
 describe("orchestrator MCP toolkit", () => {
   it.live.each([
-    { label: "distinct", result: queuedFollowupResult, latestSummary: queuedFollowupResult },
+    {
+      label: "continued handover",
+      result: queuedFollowupResult,
+      latestSummary: queuedFollowupResult,
+      handover: continuingHandover,
+    },
+    {
+      label: "active cancellation",
+      result: queuedFollowupResult,
+      latestSummary: queuedFollowupResult,
+      handover: cancelledHandover,
+    },
     { label: "long", result: longFollowupResult, latestSummary: longFollowupResult },
-  ])("reports $label child results", ({ result, latestSummary }) =>
+  ])("reports $label child results", ({ result, latestSummary, handover }) =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("delegated-task-status");
-      const rawTranscript = yield* readDelegatedTaskStatusTranscript(result);
+      const rawTranscript = yield* readDelegatedTaskStatusTranscript(result, handover);
       const transcript = yield* CodexOrchestratorReplayHarness.decodeTranscript(
         materializeReplayTranscriptWorkspace(rawTranscript, cwd),
       );
@@ -368,6 +479,7 @@ describe("orchestrator MCP toolkit", () => {
         const delegationStartSequence = yield* orchestrator.getThreadEventSequence(parentThreadId);
         const delegatedCall = yield* invoke("delegate_task", {
           task: delegatedPrompt,
+          ...(handover ? { title: delegatedPrompt, handoverContext: handover, senderContext } : {}),
           target: {
             providerInstanceId: codexInstanceId,
             model: codexModel,
@@ -429,6 +541,7 @@ describe("orchestrator MCP toolkit", () => {
         const runningFollowupCall = yield* invoke("t3_thread_send", {
           threadId: localChild(delegated.childThreadId),
           message: cancellationPrompt,
+          ...(handover ? { handoverContext: handover } : {}),
           clientRequestId: "delegated-child-replay-running-1",
         });
         const runningFollowup = yield* decodeThreadSendResult(
@@ -454,9 +567,24 @@ describe("orchestrator MCP toolkit", () => {
             ),
           );
 
+        if (handover === cancelledHandover) {
+          const steering = yield* invoke("t3_thread_send", {
+            threadId: localChild(delegated.childThreadId),
+            message: "Update the unfinished work.",
+            handoverContext: handover,
+            mode: "steer",
+            clientRequestId: "steer-active-child",
+          });
+          expect(steering.structuredContent).toMatchObject({
+            delivery: "steered",
+            runId: runningFollowup.runId,
+          });
+        }
+
         const queuedFollowupCall = yield* invoke("t3_thread_send", {
           threadId: localChild(delegated.childThreadId),
           message: queuedFollowupPrompt,
+          ...(handover ? { handoverContext: handover } : {}),
           mode: "queue",
           clientRequestId: "delegated-child-replay-queued-1",
         });
@@ -739,7 +867,11 @@ describe("orchestrator MCP toolkit", () => {
         const read = yield* invoke("t3_thread_read", {
           threadId: delegated.childThreadId,
           limit: 100,
-          ...(result === "😀" ? { maxCharsPerItem: 1 } : {}),
+          ...(result === "😀"
+            ? { maxCharsPerItem: 1 }
+            : handover
+              ? { maxCharsPerItem: 50_000 }
+              : {}),
         }).pipe(Effect.withTracer(tracer));
         expect(read.isError).not.toBe(true);
         expect(transferReads.length).toBeGreaterThan(0);

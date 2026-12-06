@@ -1,3 +1,4 @@
+import { taskPrompt, withHandoverContext } from "../mcp/delegatedTaskModes.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -985,10 +986,36 @@ const seedParent = (
     });
   });
 
-const delegateToBox = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>) =>
+const fixtureHandover = {
+  steering: "Keep the fixture review with its current owner.",
+  commitments: [
+    {
+      work: "Fixture review",
+      owner: "Fixture reviewer",
+      nextStep: "Review the example suite",
+      disposition: "continue",
+      basis: "Fixture instruction",
+    },
+  ],
+} as const;
+const fixtureSender = {
+  recipient: "Fixture reviewer",
+  conversation: "Synthetic review thread",
+  purpose: "Verify the example",
+  priorExchange: "First request",
+  authorizationSource: "Fixture instruction",
+  stage: "first-ask",
+  wordingSource: "compose",
+} as const;
+
+const delegateToBox = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  withContext = false,
+) =>
   laptopEnv
     .call("delegate_task", {
       task: "Run the full suite on the box.",
+      ...(withContext ? { handoverContext: fixtureHandover, senderContext: fixtureSender } : {}),
       target: {
         environmentId: box.environmentId,
         providerInstanceId: instanceId,
@@ -1054,6 +1081,62 @@ const captureThreadReads = (nativeFetch: typeof globalThis.fetch) => {
   };
   return { reads, fetch };
 };
+
+it.effect("rejects a rendered remote prompt over the wire limit before delivery", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+
+      const fits = (rendered: string) => "x".repeat(120_000 - rendered.length + 1);
+      const contexts = { handoverContext: fixtureHandover, senderContext: fixtureSender };
+      const task = fits(taskPrompt({ task: "x", ...contexts }));
+      const launch = {
+        ...contexts,
+        target: {
+          environmentId: box.environmentId,
+          providerInstanceId: instanceId,
+          model: "gpt-5.4",
+        },
+      };
+      const oversizedLaunch = yield* a.call("delegate_task", { ...launch, task: task + "x" });
+      expect(oversizedLaunch.isError).toBe(true);
+      expect(JSON.stringify(oversizedLaunch.content)).toContain(
+        "Shorten the message or its context",
+      );
+      expect(yield* Ref.get(thread.launched)).toBeNull();
+
+      const acceptedLaunch = yield* a.call("delegate_task", { ...launch, task });
+      expect(acceptedLaunch.isError, JSON.stringify(acceptedLaunch.content)).toBe(false);
+      expect(yield* Ref.get(thread.message)).toBe(taskPrompt({ task, ...contexts }));
+      expect((yield* Ref.get(thread.message))?.length).toBe(120_000);
+
+      const message = fits(withHandoverContext("x", fixtureHandover));
+      const send = {
+        environmentId: box.environmentId,
+        threadId: (yield* Ref.get(thread.launched))!,
+        handoverContext: fixtureHandover,
+      };
+      const oversizedSend = yield* a.call("t3_thread_send", { ...send, message: message + "x" });
+      expect(oversizedSend.isError).toBe(true);
+      expect(JSON.stringify(oversizedSend.content)).toContain("Shorten the message or its context");
+      expect(yield* Ref.get(thread.sent)).toEqual([]);
+
+      const acceptedSend = yield* a.call("t3_thread_send", { ...send, message });
+      expect(acceptedSend.isError, JSON.stringify(acceptedSend.content)).toBe(false);
+      const delivered = withHandoverContext(message, fixtureHandover);
+      expect(delivered.length).toBe(120_000);
+      expect(yield* Ref.get(thread.sent)).toEqual([delivered]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("a task delegated to the box wakes the laptop's parent when it ends there", () =>
   Effect.scoped(
@@ -2219,7 +2302,10 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
       yield* a.remote.start();
       yield* linkTo(a.links, b, "full-access");
       yield* seedParent(a);
-      const delegated = yield* delegateToBox(a);
+      const delegated = yield* delegateToBox(a, true);
+      const launchedMessage = yield* Ref.get(thread.message);
+      expect(launchedMessage).toContain(JSON.stringify(fixtureHandover));
+      expect(launchedMessage).toContain(JSON.stringify(fixtureSender));
       yield* Ref.set(thread.reply, "All green.");
       yield* Ref.set(thread.status, "completed");
       yield* Deferred.succeed(thread.finished, undefined);
@@ -2262,14 +2348,18 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
         environmentId: box.environmentId,
         threadId: delegated.remoteChild.threadId,
         message: "Now run the slow suite too.",
+        handoverContext: fixtureHandover,
       });
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
       const followUp = sent.structuredContent as { taskId?: NodeId };
       expect(followUp.taskId, JSON.stringify(followUp)).toBeDefined();
+      const [delivered] = yield* Ref.get(thread.sent);
+      expect(delivered).toContain(JSON.stringify(fixtureHandover));
       const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
       expect(tasks.find((task) => task.id === followUp.taskId)).toMatchObject({
         runId: parentRunId,
         status: "running",
+        prompt: delivered,
       });
 
       // Its run there ends with its own reply, and the parent wakes for it.
@@ -2289,7 +2379,21 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
       );
       expect(Option.isSome(offered)).toBe(true);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  ).pipe(
+    Effect.provide(NodeHttpServer.layerTest),
+    Effect.provideServiceEffect(
+      FetchHttpClient.Fetch,
+      Effect.map(FetchHttpClient.Fetch, (nativeFetch): typeof globalThis.fetch => (input, init) => {
+        if (typeof init?.body === "string" && init.body.startsWith("{")) {
+          const request = JSON.parse(init.body);
+          if (request.params?.name === "t3_thread_send") {
+            expect(request.params.arguments).not.toHaveProperty("handoverContext");
+          }
+        }
+        return nativeFetch(input, init);
+      }),
+    ),
+  ),
 );
 
 it.effect("a parent stopped while the box is unreachable still stops its task there", () =>

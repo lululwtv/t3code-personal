@@ -627,6 +627,16 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     });
 
     const initialKey = ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(queryPolicy, overrides);
+    const ownerKey = (digest: string) =>
+      ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(
+        queryPolicy,
+        overrides,
+        undefined,
+        undefined,
+        digest,
+      );
+    assert.notEqual(ownerKey("initial"), initialKey);
+    assert.notEqual(ownerKey("updated"), ownerKey("initial"));
     const clearedKey = ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(
       queryPolicy,
       ClaudeAdapterV2.claudeMcpQueryOverrides({
@@ -741,6 +751,7 @@ describe("ClaudeAdapterV2 T3 tool instructions", () => {
     readonly mcp: boolean;
     readonly deviceToolsAvailable: boolean;
     readonly agentFeedback?: "off" | "on-request" | "auto";
+    readonly ownerInstructions?: string;
   }) =>
     ClaudeAdapterV2.makeClaudeQueryOptions({
       modelSelection: {
@@ -755,6 +766,9 @@ describe("ClaudeAdapterV2 T3 tool instructions", () => {
         : {}),
       deviceToolsAvailable: input.deviceToolsAvailable,
       agentFeedback: input.agentFeedback ?? "off",
+      ...(input.ownerInstructions === undefined
+        ? {}
+        : { ownerInstructions: input.ownerInstructions }),
       environment: {},
     });
   const append = (input: Parameters<typeof options>[0]) =>
@@ -797,6 +811,28 @@ describe("ClaudeAdapterV2 T3 tool instructions", () => {
     ]);
     assert.deepEqual(await subagentContext({ mcp: true, deviceToolsAvailable: false }), []);
     assert.deepEqual(await subagentContext({ mcp: false, deviceToolsAvailable: true }), []);
+    const ownerInstructions = "Synthetic owner instructions";
+    const ownerOnly = { mcp: false, deviceToolsAvailable: false, ownerInstructions };
+    assert.include(append(ownerOnly), ownerInstructions);
+    assert.deepEqual(await subagentContext(ownerOnly), [
+      {
+        hookSpecificOutput: {
+          hookEventName: "SubagentStart",
+          additionalContext: ownerInstructions,
+        },
+      },
+    ]);
+    assert.deepEqual(
+      await subagentContext({ ...ownerOnly, mcp: true, deviceToolsAvailable: true }),
+      [
+        {
+          hookSpecificOutput: {
+            hookEventName: "SubagentStart",
+            additionalContext: `${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n\n${ownerInstructions}`,
+          },
+        },
+      ],
+    );
     // A custom subagent can lack T3 tools even when this session has them.
     assert.notInclude(
       JSON.stringify(
@@ -3740,6 +3776,60 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       };
     });
   const makeWakeHarness = makeWakeHarnessWithOptions();
+
+  it.effect.each([
+    { customOrigin: true, owner: true, configured: true, expected: ["FixtureTool"] },
+    { customOrigin: false, owner: true, configured: true, expected: undefined },
+    { customOrigin: true, owner: true, configured: false, expected: undefined },
+    { customOrigin: true, owner: false, configured: true, expected: undefined },
+  ])(
+    "applies owner denials only for a custom origin ($customOrigin, $owner, $configured)",
+    (fixture) =>
+      Effect.gen(function* () {
+        const home = yield* FileSystem.FileSystem;
+        const directory = yield* home.makeTempDirectoryScoped({ prefix: "t3-claude-owner-" });
+        const path = yield* Path.Path;
+        const privateHome = path.join(directory, "runtime");
+        yield* home.makeDirectory(privateHome);
+        const harness = yield* makeWakeHarnessWithOptions({
+          settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath: privateHome },
+          runtimeHome: {
+            homePath: privateHome,
+            originHome: path.join(directory, fixture.customOrigin ? "custom" : ".claude"),
+            continuationGroupKey: "fixture-origin",
+            refresh: Effect.succeed("fixture-refresh"),
+          },
+          environment: { CLAUDE_CONFIG_DIR: privateHome },
+        }).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, directory),
+          Effect.provideService(HostProcess.Environment, {}),
+        );
+        yield* harness.runtime.startTurn({
+          ...makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-owner-tool-denials"),
+            text: "Fixture prompt",
+            attachments: [],
+          }),
+          ...(fixture.owner ? { ownerInstructions: "Fixture instructions" } : {}),
+          ...(fixture.configured
+            ? { claudeCustomHomeDisallowedTools: ["FixtureTool", "FixtureTool"] }
+            : {}),
+        });
+        assert.deepEqual(harness.getOpenedOptions()?.disallowedTools, fixture.expected);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
 
   describe("ClaudeAdapterV2 session title sync", () => {
     type TitleSyncHarness = Effect.Success<ReturnType<typeof makeWakeHarnessWithOptions>>;
