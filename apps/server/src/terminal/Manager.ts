@@ -204,6 +204,10 @@ export class TerminalManager extends Context.Service<
       options?: { readonly closeOnInterrupt?: boolean },
     ) => Effect.Effect<TerminalSessionSnapshot, TerminalError>;
 
+    readonly getSnapshot: (
+      input: TerminalObserveInput,
+    ) => Effect.Effect<TerminalSessionSnapshot, TerminalError>;
+
     readonly getShell: (input: TerminalObserveInput) => Effect.Effect<string, TerminalError>;
 
     /**
@@ -4816,6 +4820,11 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
   return TerminalManager.of({
     open,
+    getSnapshot: Effect.fn("terminal.getSnapshot")((input: TerminalObserveInput) =>
+      requireSession(input.threadId, input.terminalId).pipe(
+        Effect.map((session) => snapshot(session)),
+      ),
+    ),
     getShell,
     attachStream,
     attachOutputStream,
