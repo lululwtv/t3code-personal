@@ -1,7 +1,12 @@
 import type * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import { providerSessionDirectory } from "@t3tools/provider-core/server/pathExpansion";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
+  ProviderDriverKind,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
@@ -443,6 +448,23 @@ describe("openCodeUsageReader", () => {
         path.join(stateDir, "usage-opencode-cache-v1.json"),
       );
       assert.include(persisted, "msg-cache-1");
+      const managedDir = providerSessionDirectory(
+        stateDir,
+        ProviderDriverKind.make("opencode"),
+        ProviderInstanceId.make("opencode"),
+      );
+      yield* fileSystem.makeDirectory(managedDir, { recursive: true });
+      yield* fileSystem.rename(dbPath, path.join(managedDir, "opencode.db"));
+      const afterMove = yield* openCodeUsageReader
+        .scan(scanInput)
+        .pipe(
+          Effect.provideService(HostProcess.Environment, {}),
+          Effect.provideService(HostProcess.HomeDirectory, dir),
+        );
+      assert.equal(
+        afterMove.find((source) => source.dir === managedDir)?.files?.[0]?.records.length,
+        1,
+      );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

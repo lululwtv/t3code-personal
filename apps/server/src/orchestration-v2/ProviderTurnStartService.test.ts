@@ -2805,6 +2805,28 @@ effectIt.effect("fails the run without a retry when the provider needs sign-in",
   }),
 );
 
+effectIt.effect("keeps the original binding when a provider checkpoint is missing", () =>
+  Effect.gen(function* () {
+    const error = new ProviderAdapter.ProviderAdapterMissingCheckpointError({
+      driver: ProviderDriverKind.make("cursor"),
+      providerThreadId: ProviderThreadId.make("new-provider-thread"),
+    });
+    const harness = makeLocalCommandHarness({ text: "Continue", resumeFailure: error });
+    yield* Effect.exit(harness.start);
+    expect(harness.fallbackEnsureThread).not.toHaveBeenCalled();
+    expect(harness.startRootRun).not.toHaveBeenCalled();
+    const projection = harness.projection();
+    const binding = projection.providerThreads.at(-1);
+    expect(binding?.nativeThreadRef?.nativeId).toBe("native-resume-thread");
+    expect(binding?.status).not.toBe("error");
+    expect(projection.contextHandoffs).toEqual([]);
+    expect(projection.runs.at(-1)).toMatchObject({ status: "failed", startedAt: null });
+    expect(projection.turnItems).toMatchObject([
+      { type: "error", failure: { message: error.message } },
+    ]);
+  }),
+);
+
 effectIt.effect("fails the run instead of replacing a native thread another client holds", () =>
   Effect.gen(function* () {
     const detail = "This conversation is open in another Codex client.";

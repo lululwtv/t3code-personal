@@ -1,6 +1,7 @@
 import type { CodexSettings } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
+import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 
 import {
@@ -13,7 +14,7 @@ import {
 import type { UsageTokenTotals } from "@t3tools/contracts";
 
 import * as CodexUsageHistory from "../../usage/CodexUsageHistory.ts";
-import { resolveCodexHomeLayout } from "./CodexHomeLayout.ts";
+import { resolveCodexHomeLayout, resolveCodexRuntimeHome } from "./CodexHomeLayout.ts";
 
 const TokenCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const CodexTokenUsage = Schema.Struct({
@@ -525,7 +526,7 @@ export const codexUsageFormat: TranscriptUsageFormat<CodexScanState> = {
 
 export const codexUsageReader: ProviderUsageReader<
   CodexSettings,
-  Path.Path | CodexUsageHistory.CodexUsageHistory
+  FileSystem.FileSystem | Path.Path | CodexUsageHistory.CodexUsageHistory
 > = {
   kind: "transcripts",
   provider: "codex",
@@ -557,7 +558,12 @@ export const codexUsageReader: ProviderUsageReader<
     }
     return speeds;
   }),
-  directories: Effect.fn("codexUsageReader.directories")(function* ({ config, environment }) {
+  directories: Effect.fn("codexUsageReader.directories")(function* ({
+    instanceId,
+    stateDir,
+    config,
+    environment,
+  }) {
     if (config === undefined) return [];
     const path = yield* Path.Path;
     const environmentHome = environment.CODEX_HOME?.trim();
@@ -566,6 +572,13 @@ export const codexUsageReader: ProviderUsageReader<
         ? { ...config, homePath: environmentHome }
         : config,
     );
-    return [{ dir: path.resolve(layout.sharedHomePath, "sessions") }];
+    const directories = [{ dir: path.resolve(layout.sharedHomePath, "sessions") }];
+    if (stateDir) {
+      const runtime = yield* resolveCodexRuntimeHome(stateDir, instanceId, config, environment);
+      const dir = path.resolve(runtime.effectiveHomePath, "sessions");
+      const fs = yield* FileSystem.FileSystem;
+      if (yield* fs.exists(dir).pipe(Effect.orElseSucceed(() => false))) directories.push({ dir });
+    }
+    return directories;
   }),
 };

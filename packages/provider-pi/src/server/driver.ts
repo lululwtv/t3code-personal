@@ -1,5 +1,6 @@
 // User-wide ~/.pi/agent state makes continuation identity use default instance grouping.
-import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
+import { providerSessionDirectory } from "@t3tools/provider-core/server/pathExpansion";
+import { ProviderDriverKind } from "@t3tools/contracts";
 import { PiSettings } from "../settings.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -26,7 +27,7 @@ import {
   type ProviderDriver,
   type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
-import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
+import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import {
   makeCachedProviderMaintenanceResolution,
@@ -58,23 +59,9 @@ export type PiDriverEnv =
   | ProviderLatestVersions.ProviderLatestVersions
   | Path.Path;
 
-const withInstanceIdentity =
-  (input: {
-    readonly instanceId: ProviderInstance["instanceId"];
-    readonly displayName: string | undefined;
-    readonly accentColor: string | undefined;
-    readonly continuationGroupKey: string;
-  }) =>
-  (snapshot: ServerProviderDraft): ServerProvider => ({
-    ...snapshot,
-    instanceId: input.instanceId,
-    driver: DRIVER_KIND,
-    ...(input.displayName ? { displayName: input.displayName } : {}),
-    ...(input.accentColor ? { accentColor: input.accentColor } : {}),
-    continuation: { groupKey: input.continuationGroupKey },
-  });
+type PiUsageEnv = Path.Path | FileSystem.FileSystem;
 
-export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, Path.Path> = {
+export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageEnv> = {
   driverKind: DRIVER_KIND,
   metadata: {
     displayName: "Pi",
@@ -105,6 +92,8 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, Path.Path> = {
       instanceId,
     });
     const stampIdentity = withInstanceIdentity({
+      driverKind: DRIVER_KIND,
+      localSessionDirectory: providerSessionDirectory(host.paths.stateDir, DRIVER_KIND, instanceId),
       instanceId,
       displayName,
       accentColor,

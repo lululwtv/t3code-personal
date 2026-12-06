@@ -824,6 +824,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
               operation: input.operation,
               ...(input.agentId === undefined ? {} : { agentId: input.agentId }),
               ...(input.storeCwd === undefined ? {} : { storeCwd: input.storeCwd }),
+              ...(input.stateRoot === undefined ? {} : { stateRoot: input.stateRoot }),
               options: input.options,
               threadId: input.threadId,
               providerSessionId: input.providerSessionId,

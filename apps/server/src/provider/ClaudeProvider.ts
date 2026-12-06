@@ -207,21 +207,23 @@ function apiProviderAuthMetadata(
   return apiProvider === "bedrock" ? { type: "bedrock", label: "Amazon Bedrock" } : undefined;
 }
 
-/** Probe completion only proves Claude started. Only tokenSource: "none" disproves auth. */
+const decodeAuthStatus = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ loggedIn: Schema.Boolean })),
+);
 function claudeAuthStatus(
   capabilities: Pick<
     ClaudeCapabilitiesProbe,
     "email" | "subscriptionType" | "tokenSource" | "apiKeySource" | "apiProvider"
   >,
-): "authenticated" | "unauthenticated" {
+): "authenticated" | "unauthenticated" | "unknown" {
   if (capabilities.apiProvider !== undefined && capabilities.apiProvider !== "firstParty") {
     return "authenticated";
   }
-  if (capabilities.tokenSource !== "none") return "authenticated";
-  // API keys can authenticate with tokenSource: none; also check key and account fields.
-  return hasApiKey(capabilities.apiKeySource) || capabilities.email || capabilities.subscriptionType
-    ? "authenticated"
-    : "unauthenticated";
+  if (capabilities.tokenSource && capabilities.tokenSource !== "none") return "authenticated";
+  if (hasApiKey(capabilities.apiKeySource)) return "authenticated";
+  // A profile can retain account labels after its Keychain login was removed.
+  if (capabilities.email || capabilities.subscriptionType) return "unknown";
+  return capabilities.tokenSource === "none" ? "unauthenticated" : "unknown";
 }
 
 // Bedrock initialization includes backend startup and awsAuthRefresh, taking longer than first-party auth.
@@ -832,7 +834,25 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     resolvedEnvironment.ANTHROPIC_BASE_URL;
   const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
   const endpoint = customApiEndpoint ? URL.parse(baseUrl?.trim() ?? "")?.origin : undefined;
-  if (!customApiEndpoint && claudeAuthStatus(capabilities) === "unauthenticated") {
+  let status = customApiEndpoint ? "authenticated" : claudeAuthStatus(capabilities);
+  if (status === "unknown") {
+    const verified = yield* runClaudeCommand(
+      claudeSettings,
+      ["auth", "status", "--json"],
+      resolvedEnvironment,
+      cwd,
+    ).pipe(
+      Effect.timeout(DEFAULT_TIMEOUT_MS),
+      Effect.map(({ stdout, code }): ReturnType<typeof claudeAuthStatus> => {
+        const auth = Option.getOrUndefined(decodeAuthStatus(stdout));
+        if (auth?.loggedIn === false) return "unauthenticated";
+        return code === 0 && auth?.loggedIn ? "authenticated" : "unknown";
+      }),
+      Effect.orElseSucceed(() => "unknown" as const),
+    );
+    status = verified;
+  }
+  if (status !== "authenticated") {
     const path = yield* Path.Path;
     const configDir = (yield* makeClaudeEnvironment(claudeSettings, resolvedEnvironment))
       .CLAUDE_CONFIG_DIR;
@@ -847,12 +867,14 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       probe: {
         installed: true,
         version: parsedVersion,
-        status: "error",
-        auth: { status: "unauthenticated" },
+        status: status === "unknown" ? "warning" : "error",
+        auth: { status: status === "unknown" ? "unknown" : "unauthenticated" },
         message:
-          configDir === undefined
-            ? "Claude Code is not signed in. Sign in to Claude Code in this provider's settings, or run `claude auth login`, then try again."
-            : claudeSignedOutMessage({ configDir, cwd: path.resolve(cwd ?? ".") }),
+          status === "unknown"
+            ? "Claude Code could not verify this provider’s sign-in."
+            : configDir === undefined
+              ? "Claude Code is not signed in. Sign in to Claude Code in this provider's settings, or run `claude auth login`, then try again."
+              : claudeSignedOutMessage({ configDir, cwd: path.resolve(cwd ?? ".") }),
       },
     });
   }

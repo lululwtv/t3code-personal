@@ -1,3 +1,4 @@
+import { providerSessionDirectory } from "@t3tools/provider-core/server/pathExpansion";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as NodeURL from "node:url";
@@ -68,7 +69,10 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
-import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
+import {
+  missingOpenCodeSessionMessage,
+  readableProviderErrorMessage,
+} from "../providerErrorMessage.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -5247,7 +5251,24 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           if (threadInput.runtimePolicy !== undefined) {
             yield* readModelsOnce(threadInput.runtimePolicy.cwd);
           }
-          const native = yield* client.session.get({ sessionID: Session.ID.make(sessionId) });
+          const native = yield* client.session.get({ sessionID: Session.ID.make(sessionId) }).pipe(
+            Effect.mapError((cause) =>
+              cause._tag === "SessionNotFoundError" && !connection.external
+                ? new ProviderAdapter.ProviderAdapterMissingCheckpointError({
+                    detail: missingOpenCodeSessionMessage(
+                      2,
+                      sessionId,
+                      paths.join(
+                        providerSessionDirectory(host.paths.stateDir, driver, instanceId),
+                        "opencode.db",
+                      ),
+                    ),
+                    driver,
+                    providerThreadId: threadInput.providerThread.id,
+                  })
+                : cause,
+            ),
+          );
           const providerThread: OrchestrationV2ProviderThread = {
             ...threadInput.providerThread,
             providerSessionId: input.providerSessionId,

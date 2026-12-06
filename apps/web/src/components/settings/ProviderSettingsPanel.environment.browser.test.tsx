@@ -249,6 +249,19 @@ async function setup() {
 }
 
 describe("EnvironmentProviderSettings routing", () => {
+  it("shows the reported session directory and handles providers without one", async () => {
+    await setup();
+    const directory = "/fixture/t3/userdata/providers/codex";
+    await setProviders([{ ...provider(), localSessionDirectory: directory }]);
+    await using _screen = await render(panel({ targetInstanceId: codexId }));
+    await expect.element(page.getByText(directory, { exact: true })).toBeVisible();
+    await setProviders([provider()]);
+    await expect
+      .element(page.getByText("This provider may also save sessions", { exact: false }))
+      .toBeVisible();
+    await expect.element(page.getByText(directory, { exact: true })).not.toBeInTheDocument();
+  });
+
   it("does not substitute another account when the requested instance was removed", async () => {
     await setup();
     await setProviders([provider()]);

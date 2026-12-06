@@ -527,7 +527,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
             [ProviderInstanceId.make("codex")]: {
               driver: ProviderDriverKind.make("codex"),
               environment: [{ name: "CODEX_HOME", value: codexEnvironmentHome, sensitive: false }],
-              config: {},
+              config: { setupMode: "existing", shadowHomePath: path.join(codexHomePath, "shadow") },
             },
             [ProviderInstanceId.make("pi")]: {
               driver: ProviderDriverKind.make("pi"),

@@ -2,7 +2,9 @@ import type { ClaudeSettings } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import * as FileSystem from "effect/FileSystem";
+import { makeClaudeContinuationGroupKey, resolveClaudeHomePath } from "./ClaudeHome.ts";
+import { resolveClaudeRuntimeHome } from "./ClaudeRuntimeHome.ts";
 import {
   parseTimestampMs,
   tokenCount,
@@ -10,7 +12,6 @@ import {
   type TranscriptUsageFormat,
   type UsageRecord,
 } from "@t3tools/provider-core/server/usage";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 
 // Claude Code uses this model for local placeholders that never reached the API.
 export const CLAUDE_SYNTHETIC_MODEL = "<synthetic>";
@@ -119,6 +120,7 @@ function parseClaudeRecord(parsed: unknown): readonly UsageRecord[] {
 }
 
 export const claudeUsageFormat: TranscriptUsageFormat<void> = {
+  sharedSessionsAcrossFiles: true,
   selectFields: {
     type: true,
     timestamp: true,
@@ -132,18 +134,36 @@ export const claudeUsageFormat: TranscriptUsageFormat<void> = {
   parseProjected: (projected) => parseClaudeRecord(projected),
 };
 
-export const claudeUsageReader: ProviderUsageReader<ClaudeSettings, Path.Path> = {
+export const claudeUsageReader: Extract<
+  ProviderUsageReader<ClaudeSettings, Path.Path | FileSystem.FileSystem>,
+  { kind: "transcripts" }
+> = {
   kind: "transcripts",
   provider: "claude",
   format: claudeUsageFormat,
-  directories: Effect.fn("claudeUsageReader.directories")(function* ({ config, environment }) {
+  directories: Effect.fn("claudeUsageReader.directories")(function* ({
+    config,
+    environment,
+    stateDir,
+    instanceId,
+  }) {
     if (config === undefined) return [];
     const path = yield* Path.Path;
-    const homeDirectory = yield* HostProcess.HomeDirectory;
-    const configured = config.homePath.trim();
-    const home = configured
-      ? expandHomePath(configured, homeDirectory)
-      : environment.CLAUDE_CONFIG_DIR?.trim() || path.join(homeDirectory, ".claude");
-    return [{ dir: path.resolve(home, "projects") }];
+    const origin = yield* resolveClaudeHomePath(config, environment);
+    const directories = [{ dir: path.join(origin, "projects") }];
+    if (stateDir) {
+      const group = yield* makeClaudeContinuationGroupKey(config, environment);
+      const dir = path.join(resolveClaudeRuntimeHome(stateDir, instanceId, group), "projects");
+      const fs = yield* FileSystem.FileSystem;
+      if (
+        yield* fs.stat(dir).pipe(
+          Effect.map((info) => info.type === "Directory"),
+          Effect.orElseSucceed(() => false),
+        )
+      ) {
+        directories.push({ dir });
+      }
+    }
+    return directories;
   }),
 };

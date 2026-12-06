@@ -144,6 +144,7 @@ const makeOpenCode2ProjectInstance = (
       { serverUrl: "http://127.0.0.1:4096", serverPassword: "secret" },
       server,
     );
+    assert.isUndefined((yield* instance.snapshot.getSnapshot).localSessionDirectory);
     const ready = yield* instance.snapshot.streamChanges.pipe(
       Stream.filter((snapshot) => snapshot.status === "ready"),
       Stream.take(1),
@@ -162,19 +163,34 @@ const makeOpenCode2ProjectInstance = (
   });
 
 it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
-  it.effect("never starts a 1.x server for an OpenCode 2 instance", () =>
-    Effect.gen(function* () {
-      serverStarts.length = 0;
-      const instance = yield* create({}, noHttp);
-      yield* Effect.flip(
-        instance.textGeneration.generateThreadTitle({
-          cwd: process.cwd(),
-          message: "hello",
-          modelSelection: { instanceId: instance.instanceId, model: "opencode/big-pickle" },
-        }),
-      );
-      assert.deepStrictEqual(serverStarts, ["start"]);
-    }),
+  it.effect.each(["1.14.20", "opencode v2.0.18"])(
+    "starts OpenCode %s against the reported T3 session directory",
+    (version) =>
+      Effect.gen(function* () {
+        serverStarts.length = 0;
+        let database: string | undefined;
+        const instance = yield* create({}, noHttp).pipe(
+          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
+            ...openCode2Runtime,
+            runOpenCodeCommand: () => Effect.succeed({ stdout: version, stderr: "", code: 0 }),
+            startOpenCodeServerProcess: (input) => {
+              database = input.environment?.OPENCODE_DB;
+              return reachedServer("start");
+            },
+          }),
+        );
+        yield* Effect.flip(
+          instance.textGeneration.generateThreadTitle({
+            cwd: process.cwd(),
+            message: "hello",
+            modelSelection: { instanceId: instance.instanceId, model: "opencode/big-pickle" },
+          }),
+        );
+        assert.deepStrictEqual(serverStarts, ["start"]);
+        const directory = (yield* instance.snapshot.getSnapshot).localSessionDirectory;
+        assert.isString(directory);
+        assert.equal(database, NodePath.join(directory!, "opencode.db"));
+      }),
   );
 
   it.effect.each(["1.18.32", "opencode v2.2.4", "opencode v2.2.5"])(
@@ -447,6 +463,32 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
             );
           }
           const path = new URL(request.url).pathname;
+          if (path === "/api/integration")
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  location: { directory: "/work" },
+                  data: usageAccess
+                    ? [
+                        {
+                          id: "openai",
+                          name: "OpenAI",
+                          methods: [],
+                          connections: [
+                            {
+                              type: "credential",
+                              id: "cred_fixture",
+                              label: "Work",
+                              method: "key",
+                            },
+                          ],
+                        },
+                      ]
+                    : [],
+                }),
+              ),
+            );
           if (path === "/api/experimental/usage/limits") {
             const response = HttpClientResponse.fromWeb(
               request,
@@ -502,6 +544,12 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
         yield* TestClock.adjust("5 seconds");
         const [snapshot] = Array.from(yield* Fiber.join(initial));
         assert.strictEqual(snapshot?.usageLimits?.unavailable, undefined);
+        assert.equal(snapshot?.auth.status, usageAccess ? "authenticated" : "unauthenticated");
+        if (usageAccess) assert.equal(snapshot?.auth.label, "OpenAI (Work)");
+        else {
+          assert.include(snapshot?.message, snapshot?.localSessionDirectory);
+          assert.include(snapshot?.message, "opencode auth login --standalone");
+        }
         if (!usageAccess) {
           assert.strictEqual(snapshot?.usageLimits?.needsUsageAccess, true);
           assert.strictEqual(goUsageReads, 0);

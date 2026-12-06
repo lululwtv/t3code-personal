@@ -81,6 +81,7 @@ export interface TranscriptUsageFormat<State> {
 
 export interface ProviderUsageInstance<Config> {
   readonly instanceId: ProviderInstanceId;
+  readonly stateDir?: string;
   /** Undefined for invalid stored config; config-independent readers should still read history. */
   readonly config: Config | undefined;
   readonly environment: NodeJS.ProcessEnv;

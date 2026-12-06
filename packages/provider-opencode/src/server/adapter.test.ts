@@ -336,6 +336,40 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
 });
 
 describe("OpenCodeAdapterV2", () => {
+  it.effect("keeps a missing managed session binding when ensuring an existing thread", () =>
+    Effect.gen(function* () {
+      let creates = 0;
+      const events = asyncEventStream();
+      const harness = yield* makeOpenCodeRuntimeHarness(
+        "missing",
+        "root",
+        {
+          event: { subscribe: async () => ({ stream: events.stream }) },
+          session: {
+            create: async () => {
+              creates++;
+              return { data: { id: "root", time: { created: 1, updated: 1 } } };
+            },
+            get: async () => {
+              throw Object.assign(new Error("not found"), { status: 404 });
+            },
+          },
+        },
+        {},
+        { exitCode: Effect.never },
+      );
+      const failure = yield* harness.runtime
+        .ensureThread({
+          threadId: harness.threadId,
+          modelSelection: { instanceId: harness.runtime.instanceId, model: "default" },
+          runtimePolicy: harness.policy,
+          existingProviderThread: harness.providerThread,
+        })
+        .pipe(Effect.flip);
+      assert.equal(failure._tag, "ProviderAdapterMissingCheckpointError");
+      assert.equal(creates, 1);
+    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+  );
   it.effect.each([
     ["empty", "prompt"],
     ["unsupported", "command"],

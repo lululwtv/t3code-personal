@@ -27,6 +27,10 @@ export const codexAppServerArgs = (launchArgs?: string, strictConfigVersion?: st
   return ["app-server", ...(setUnloadDelay ? ["-c", "thread_unload_delay_secs=0"] : []), ...args];
 };
 
+// The legacy Codex notify command is a native CLI completion hook. T3 owns completion
+// notifications for its chats. Set this last without changing hooks in the account config.
+export const codexChatAppServerArgs = (args: ReadonlyArray<string>) => [...args, "-c", "notify=[]"];
+
 interface LaunchArgFilter {
   readonly switches: ReadonlySet<string>;
   readonly valueFlags: ReadonlySet<string>;

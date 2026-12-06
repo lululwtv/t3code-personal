@@ -3440,6 +3440,14 @@ describe("CursorAdapterV2", () => {
               operation: input.operation,
               ...(input.agentId === undefined ? {} : { agentId: input.agentId }),
             });
+            if (input.agentId === "missing-legacy") {
+              return Effect.fail(
+                new CursorAgentSdk.CursorAgentSdkRunnerError({
+                  method: CursorAgentSdk.CURSOR_MISSING_CHECKPOINT,
+                  cause: new Error("missing local record"),
+                }),
+              );
+            }
             return Effect.succeed({
               agentId: "native-cursor-reopen",
               isAlive: () => (sessionNumber === 1 ? firstAlive : secondAlive),
@@ -3552,6 +3560,24 @@ describe("CursorAdapterV2", () => {
         Stream.runCollect,
       );
       assert.lengthOf(gone, 1);
+      const missing = yield* runtime
+        .ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+          existingProviderThread: {
+            ...providerThread,
+            nativeThreadRef: {
+              driver: CursorAgentSdk.CURSOR_PROVIDER,
+              nativeId: "missing-legacy",
+              strength: "strong",
+            },
+          },
+        })
+        .pipe(Effect.flip);
+      assert.equal(missing._tag, "ProviderAdapterMissingCheckpointError");
+      assert.deepEqual(opens.at(-1), { operation: "resume", agentId: "missing-legacy" });
+      assert.equal(opens.filter((open) => open.operation === "create").length, 1);
     }).pipe(
       Effect.scoped,
       Effect.provide(

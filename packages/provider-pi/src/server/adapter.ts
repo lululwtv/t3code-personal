@@ -1,3 +1,7 @@
+import {
+  providerSessionDirectory,
+  workspaceSessionDirectory,
+} from "@t3tools/provider-core/server/pathExpansion";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeUtil from "node:util";
@@ -521,6 +525,30 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       if (!resolvedLaunchArgs.ok) {
         return yield* protocolError(resolvedLaunchArgs.message);
       }
+      const instanceDirectory = providerSessionDirectory(
+        host.paths.stateDir,
+        PI_DRIVER_KIND,
+        options.instanceId,
+      );
+      const sessionDir = workspaceSessionDirectory(instanceDirectory, cwd);
+      const isManagedSession = Effect.fnUntraced(function* (file: string) {
+        // Pi can return a canonical path (such as /private/var on macOS), and a
+        // selected file inside the session directory may itself be a symlink.
+        const absolute = path.resolve(cwd, file);
+        const realFile = yield* fileSystem.realPath(absolute).pipe(Effect.option);
+        const root = Option.isSome(realFile)
+          ? yield* fileSystem
+              .realPath(instanceDirectory)
+              .pipe(Effect.orElseSucceed(() => instanceDirectory))
+          : instanceDirectory;
+        const relative = path.relative(
+          root,
+          Option.getOrElse(realFile, () => absolute),
+        );
+        return (
+          relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+        );
+      });
       // A workspace handoff restarts Pi in a new cwd, but the session header still names the old one.
       const sessionHeaderNamesCwd = Effect.fnUntraced(function* (sessionFile: string) {
         const header = yield* fileSystem.stream(sessionFile).pipe(
@@ -539,6 +567,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       // Spawning on a session from another cwd would skip the handoff fork in registerThread.
       const initialSessionPath =
         input.initialNativeThreadId !== undefined &&
+        (yield* isManagedSession(input.initialNativeThreadId)) &&
         (yield* sessionHeaderNamesCwd(input.initialNativeThreadId))
           ? input.initialNativeThreadId
           : undefined;
@@ -547,6 +576,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         return yield* Effect.gen(function* () {
           const launch = buildPiRpcLaunch({
             launchArgs: resolvedLaunchArgs.args,
+            sessionDir,
             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
             environment: { ...options.environment, T3CODE_THREAD_ID: input.threadId },
             mcpSession,
@@ -2977,6 +3007,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       ) {
         const forkLaunch = buildPiRpcLaunch({
           launchArgs: resolvedLaunchArgs.args,
+          sessionDir,
           environment: options.environment,
           mcpSession: undefined,
           extensionPath: undefined,
@@ -3016,8 +3047,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             const state = yield* forkConnection.request({ type: "get_state" });
             const file = recordString(state, "sessionFile");
-            if (file === undefined || file === sourceFile) {
-              return yield* protocolError("Pi fork did not create a distinct session file");
+            if (file === undefined || file === sourceFile || !(yield* isManagedSession(file))) {
+              return yield* protocolError("Pi fork did not create a distinct T3 session file");
             }
             return file;
           }),
@@ -3045,7 +3076,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         return readable ? { entries, leafId } : null;
       });
 
-      const historicalSessionFiles = Effect.fnUntraced(function* (sessionFile: string) {
+      const siblingSessionFiles = Effect.fnUntraced(function* (sessionFile: string) {
         const dir = path.dirname(sessionFile);
         const siblings = yield* fileSystem
           .readDirectoryEntries(dir)
@@ -3057,11 +3088,21 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           .reverse();
       });
 
+      const historicalSessionFiles = Effect.fnUntraced(function* (
+        sessionFile: string,
+        originFile?: string,
+      ) {
+        const siblings = yield* siblingSessionFiles(sessionFile);
+        if (!originFile || path.dirname(originFile) === path.dirname(sessionFile)) return siblings;
+        return [...new Set([...siblings, originFile, ...(yield* siblingSessionFiles(originFile))])];
+      });
+
       // Old records hold entry IDs without a session file. Recover only when both
       // timestamped user entries are on the same branch in a sibling session.
       const findHistoricalForkSession = Effect.fnUntraced(function* (
         currentFile: string,
         boundary: Extract<PiForkBoundary, { type: "entry" }>,
+        originFile?: string,
       ) {
         const targetId = piTurnEntryId(boundary.target);
         const startedAt = boundary.target?.startedAt;
@@ -3078,7 +3119,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         const from = DateTime.toEpochMillis(startedAt);
         const between = DateTime.toEpochMillis(completedAt);
         const to = DateTime.toEpochMillis(boundaryEnd);
-        const files = yield* historicalSessionFiles(currentFile);
+        const files = yield* historicalSessionFiles(currentFile, originFile);
         for (const file of files) {
           if (file === currentFile) continue;
           const listing = yield* readSessionFile(file);
@@ -3100,11 +3141,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         targetId: string,
         earliestPromptAt: DateTime.Utc,
         completedAt: DateTime.Utc,
+        originFile?: string,
       ) {
         const from = DateTime.toEpochMillis(earliestPromptAt);
         const to = DateTime.toEpochMillis(completedAt);
         let match: PiHistoricalCheckpoint | undefined;
-        for (const file of yield* historicalSessionFiles(boundaryFile)) {
+        for (const file of yield* historicalSessionFiles(boundaryFile, originFile)) {
           if (file === boundaryFile) continue;
           const listing = yield* readSessionFile(file);
           if (listing === null || !piUserEntryInWindow(listing.entries.get(targetId), from, to))
@@ -3133,7 +3175,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         sessionFile: string,
         providerThreadCreatedAt: DateTime.Utc,
       ) {
-        if (yield* sessionHeaderNamesCwd(sessionFile)) return sessionFile;
+        if ((yield* isManagedSession(sessionFile)) && (yield* sessionHeaderNamesCwd(sessionFile)))
+          return sessionFile;
         return yield* forkSessionIntoCwd(sessionFile, { type: "nothing" }, providerThreadCreatedAt);
       });
 
@@ -3176,8 +3219,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           // Switching replaces the session and reloads extensions, so keep an already attached file.
           const alreadyOnResumeFile =
             resumeId != null &&
+            (yield* isManagedSession(resumeId)) &&
             liveSessionFile !== undefined &&
             path.resolve(cwd, liveSessionFile) === path.resolve(cwd, resumeId);
+          let selectedFork: string | undefined;
           if (!alreadyOnResumeFile && (resumeId != null || needsNewSession)) {
             if (pendingWake !== null) {
               return yield* protocolError(
@@ -3193,15 +3238,17 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             baselineModel = null;
             baselineThinking = null;
             contextWindow = null;
-            const result =
+            const resumePath =
               resumeId != null && existing !== undefined
-                ? yield* reportingResume(
-                    lifecycleRequest({
-                      type: "switch_session",
-                      sessionPath: yield* sessionFileInCwd(resumeId, existing.createdAt),
-                    }),
-                  )
-                : yield* lifecycleRequest({ type: "new_session" });
+                ? yield* sessionFileInCwd(resumeId, existing.createdAt)
+                : undefined;
+            if (resumePath !== resumeId) selectedFork = resumePath;
+            const result =
+              resumePath === undefined
+                ? yield* lifecycleRequest({ type: "new_session" })
+                : yield* reportingResume(
+                    lifecycleRequest({ type: "switch_session", sessionPath: resumePath }),
+                  );
             if (recordField(result, "cancelled") === true) {
               return yield* protocolError("A Pi extension cancelled the session switch");
             }
@@ -3228,6 +3275,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           if (nativeId === undefined) {
             return yield* protocolError("get_state returned no persisted sessionFile", stateData);
           }
+          if (
+            selectedFork !== undefined &&
+            path.resolve(cwd, selectedFork) !== path.resolve(cwd, nativeId)
+          ) {
+            return yield* protocolError("Pi did not attach the selected session fork");
+          }
           if (needsNewSession && nativeId === lastNativeThreadId) {
             return yield* protocolError("Pi did not create a distinct session file");
           }
@@ -3237,6 +3290,16 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             existing !== undefined
               ? {
                   ...existing,
+                  ...(resumeId != null &&
+                  selectedFork !== undefined &&
+                  !existing.nativeMetadata?.piOriginSessionFile
+                    ? {
+                        nativeMetadata: {
+                          ...existing.nativeMetadata,
+                          piOriginSessionFile: path.resolve(cwd, resumeId),
+                        },
+                      }
+                    : {}),
                   providerSessionId: input.providerSessionId,
                   nativeThreadRef: providerRef(nativeId),
                   ...(needsNewSession
@@ -4094,7 +4157,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                     // The persisted file avoids sending the whole tree over RPC before forking.
                     const live = yield* readSessionFile(path.resolve(cwd, currentFile));
                     if (live !== null && !live.entries.has(boundary.entryId)) {
-                      sourceFile = yield* findHistoricalForkSession(currentFile, boundary);
+                      sourceFile = yield* findHistoricalForkSession(
+                        currentFile,
+                        boundary,
+                        state.providerThread.nativeMetadata?.piOriginSessionFile,
+                      );
                     }
                   }
                   const candidateFile = sourceFile ?? currentFile;
@@ -4131,6 +4198,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                         targetId,
                         DateTime.min(earliestPromptAt, target.startedAt),
                         target.completedAt,
+                        state.providerThread.nativeMetadata?.piOriginSessionFile,
                       );
                       if (recoveredLegacySource === undefined)
                         return yield* protocolError("Pi rollback entry was not found in a session");
@@ -4412,7 +4480,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                   ) {
                     return Effect.fail(error);
                   }
-                  return findHistoricalForkSession(currentFile, boundary).pipe(
+                  return findHistoricalForkSession(
+                    currentFile,
+                    boundary,
+                    source.nativeMetadata?.piOriginSessionFile,
+                  ).pipe(
                     Effect.flatMap((file) =>
                       file === undefined
                         ? Effect.fail(error)

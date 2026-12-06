@@ -3,6 +3,7 @@ import {
   ProviderDriverKind,
   settingsSecretLiteral,
   type ServerProviderModel,
+  type ServerProviderAuth,
 } from "@t3tools/contracts";
 import { OpenCodeSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
@@ -28,7 +29,10 @@ import * as OpenCode2TextGeneration from "./v2/textGeneration.ts";
 import { makeOpenCodeTextGeneration } from "./textGeneration.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import {
+  expandHomePath,
+  providerSessionDirectory,
+} from "@t3tools/provider-core/server/pathExpansion";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
@@ -287,12 +291,38 @@ export const OpenCodeDriver: ProviderDriver<
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const digest = yield* Digest.Digest;
     const host = yield* ProviderHost.ProviderHost;
-    const processEnv = yield* mergeProviderInstanceEnvironment(environment);
+    const managed = config.serverUrl.trim().length === 0;
+    const sessionDir = providerSessionDirectory(host.paths.stateDir, DRIVER_KIND, instanceId);
+    const sessionEnvironment = managed
+      ? [
+          ...(environment ?? []).filter((entry) => entry.name.toUpperCase() !== "OPENCODE_DB"),
+          {
+            name: "OPENCODE_DB",
+            value: pathService.join(sessionDir, "opencode.db"),
+            sensitive: false,
+          },
+        ]
+      : environment;
+    if (managed && enabled) {
+      yield* fileSystem.makeDirectory(sessionDir, { recursive: true }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProviderDriverError({
+              driver: DRIVER_KIND,
+              instanceId,
+              detail: "Could not create the OpenCode session directory.",
+              cause,
+            }),
+        ),
+      );
+    }
+    const processEnv = yield* mergeProviderInstanceEnvironment(sessionEnvironment);
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,
     });
     const stampIdentity = withInstanceIdentity({
+      ...(managed ? { localSessionDirectory: sessionDir } : {}),
       instanceId,
       driverKind: DRIVER_KIND,
       displayName,
@@ -374,7 +404,7 @@ export const OpenCodeDriver: ProviderDriver<
       instanceId,
       displayName,
       accentColor,
-      environment,
+      environment: sessionEnvironment,
       enabled,
       config: effectiveConfig,
     }).pipe(
@@ -605,6 +635,30 @@ export const OpenCodeDriver: ProviderDriver<
         })),
       ),
     );
+    const readManagedAccount = openCode2Server
+      .withConnection(({ client }) =>
+        client.integration.list({ location: { directory: host.paths.cwd } }).pipe(
+          Effect.map(({ data }): ServerProviderAuth => {
+            const labels = data.flatMap((integration) =>
+              integration.connections.flatMap((connection) => {
+                if (connection.status?.status === "needs_auth") return [];
+                return [
+                  connection.type === "credential"
+                    ? `${integration.name} (${connection.label})`
+                    : integration.name,
+                ];
+              }),
+            );
+            return labels.length > 0
+              ? { status: "authenticated", label: [...new Set(labels)].join(", ") }
+              : { status: "unauthenticated" };
+          }),
+        ),
+      )
+      .pipe(
+        Effect.timeout("5 seconds"),
+        Effect.orElseSucceed((): ServerProviderAuth => ({ status: "unknown" })),
+      );
     const checkProvider = Effect.all(
       {
         // A configured loopback server reports its running version. Probe the local
@@ -628,6 +682,24 @@ export const OpenCodeDriver: ProviderDriver<
           processEnv,
           host.compatibility,
         ).pipe(
+          Effect.flatMap(
+            Effect.fnUntraced(function* (draft) {
+              if (
+                !managed ||
+                !draft.installed ||
+                !draft.enabled ||
+                !draft.version?.startsWith("2.") ||
+                draft.status === "error"
+              )
+                return draft;
+              const auth = yield* readManagedAccount;
+              const message =
+                auth.status === "authenticated"
+                  ? draft.message
+                  : `${auth.status === "unauthenticated" ? "OpenCode reports no connected account in this T3 profile." : "T3 could not verify the account in this OpenCode profile."} To connect your existing account, set OPENCODE_DB to ${processEnv.OPENCODE_DB} and run opencode auth login --standalone. Then refresh this provider.`;
+              return { ...draft, auth, message };
+            }),
+          ),
           Effect.annotateLogs({ providerInstanceId: instanceId }),
           Effect.annotateSpans({ providerInstanceId: instanceId }),
         ),

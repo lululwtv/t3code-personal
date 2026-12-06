@@ -2150,6 +2150,8 @@ it.layer(
   it.effect("keeps an inherited value out of a provider secret that did not resolve", () =>
     Effect.gen(function* () {
       const path = yield* Path.Path;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const stateDir = yield* fileSystem.makeTempDirectoryScoped();
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const { manager, ptyAdapter } = yield* createManager(5, {
         env: { OPENAI_API_KEY: "host-value", TEST_TERMINAL_KEEP: "keep-me" },
@@ -2158,6 +2160,8 @@ it.layer(
             deriveProviderInstanceConfigMap,
             serverSettings,
             path,
+            fileSystem,
+            stateDir,
             rawProviderInstanceId,
             env,
           }),
@@ -2221,25 +2225,50 @@ it.layer(
       expectedHome: "/configured/codex",
     },
     {
+      name: "Codex keyring",
+      driver: "codex",
+      variable: "CODEX_HOME",
+      config: {
+        homePath: "/configured/codex",
+        launchArgs: '-c cli_auth_credentials_store="keyring"',
+      },
+      expectedHome: null,
+    },
+    {
       name: "Claude home",
       driver: "claudeAgent",
       variable: "CLAUDE_CONFIG_DIR",
       config: { homePath: "/configured/claude" },
       expectedHome: "/configured/claude",
     },
-  ])("prefers $name over the instance environment", ({ driver, variable, config, expectedHome }) =>
+  ])("selects the sign-in directory for $name", ({ driver, variable, config, expectedHome }) =>
     Effect.gen(function* () {
       const path = yield* Path.Path;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const stateDir = yield* fileSystem.makeTempDirectoryScoped();
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const environment = yield* TerminalManager.resolveProviderInstanceTerminalEnvironment({
         deriveProviderInstanceConfigMap,
         serverSettings,
         path,
+        fileSystem,
+        stateDir,
         rawProviderInstanceId: "configured_home",
         env: undefined,
       });
 
-      expect(environment.env[variable]).toBe(path.resolve(expectedHome));
+      const home = environment.env[variable]!;
+      if (driver === "claudeAgent") {
+        const root = path.join(stateDir, "providers", "claude");
+        expect(path.relative(root, home).split(path.sep)).toHaveLength(2);
+        expect(home.startsWith(root + path.sep)).toBe(true);
+        expect(yield* fileSystem.exists(home)).toBe(true);
+      } else if (expectedHome === null) {
+        expect(home.startsWith(path.join(stateDir, "providers", "codex") + path.sep)).toBe(true);
+        expect(yield* fileSystem.exists(home)).toBe(true);
+      } else {
+        expect(home).toBe(path.resolve(expectedHome));
+      }
     }).pipe(
       Effect.provide(
         ServerSettings.layerTest({

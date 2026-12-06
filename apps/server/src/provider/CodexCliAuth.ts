@@ -13,6 +13,7 @@ import type * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 
+import type { CodexRuntimeHomeError } from "./Drivers/CodexHomeLayout.ts";
 import { withCodexAppServerClient } from "./CodexProvider.ts";
 
 const METHODS: ReadonlyArray<ProviderAuthMethod> = [
@@ -39,6 +40,7 @@ export const makeCodexCliAuth = Effect.fn("makeCodexCliAuth")(function* (options
   readonly instanceId: ProviderInstanceId;
   /** Instances that share this key share one Codex home, so one sign-in affects all of them. */
   readonly credentialKey: string;
+  readonly prepareHome?: Effect.Effect<string, CodexRuntimeHomeError>;
   readonly launch: {
     readonly binaryPath: string;
     readonly homePath?: string | undefined;
@@ -57,8 +59,13 @@ export const makeCodexCliAuth = Effect.fn("makeCodexCliAuth")(function* (options
       ...(cause === undefined ? {} : { cause }),
     });
 
+  const home: Effect.Effect<string | undefined, CodexRuntimeHomeError> =
+    options.prepareHome ?? Effect.succeed(options.launch.homePath);
   const openClient = (operation: string) =>
-    withCodexAppServerClient({ ...options.launch, cwd: process.cwd() }).pipe(
+    home.pipe(
+      Effect.flatMap((homePath) =>
+        withCodexAppServerClient({ ...options.launch, homePath, cwd: process.cwd() }),
+      ),
       Effect.map(({ client }) => client),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.mapError((cause) =>
@@ -218,7 +225,12 @@ export const makeCodexCliAuth = Effect.fn("makeCodexCliAuth")(function* (options
 
   return yield* ProviderAuthFlow.make({
     instanceId: options.instanceId,
-    credentialBinding: { owner: "provider", key: options.credentialKey },
+    credentialBinding: {
+      owner: "provider",
+      get key() {
+        return options.credentialKey;
+      },
+    },
     methods: Effect.succeed(METHODS),
     defaultMethodId: "chatgpt",
     authenticate,

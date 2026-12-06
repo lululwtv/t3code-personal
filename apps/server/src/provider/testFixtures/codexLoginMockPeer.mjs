@@ -2,13 +2,24 @@
 // request to $T3_CODEX_LOGIN_LOG, writes its PID to $T3_CODEX_LOGIN_LOG.pid, and follows
 // $T3_CODEX_LOGIN_SCENARIO: "complete" (default), "hang", "deviceCodeDisabled", "rejectApiKey".
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeCrypto from "node:crypto";
 import * as NodeReadline from "node:readline";
 
 const log = process.env.T3_CODEX_LOGIN_LOG;
 const scenario = process.env.T3_CODEX_LOGIN_SCENARIO ?? "complete";
 NodeFS.writeFileSync(`${log}.pid`, String(process.pid));
 
-let signedIn = false;
+const keyring = process.env.T3_CODEX_FIXTURE_KEYRING;
+const key =
+  keyring &&
+  NodePath.join(
+    keyring,
+    NodeCrypto.createHash("sha256")
+      .update(NodeFS.realpathSync(process.env.CODEX_HOME))
+      .digest("hex"),
+  );
+let signedIn = key ? NodeFS.existsSync(key) : false;
 const write = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const complete = (loginId) => {
   // A completion for another login comes first; the client must ignore it.
@@ -17,6 +28,7 @@ const complete = (loginId) => {
     params: { loginId: "other-login", success: false, error: "x" },
   });
   signedIn = true;
+  if (key) NodeFS.writeFileSync(key, "fixture-account");
   write({ method: "account/login/completed", params: { loginId, success: true, error: null } });
 };
 
@@ -90,6 +102,7 @@ NodeReadline.createInterface({ input: process.stdin }).on("line", (line) => {
       return write({ id, result: { status: "canceled" } });
     case "account/logout":
       signedIn = false;
+      if (key) NodeFS.rmSync(key, { force: true });
       return write({ id, result: {} });
     default:
       return write({ id, error: { code: -32601, message: `Method not found: ${method}` } });

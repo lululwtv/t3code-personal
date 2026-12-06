@@ -39,6 +39,7 @@ import {
   createProviderVersionAdvisory,
   resolveLatestProviderVersion,
 } from "@t3tools/provider-core/server/maintenanceResolver";
+import { withCodexAppServerClient } from "../CodexProvider.ts";
 import { codexAppServerArgs } from "../codexLaunchArgs.ts";
 import { CodexDriver } from "./CodexDriver.ts";
 import * as CodexAdapterV2 from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
@@ -282,6 +283,9 @@ it.layer(layerTest)("CodexDriver", (it) => {
         expect(restored.runtimePaths?.shadowHomePath).toContain(
           NodePath.join("providers", "codex", instanceId, "shadow"),
         );
+        expect(restored.localSessionDirectory).toContain(
+          NodePath.join("providers", "codex", "runtime-v1"),
+        );
         const scan = yield* instance.snapshotForCwd!(serverConfig.stateDir).pipe(Effect.exit);
         expect(Exit.isFailure(scan)).toBe(true);
         failAcquire = true;
@@ -402,6 +406,96 @@ it.layer(layerTest)("CodexDriver", (it) => {
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
   );
 
+  it.effect.skipIf(windowsHost)("signs into and probes the same home-scoped keyring", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-keyring-" });
+      const origin = NodePath.join(dir, "native");
+      const keyring = NodePath.join(dir, "keyring");
+      const binaryPath = NodePath.join(dir, "codex");
+      yield* fs.makeDirectory(origin);
+      yield* fs.makeDirectory(keyring);
+      yield* fs.writeFileString(
+        NodePath.join(origin, "config.toml"),
+        'cli_auth_credentials_store = "keyring"\n',
+      );
+      const peer = NodePath.join(
+        import.meta.dirname,
+        "..",
+        "testFixtures",
+        "codexLoginMockPeer.mjs",
+      );
+      yield* fs.writeFileString(
+        binaryPath,
+        `#!/bin/sh\nexec "${process.execPath}" "${peer}" "$@"\n`,
+      );
+      yield* fs.chmod(binaryPath, 0o755);
+      const environment = {
+        T3_CODEX_LOGIN_LOG: NodePath.join(dir, "requests"),
+        T3_CODEX_FIXTURE_KEYRING: keyring,
+      };
+      const instance = yield* CodexDriver.create({
+        instanceId: ProviderInstanceId.make("keyring"),
+        displayName: "Keyring",
+        enabled: false,
+        environment: Object.entries(environment).map(([name, value]) => ({
+          name,
+          value,
+          sensitive: false,
+        })),
+        config: { ...CodexDriver.defaultConfig(), homePath: origin, binaryPath },
+      });
+      const controller = instance.auth!;
+      const login = Effect.gen(function* () {
+        yield* controller.start("test", undefined, undefined, undefined, "server");
+        const done = yield* controller.subscribe("test").pipe(
+          Stream.filter((s) => s.phase === "succeeded" || s.phase === "failed"),
+          Stream.runHead,
+        );
+        expect(Option.getOrThrow(done).phase).toBe("succeeded");
+      });
+      yield* login;
+      const runtimeHome = (yield* instance.snapshot.getSnapshot).localSessionDirectory!;
+      const account = (homePath: string) =>
+        Effect.gen(function* () {
+          const { client } = yield* withCodexAppServerClient({
+            binaryPath,
+            homePath,
+            environment,
+            cwd: dir,
+          });
+          return (yield* client.request("account/read", { refreshToken: false })).account;
+        }).pipe(Effect.scoped);
+      expect(yield* account(runtimeHome)).toMatchObject({ email: "a@example.com" });
+      expect(yield* account(origin)).toBeNull();
+      yield* controller.logout(Effect.void);
+      expect(yield* account(runtimeHome)).toBeNull();
+
+      // The controller is already running when the native backend changes.
+      const configFile = NodePath.join(origin, "config.toml");
+      yield* fs.writeFileString(configFile, 'cli_auth_credentials_store = "file"\n');
+      yield* login;
+      expect(controller.credentialBinding?.key).toBe(`codex:${origin}`);
+      expect(yield* account(origin)).toMatchObject({ email: "a@example.com" });
+      yield* controller.logout(Effect.void);
+
+      yield* fs.writeFileString(configFile, 'cli_auth_credentials_store = "auto"\n');
+      yield* login;
+      expect(controller.credentialBinding?.key).toBe(`codex:${runtimeHome}`);
+      // Auto fell back to file storage here, then the user signed into native Codex.
+      const privateFile = NodePath.join(runtimeHome, "auth.json");
+      const nativeFile = NodePath.join(origin, "auth.json");
+      yield* fs.writeFileString(privateFile, "private credential fixture");
+      yield* fs.writeFileString(nativeFile, "native credential fixture");
+      yield* login;
+      expect(controller.credentialBinding?.key).toBe(`codex:${runtimeHome}`);
+      expect(yield* fs.readFileString(privateFile)).toBe("private credential fixture");
+      expect(yield* fs.readFileString(nativeFile)).toBe("native credential fixture");
+      expect(yield* account(runtimeHome)).toMatchObject({ email: "a@example.com" });
+      expect(yield* account(origin)).toBeNull();
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("points a shadow home's bundled marketplace at the shadow CODEX_HOME", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -449,9 +543,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
 
       expect(launches).toHaveLength(1);
       const settings = launches[0]!.settings;
-      expect(settings.homePath).toBe(shadowHome);
+      expect(settings.homePath).not.toBe(shadowHome);
+      expect(launches[0]!.environment.CODEX_SQLITE_HOME).toBe(settings.homePath);
       const bundledSource = NodePath.join(
-        shadowHome,
+        settings.homePath,
         ".tmp",
         "bundled-marketplaces",
         "openai-bundled",
@@ -464,6 +559,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
         `marketplaces.openai-bundled.source=${JSON.stringify(bundledSource)}`,
         "-c",
         "model_auto_compact_token_limit=250000",
+        "-c",
+        `sqlite_home=${JSON.stringify(settings.homePath)}`,
+        "-c",
+        `log_dir=${JSON.stringify(NodePath.join(settings.homePath, "log"))}`,
       ]);
     }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn), Effect.scoped),
   );
@@ -712,9 +811,11 @@ it.layer(layerTest)("CodexDriver", (it) => {
         Effect.provideService(FileSystem.FileSystem, {
           ...fs,
           watch: (path) =>
-            Stream.unwrap(
-              Deferred.succeed(watchedPath, path).pipe(Effect.as(Stream.fromQueue(homeEvents))),
-            ),
+            path !== codexHome
+              ? Stream.never
+              : Stream.unwrap(
+                  Deferred.succeed(watchedPath, path).pipe(Effect.as(Stream.fromQueue(homeEvents))),
+                ),
         }),
         Effect.provideService(
           ChildProcessSpawner.ChildProcessSpawner,
@@ -763,14 +864,16 @@ it.layer(layerTest)("CodexDriver", (it) => {
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, {
           ...fs,
-          watch: (_path, options) =>
-            Stream.unwrap(
-              Effect.sync(() => {
-                homeWatches += 1;
-                options?.onReady?.();
-                return Stream.never;
-              }).pipe(Effect.tap(() => Deferred.succeed(firstWatch, undefined))),
-            ),
+          watch: (path, options) =>
+            path !== codexHome
+              ? Stream.never
+              : Stream.unwrap(
+                  Effect.sync(() => {
+                    homeWatches += 1;
+                    options?.onReady?.();
+                    return Stream.never;
+                  }).pipe(Effect.tap(() => Deferred.succeed(firstWatch, undefined))),
+                ),
         }),
         Effect.provideService(
           ChildProcessSpawner.ChildProcessSpawner,
@@ -829,34 +932,36 @@ it.layer(layerTest)("CodexDriver", (it) => {
               : fs.exists(path),
           // The test controls when the watch is ready; a login written before then has no event.
           watch: (path, options) =>
-            Stream.unwrap(
-              fs.exists(path).pipe(
-                Effect.flatMap((exists) =>
-                  exists
-                    ? Deferred.await(watchRegistered).pipe(
-                        Effect.andThen(
-                          Effect.sync(() => {
-                            registered = true;
-                            options?.onReady?.();
-                          }),
-                        ),
-                        Effect.forkDetach,
-                        Effect.andThen(Deferred.succeed(watchedPath, path)),
-                        Effect.as(Stream.never),
-                      )
-                    : Effect.succeed(
-                        Stream.fail(
-                          PlatformError.systemError({
-                            _tag: "NotFound",
-                            module: "FileSystem",
-                            method: "watch",
-                            pathOrDescriptor: path,
-                          }),
-                        ),
-                      ),
+            path !== codexHome
+              ? Stream.never
+              : Stream.unwrap(
+                  fs.exists(path).pipe(
+                    Effect.flatMap((exists) =>
+                      exists
+                        ? Deferred.await(watchRegistered).pipe(
+                            Effect.andThen(
+                              Effect.sync(() => {
+                                registered = true;
+                                options?.onReady?.();
+                              }),
+                            ),
+                            Effect.forkDetach,
+                            Effect.andThen(Deferred.succeed(watchedPath, path)),
+                            Effect.as(Stream.never),
+                          )
+                        : Effect.succeed(
+                            Stream.fail(
+                              PlatformError.systemError({
+                                _tag: "NotFound",
+                                module: "FileSystem",
+                                method: "watch",
+                                pathOrDescriptor: path,
+                              }),
+                            ),
+                          ),
+                    ),
+                  ),
                 ),
-              ),
-            ),
         }),
         Effect.provideService(
           ChildProcessSpawner.ChildProcessSpawner,
@@ -885,8 +990,8 @@ it.layer(layerTest)("CodexDriver", (it) => {
       expect(yield* Deferred.await(watchedPath)).toBe(codexHome);
       yield* TestClock.adjust("250 millis");
 
-      yield* Deferred.succeed(watchRegistered, undefined);
-      yield* TestClock.adjust("250 millis");
+      yield* fromTimer(Deferred.succeed(watchRegistered, undefined));
+      yield* TestClock.adjust("251 millis");
       expect(yield* Queue.take(probes)).toBe(true);
     }),
   );

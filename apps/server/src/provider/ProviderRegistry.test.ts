@@ -326,7 +326,7 @@ function claudeCapabilities(overrides: Partial<TestClaudeCapabilities> = {}) {
     Effect.succeed({
       email: undefined,
       subscriptionType: undefined,
-      tokenSource: undefined,
+      tokenSource: "oauth",
       apiKeySource: undefined,
       apiProvider: undefined,
       slashCommands: [],
@@ -694,20 +694,24 @@ it.layer(
         const codexHome = yield* FileSystem.FileSystem.pipe(
           Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-codex-home-" })),
         );
+        const runtimeHome = yield* FileSystem.FileSystem.pipe(
+          Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-runtime-home-" })),
+        );
         const { binaryPath } = yield* writeFakeCodexCli(
           [
             `if [ "$1" = "--version" ]; then`,
             // The fallback runs with the provider's environment and CODEX_HOME.
-            `  [ "$CODEX_HOME" = "${codexHome}" ] && [ "$FAKE_CODEX_ENV" = "kept" ] || exit 2`,
+            `  [ "$CODEX_HOME" = "${runtimeHome}" ] && [ "$FAKE_CODEX_ENV" = "kept" ] || exit 2`,
             `  echo 0.1.4161006; exit 0`,
             `fi`,
             OBSOLETE_CODEX_APP_SERVER,
           ].join("\n"),
         );
-        const settings = decodeCodexSettings({ binaryPath, homePath: codexHome });
+        const settings = decodeCodexSettings({ binaryPath, homePath: runtimeHome });
 
         const status = yield* checkCodexProviderStatus(settings, undefined, {
           ...process.env,
+          CODEX_HOME: codexHome,
           FAKE_CODEX_ENV: "kept",
         });
 
@@ -3394,23 +3398,41 @@ it.layer(
       ),
     );
 
-    it.effect("keeps a CLI that says nothing about its account authenticated", () =>
-      Effect.gen(function* () {
-        const status = yield* checkClaudeProviderStatus(
-          defaultClaudeSettings,
-          claudeCapabilities(),
-        );
-        assert.strictEqual(status.status, "ready");
-        assert.strictEqual(status.auth.status, "authenticated");
-      }).pipe(
-        Effect.provide(
-          layerMockSpawner((args) => {
-            const joined = args.join(" ");
-            if (joined === "--version") return { stdout: "1.0.0\n", stderr: "", code: 0 };
-            throw new Error(`Unexpected args: ${joined}`);
-          }),
-        ),
-      ),
+    it.effect.each([
+      { loggedIn: true, expected: "authenticated" },
+      { loggedIn: false, expected: "unauthenticated" },
+      { loggedIn: undefined, expected: "unknown" },
+    ])(
+      "checks the scoped CLI when the SDK cannot confirm credentials ($expected)",
+      ({ loggedIn, expected }) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-status-" });
+          const status = yield* checkClaudeProviderStatus(
+            { ...defaultClaudeSettings, homePath },
+            claudeCapabilities(
+              loggedIn === false
+                ? { tokenSource: "none", email: "cached@example.invalid" }
+                : { tokenSource: undefined },
+            ),
+            { ANTHROPIC_BASE_URL: "" },
+          ).pipe(
+            Effect.provide(
+              layerMockSpawner((args) => {
+                if (args.join(" ") === "--version") return { stdout: "1.0.0", stderr: "", code: 0 };
+                assert.deepStrictEqual(args, ["auth", "status", "--json"]);
+                return { stdout: JSON.stringify({ loggedIn }), stderr: "", code: loggedIn ? 0 : 1 };
+              }),
+            ),
+          );
+          assert.strictEqual(status.auth.status, expected);
+          if (loggedIn === false)
+            assert.include(status.message, "Each T3 Claude provider has its own sign-in");
+          assert.strictEqual(
+            status.status,
+            loggedIn === undefined ? "warning" : loggedIn ? "ready" : "error",
+          );
+        }),
     );
   });
 });

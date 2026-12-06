@@ -859,7 +859,7 @@ export function CodexManagedRuntimeFields({
       />
       <SettingsRow
         title={gt`CODEX_HOME path`}
-        description={gt`Shared Codex config, sessions, and state.`}
+        description={gt`Source directory for Codex configuration.`}
         control={
           <div className="w-full sm:w-80">
             <Input
@@ -876,8 +876,8 @@ export function CodexManagedRuntimeFields({
         title={gt`Shadow home path`}
         description={
           provider?.runtimePaths?.shadowHomePath
-            ? gt`Account-specific home sharing the Codex state above.`
-            : gt`This instance uses the shared Codex home directly.`
+            ? gt`Account-specific directory for Codex sign-in.`
+            : gt`This instance uses the account from the configured Codex home.`
         }
         control={
           <div className="w-full sm:w-80">

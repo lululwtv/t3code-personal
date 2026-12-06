@@ -35,7 +35,7 @@ it.live.each(
     (["primary", "additional"] as const).map((account) => ({ source, account })),
   ),
 )(
-  "$source Codex $account account shares home state without routing owned tokens through ambient CLI overrides",
+  "$source Codex $account account isolates history without routing owned tokens through ambient CLI overrides",
   ({ source, account }) =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make(
@@ -119,23 +119,15 @@ it.live.each(
           assert.strictEqual(effective.config.binaryPath, executable.executablePath);
           assert.notStrictEqual(effective.config.homePath, ambient.CODEX_HOME);
           assert.equal(runtime.homeLayout.sharedHomePath, sharedHome);
-          if (account === "primary") {
-            assert.equal(effective.config.homePath, sharedHome);
-            assert.equal(runtime.homeLayout.mode, "direct");
-          } else {
-            assert.include(effective.config.homePath, instanceId);
-            assert.include(effective.config.homePath, "userdata/providers/codex");
-            assert.equal(runtime.homeLayout.mode, "authOverlay");
-            assert.equal(
-              yield* fs.readLink(path.join(effective.config.homePath, "sessions")),
-              path.join(sharedHome, "sessions"),
-            );
-            assert.equal(
-              yield* fs.readLink(path.join(effective.config.homePath, "config.toml")),
-              path.join(sharedHome, "config.toml"),
-            );
-            assert.isFalse(yield* fs.exists(path.join(effective.config.homePath, "auth.json")));
-          }
+          assert.notStrictEqual(effective.config.homePath, sharedHome);
+          assert.include(effective.config.homePath, instanceId);
+          assert.include(effective.config.homePath, "userdata/providers/codex");
+          assert.strictEqual(effective.environment.CODEX_SQLITE_HOME, effective.config.homePath);
+          assert.include(
+            yield* fs.readFileString(path.join(effective.config.homePath, "config.toml")),
+            "# shared config\n",
+          );
+          assert.isFalse(yield* fs.exists(path.join(effective.config.homePath, "auth.json")));
           assert.isUndefined(effective.environment.ACCESS_TOKEN);
           assert.isUndefined(effective.environment.OPENAI_API_KEY);
           assert.isUndefined(effective.environment.OPENAI_BASE_URL);

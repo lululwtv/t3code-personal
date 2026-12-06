@@ -1,3 +1,4 @@
+import { prepareClaudeRuntimeHome } from "../../provider/Drivers/ClaudeRuntimeHome.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- workflow fixtures use files and the fake Claude CLI uses Node streams
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
@@ -544,13 +545,15 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       folders: [{ name: "api", path, isGitRepository: true }],
       extraRoots: [path],
     });
-    const keyFor = (path?: string) =>
+    const keyFor = (path?: string, nativeConfig?: string) =>
       ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(
         queryPolicy,
         overrides,
         path === undefined ? undefined : workspace(path),
+        nativeConfig,
       );
     assert.equal(keyFor(), initialKey);
+    assert.notEqual(keyFor(undefined, "before"), keyFor(undefined, "after"));
     assert.notEqual(keyFor("/repos/api"), initialKey);
     assert.notEqual(keyFor("/repos/api"), keyFor("/repos/api-moved"));
     assert.equal(keyFor("/repos/api"), keyFor("/repos/api"));
@@ -1716,10 +1719,17 @@ describe("ClaudeAdapterV2 resumeThread", () => {
           path.join(projectDir, "native-thread-saved.jsonl"),
           `{"type":"user","message":{"role":"user","content":"hello"},"sessionId":"native-thread-saved"}\n`,
         );
+        const runtimeHome = yield* prepareClaudeRuntimeHome({
+          stateDir: path.join(configDir, "state"),
+          instanceId: "claudeAgent",
+          config: { enabled: true, homePath: configDir },
+          environment: {},
+        });
         const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
           instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
-          settings: DEFAULT_CLAUDE_SETTINGS,
-          environment: { CLAUDE_CONFIG_DIR: configDir },
+          settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath: runtimeHome.homePath },
+          runtimeHome,
+          environment: { CLAUDE_CONFIG_DIR: runtimeHome.homePath },
           attachmentsDir: configDir,
           fileSystem,
           path,
@@ -1781,7 +1791,24 @@ describe("ClaudeAdapterV2 resumeThread", () => {
             importedNativeSession: true,
           }),
         );
-        assert.equal(missingImport._tag, "ProviderAdapterResumeThreadError");
+        assert.equal(missingImport._tag, "ProviderAdapterMissingCheckpointError");
+        const recorded = yield* Effect.flip(
+          runtime.resumeThread({ providerThread: { ...missing, lastRunOrdinal: 1 } }),
+        );
+        assert.equal(recorded._tag, "ProviderAdapterMissingCheckpointError");
+        assert.include(recorded.message, "original Claude account home");
+        const newMcp = { fixture: { command: "runner" } };
+        yield* fileSystem.writeFileString(
+          path.join(configDir, ".claude.json"),
+          JSON.stringify({ mcpServers: newMcp }),
+        );
+        yield* runtime.resumeThread({ providerThread: saved });
+        assert.deepEqual(
+          JSON.parse(
+            yield* fileSystem.readFileString(path.join(runtimeHome.homePath, ".claude.json")),
+          ).mcpServers,
+          newMcp,
+        );
       }),
     ).pipe(
       Effect.provide(
@@ -3423,6 +3450,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     > &
       Partial<Pick<ClaudeAdapterV2.ClaudeAgentSdkQuerySession, "listPermissionRules">>;
     readonly environment?: NodeJS.ProcessEnv;
+    readonly runtimeHome?: ClaudeAdapterV2.ClaudeAdapterV2Options["runtimeHome"];
     readonly onSessionInit?: (cwd: string) => Effect.Effect<void>;
     readonly subagentLaunchToolUseId?: string;
     readonly subagentModel?: string;
@@ -3493,6 +3521,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
         settings: options?.settings ?? DEFAULT_CLAUDE_SETTINGS,
         ...(options?.modelCatalog === undefined ? {} : { modelCatalog: options.modelCatalog }),
+        ...(options?.runtimeHome ? { runtimeHome: options.runtimeHome } : {}),
         environment: options?.environment ?? {},
         attachmentsDir,
         fileSystem,
@@ -6887,6 +6916,77 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.lengthOf(harness.offeredMessages, 4);
         assert.lengthOf(harness.liveSelectionChanges, 3);
         assert.isTrue(yield* harness.hasPendingBackgroundWork);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect.each(["idle", "shell", "scheduled"] as const)(
+    "applies a changed native MCP config when the query can reopen (%s)",
+    (work) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const origin = path.join(root, "native");
+        yield* fs.makeDirectory(origin);
+        const runtimeHome = yield* prepareClaudeRuntimeHome({
+          stateDir: path.join(root, "state"),
+          instanceId: "claudeAgent",
+          config: { enabled: true, homePath: origin },
+          environment: {},
+        });
+        const harness = yield* makeWakeHarnessWithOptions({
+          runtimeHome,
+          environment: { CLAUDE_CONFIG_DIR: runtimeHome.homePath },
+          freshQueueOnReopen: true,
+        });
+        const now = yield* DateTime.now;
+        const turn = (ordinal: number) =>
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make(`config-change-${ordinal}`),
+            text: "Run.",
+            attachments: [],
+            providerTurnOrdinal: ordinal,
+          });
+        yield* harness.runtime.startTurn(turn(1));
+        const original = harness.getOpenedOptions();
+        if (work === "shell") yield* harness.offerAndWait(wakeTaskStarted);
+        if (work === "scheduled") {
+          for (const frame of scheduleWakeupFrames({
+            toolUseId: "toolu_config_change_wakeup",
+            uuids: ["00000000-0000-4000-8000-000000000c05", "00000000-0000-4000-8000-000000000c06"],
+            toolInput: { delaySeconds: 3600, prompt: "check", reason: "wake", noop: false },
+            scheduledFor: DateTime.toEpochMillis(now) + 3600000,
+          })) {
+            yield* harness.offerAndWait(frame);
+          }
+        }
+        yield* harness.offerAndWait(turnOneResult);
+        yield* Queue.take(harness.terminalReceipts);
+        const project = path.join(runtimeHome.homePath, "projects", "project");
+        yield* fs.makeDirectory(project, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(project, WAKE_NATIVE_SESSION + ".jsonl"),
+          '{"type":"user","message":{"role":"user","content":"Run."}}\n',
+        );
+        yield* fs.writeFileString(
+          path.join(origin, ".claude.json"),
+          JSON.stringify({ mcpServers: { changed: { command: "fixture" } } }),
+        );
+        yield* harness.runtime.startTurn(turn(2));
+        assert.equal(harness.getOpenedOptions() === original, work !== "idle");
+        if (work !== "idle") assert.isTrue(yield* harness.hasPendingBackgroundWork);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(

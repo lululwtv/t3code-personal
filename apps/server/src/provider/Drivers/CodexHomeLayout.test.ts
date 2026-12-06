@@ -1,260 +1,236 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
-import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
-
 import { CodexSettings } from "@t3tools/contracts";
-import {
-  CodexShadowHomeEntryConflictError,
-  CodexShadowHomePathConflictError,
-  materializeCodexShadowHome,
-  resolveCodexHomeLayout,
-} from "./CodexHomeLayout.ts";
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodePath from "node:path";
+import * as NodeZlib from "node:zlib";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import * as FileSystem from "effect/FileSystem";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
-const decodeCodexSettingsValue = Schema.decodeSync(CodexSettings);
+import {
+  codexRuntimeEnvironment,
+  resolveCodexAuthHome,
+  ensureCodexRuntimeSession,
+  prepareCodexRuntimeHome,
+  resolveCodexRuntimeHome,
+} from "./CodexHomeLayout.ts";
 
-const decodeCodexSettings = (input: {
-  readonly enabled?: boolean;
-  readonly homePath?: string;
-  readonly shadowHomePath?: string;
-  readonly customModels?: readonly string[];
-  readonly binaryPath?: string;
-}): CodexSettings => decodeCodexSettingsValue(input);
-
-const makeTempDir = Effect.fn("CodexHomeLayout.test.makeTempDir")(function* (prefix: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  return yield* fileSystem.makeTempDirectoryScoped({ prefix });
-});
-
-const writeTextFile = Effect.fn("CodexHomeLayout.test.writeTextFile")(function* (
-  filePath: string,
-  contents: string,
-) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  yield* fileSystem.makeDirectory(path.dirname(filePath), { recursive: true });
-  yield* fileSystem.writeFileString(filePath, contents);
-});
-
-it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
-  describe("resolveCodexHomeLayout", () => {
-    it.effect("uses the shared home for continuation and the shadow home for runtime", () =>
-      Effect.gen(function* () {
-        const path = yield* Path.Path;
-        const sharedHome = yield* makeTempDir("t3code-codex-shared-");
-        const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
-        const shadowHome = path.join(shadowRoot, "shadow");
-
-        const layout = yield* resolveCodexHomeLayout(
-          decodeCodexSettings({
-            homePath: sharedHome,
-            shadowHomePath: shadowHome,
-          }),
-        );
-
-        expect(layout).toMatchObject({
-          mode: "authOverlay",
-          sharedHomePath: sharedHome,
-          effectiveHomePath: shadowHome,
-          continuationKey: `codex:home:${sharedHome}`,
-        });
-      }),
-    );
+const decodeSettings = Schema.decodeSync(CodexSettings);
+const fixture = Effect.fn("codexRuntimeHomeFixture")(function* (shadow = "") {
+  const fs = yield* FileSystem.FileSystem;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "codex-runtime-" });
+  const origin = NodePath.join(root, "native");
+  const state = NodePath.join(root, "state");
+  yield* fs.makeDirectory(origin);
+  const settings = decodeSettings({
+    homePath: origin,
+    shadowHomePath: shadow && NodePath.join(root, shadow),
   });
+  const layout = yield* resolveCodexRuntimeHome(state, "personal", settings, {});
+  return { fs, root, origin, layout, home: layout.effectiveHomePath };
+});
 
-  describe("materializeCodexShadowHome", () => {
-    it.effect.skipIf(!symlinksSupported)(
-      "materializes a shadow home with shared state links and private auth",
-      () =>
-        Effect.gen(function* () {
-          const fileSystem = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const sharedHome = yield* makeTempDir("t3code-codex-shared-");
-          const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
-          const shadowHome = path.join(shadowRoot, "shadow");
-
-          yield* fileSystem.makeDirectory(path.join(sharedHome, "sessions"));
-          yield* writeTextFile(path.join(sharedHome, "config.toml"), 'model = "gpt-5-codex"\n');
-          yield* writeTextFile(
-            path.join(sharedHome, "models_cache.json"),
-            '{"models":["shared"]}\n',
-          );
-          yield* writeTextFile(path.join(sharedHome, "auth.json"), '{"shared":true}\n');
-          yield* writeTextFile(path.join(sharedHome, "auth.lock"), "");
-          yield* fileSystem.makeDirectory(shadowHome, { recursive: true });
-          yield* writeTextFile(path.join(shadowHome, "auth.json"), '{"shadow":true}\n');
-          yield* writeTextFile(path.join(shadowHome, "auth.lock"), "");
-          yield* fileSystem.symlink(
-            path.join(sharedHome, "models_cache.json"),
-            path.join(shadowHome, "models_cache.json"),
-          );
-
-          const layout = yield* resolveCodexHomeLayout(
-            decodeCodexSettings({
-              homePath: sharedHome,
-              shadowHomePath: shadowHome,
-            }),
-          );
-
-          yield* materializeCodexShadowHome(layout);
-
-          const sessionsTarget = yield* fileSystem.readLink(path.join(shadowHome, "sessions"));
-          const configTarget = yield* fileSystem.readLink(path.join(shadowHome, "config.toml"));
-          const mcpOauthLocksTarget = yield* fileSystem.readLink(
-            path.join(shadowHome, "mcp-oauth-locks"),
-          );
-          const modelsCacheExists = yield* fileSystem.exists(
-            path.join(shadowHome, "models_cache.json"),
-          );
-          const authLinkResult = yield* fileSystem
-            .readLink(path.join(shadowHome, "auth.json"))
-            .pipe(Effect.result);
-          const authContents = yield* fileSystem.readFileString(path.join(shadowHome, "auth.json"));
-          const authLockLinkResult = yield* fileSystem
-            .readLink(path.join(shadowHome, "auth.lock"))
-            .pipe(Effect.result);
-
-          expect(sessionsTarget).toBe(path.join(sharedHome, "sessions"));
-          expect(configTarget).toBe(path.join(sharedHome, "config.toml"));
-          expect(mcpOauthLocksTarget).toBe(path.join(sharedHome, "mcp-oauth-locks"));
-          expect(modelsCacheExists).toBe(false);
-          expect(authLinkResult._tag).toBe("Failure");
-          expect(authContents).toContain("shadow");
-          expect(authLockLinkResult._tag).toBe("Failure");
-        }),
-    );
-
-    it.effect.skipIf(!symlinksSupported)(
-      "replaces a Codex-created local sqlite maintenance lock with the shared lock",
-      () =>
-        Effect.gen(function* () {
-          const fileSystem = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const sharedHome = yield* makeTempDir("t3code-codex-shared-");
-          const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
-          const shadowHome = path.join(shadowRoot, "shadow");
-          const sharedLock = path.join(sharedHome, ".sqlite-maintenance.lock");
-          const shadowLock = path.join(shadowHome, ".sqlite-maintenance.lock");
-
-          yield* writeTextFile(sharedLock, "");
-          yield* writeTextFile(shadowLock, "");
-
-          const layout = yield* resolveCodexHomeLayout(
-            decodeCodexSettings({
-              homePath: sharedHome,
-              shadowHomePath: shadowHome,
-            }),
-          );
-
-          yield* materializeCodexShadowHome(layout);
-
-          expect(yield* fileSystem.readLink(shadowLock)).toBe(sharedLock);
-        }),
-    );
-
-    it.effect.skipIf(!symlinksSupported)(
-      "accepts Codex-created shadow-local runtime directories",
-      () =>
-        Effect.gen(function* () {
-          const fileSystem = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const sharedHome = yield* makeTempDir("t3code-codex-shared-");
-          const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
-          const shadowHome = path.join(shadowRoot, "shadow");
-
-          yield* fileSystem.makeDirectory(path.join(sharedHome, "log"));
-          yield* fileSystem.makeDirectory(path.join(sharedHome, "memories"));
-          yield* fileSystem.makeDirectory(path.join(sharedHome, "tmp"));
-          yield* writeTextFile(path.join(sharedHome, "config.toml"), 'model = "gpt-5-codex"\n');
-          yield* writeTextFile(path.join(shadowHome, "auth.json"), '{"shadow":true}\n');
-          yield* fileSystem.makeDirectory(path.join(shadowHome, "log"), { recursive: true });
-          yield* fileSystem.makeDirectory(path.join(shadowHome, "memories"), { recursive: true });
-          yield* fileSystem.makeDirectory(path.join(shadowHome, "tmp"), { recursive: true });
-
-          const layout = yield* resolveCodexHomeLayout(
-            decodeCodexSettings({
-              homePath: sharedHome,
-              shadowHomePath: shadowHome,
-            }),
-          );
-
-          yield* materializeCodexShadowHome(layout);
-
-          const configTarget = yield* fileSystem.readLink(path.join(shadowHome, "config.toml"));
-          const logLinkResult = yield* fileSystem
-            .readLink(path.join(shadowHome, "log"))
-            .pipe(Effect.result);
-          const memoriesLinkResult = yield* fileSystem
-            .readLink(path.join(shadowHome, "memories"))
-            .pipe(Effect.result);
-          const tmpLinkResult = yield* fileSystem
-            .readLink(path.join(shadowHome, "tmp"))
-            .pipe(Effect.result);
-
-          expect(configTarget).toBe(path.join(sharedHome, "config.toml"));
-          expect(logLinkResult._tag).toBe("Failure");
-          expect(memoriesLinkResult._tag).toBe("Failure");
-          expect(tmpLinkResult._tag).toBe("Failure");
-        }),
-    );
-
-    it.effect("rejects shadow homes that point at the shared home", () =>
+it.layer(NodeServices.layer)("Codex runtime home", (it) => {
+  it.effect.skipIf(!symlinksSupported)(
+    "retains account, instructions and config across launches while keeping writable roots private",
+    () =>
       Effect.gen(function* () {
-        const sharedHome = yield* makeTempDir("t3code-codex-shared-");
-        const layout = yield* resolveCodexHomeLayout(
-          decodeCodexSettings({
-            homePath: sharedHome,
-            shadowHomePath: sharedHome,
-          }),
+        const { fs, root, origin, home, layout } = yield* fixture("overlay");
+        yield* fs.makeDirectory(layout.accountHome);
+        yield* fs.writeFileString(NodePath.join(layout.accountHome, "auth.json"), "overlay-login");
+        yield* fs.writeFileString(NodePath.join(origin, "AGENTS.md"), "instruction");
+        yield* fs.writeFileString(
+          NodePath.join(origin, "config.toml"),
+          "# sentinel\n[profiles.work]\n",
         );
-
-        const error = yield* materializeCodexShadowHome(layout).pipe(Effect.flip);
-
-        expect(error).toBeInstanceOf(CodexShadowHomePathConflictError);
-        expect(error).toMatchObject({
-          sharedHomePath: sharedHome,
-          effectiveHomePath: sharedHome,
+        yield* fs.makeDirectory(NodePath.join(origin, "future_state"));
+        yield* fs.symlink(
+          NodePath.join(origin, "future_state"),
+          NodePath.join(layout.accountHome, "sessions"),
+        );
+        yield* Effect.all([prepareCodexRuntimeHome(layout), prepareCodexRuntimeHome(layout)], {
+          concurrency: "unbounded",
         });
-        expect(error.message).toBe(
-          `Codex shadow home path '${sharedHome}' must be different from the shared home path '${sharedHome}'.`,
+        expect(layout.continuationKey).toBe(`codex:home:${origin}`);
+        expect(home.startsWith(NodePath.join(root, "state") + NodePath.sep)).toBe(true);
+        expect(yield* fs.readFileString(NodePath.join(home, "auth.json"))).toBe("overlay-login");
+        expect(yield* fs.readFileString(NodePath.join(home, "AGENTS.md"))).toBe("instruction");
+        expect(yield* fs.readFileString(NodePath.join(home, "config.toml"))).toContain(
+          "# sentinel",
+        );
+        expect(yield* fs.readDirectory(home)).not.toContain("future_state");
+        expect(
+          codexRuntimeEnvironment(layout, { CODEX_SQLITE_HOME: origin }).CODEX_SQLITE_HOME,
+        ).toBe(home);
+        yield* fs.writeFileString(NodePath.join(home, "config.toml"), "# local");
+        expect(yield* fs.readFileString(NodePath.join(origin, "config.toml"))).toContain(
+          "# sentinel",
+        );
+        yield* fs.writeFileString(NodePath.join(origin, "config.toml"), "# updated");
+        yield* prepareCodexRuntimeHome(layout);
+        expect(yield* fs.readFileString(NodePath.join(home, "config.toml"))).toContain("# updated");
+        expect(yield* fs.readLink(NodePath.join(layout.accountHome, "sessions"))).toBe(
+          NodePath.join(origin, "future_state"),
         );
       }),
-    );
+  );
 
+  it.effect.skipIf(!symlinksSupported)(
+    "routes OS-keyring sign-in to the runtime identity and retains native file credentials for auto fallback",
+    () =>
+      Effect.gen(function* () {
+        const { fs, layout, home, origin } = yield* fixture();
+        const config = NodePath.join(origin, "config.toml");
+        yield* fs.writeFileString(config, 'cli_auth_credentials_store = "keyring"');
+        yield* prepareCodexRuntimeHome(layout);
+        expect(yield* resolveCodexAuthHome(layout)).toBe(home);
+        expect(yield* fs.readDirectory(home)).not.toContain("auth.json");
+        yield* fs.writeFileString(config, 'cli_auth_credentials_store = "auto"');
+        expect(yield* resolveCodexAuthHome(layout)).toBe(home);
+        yield* fs.writeFileString(NodePath.join(origin, "auth.json"), "fixture");
+        yield* prepareCodexRuntimeHome(layout);
+        expect(yield* resolveCodexAuthHome(layout)).toBe(origin);
+        expect(yield* fs.readLink(NodePath.join(home, "auth.json"))).toBe(
+          NodePath.join(origin, "auth.json"),
+        );
+      }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "imports a named rollout once, with its archived history base",
+    () =>
+      Effect.gen(function* () {
+        const { fs, origin, layout, home } = yield* fixture();
+        const dir = NodePath.join("sessions", "2026", "12", "01");
+        const id = "019c0000-0000-7000-8000-000000000001";
+        const revision = "019c0000-0000-7000-8000-000000000002";
+        const other = "019c0000-0000-7000-8000-000000000003";
+        const name = (key: string) => `rollout-2026-12-01T12-00-00-${key}.jsonl`;
+        const header = (base: boolean) =>
+          JSON.stringify({
+            type: "session_meta",
+            payload: { id, ...(base && { history_base: { thread_id: id, end_byte_offset: 80 } }) },
+          }) + "\n";
+        yield* fs.makeDirectory(NodePath.join(origin, dir), { recursive: true });
+        yield* fs.makeDirectory(NodePath.join(origin, "archived_sessions"));
+        yield* fs.writeFileString(
+          NodePath.join(origin, dir, name(id + "_" + revision)),
+          header(true),
+        );
+        yield* fs.writeFileString(NodePath.join(origin, dir, name(other)), "unrelated");
+        yield* fs.writeFileString(
+          NodePath.join(origin, "archived_sessions", name(id)),
+          header(false),
+        );
+        yield* prepareCodexRuntimeHome(layout);
+        // A previous process stopped after publishing the base and before publishing the new head.
+        yield* fs.makeDirectory(NodePath.join(home, "archived_sessions"));
+        yield* fs.copyFile(
+          NodePath.join(origin, "archived_sessions", name(id)),
+          NodePath.join(home, "archived_sessions", name(id)),
+        );
+        yield* fs.makeDirectory(NodePath.join(home, ".t3-imports"));
+        yield* fs.writeFileString(NodePath.join(home, ".t3-imports", id), "");
+        yield* Effect.all(
+          [ensureCodexRuntimeSession(layout, id), ensureCodexRuntimeSession(layout, id)],
+          { concurrency: "unbounded" },
+        );
+        expect(yield* fs.readDirectory(NodePath.join(home, dir))).toEqual([
+          name(id + "_" + revision),
+        ]);
+        expect(yield* fs.readFileString(NodePath.join(home, "archived_sessions", name(id)))).toBe(
+          header(false),
+        );
+        const local = NodePath.join(home, dir, name(id + "_" + revision));
+        yield* fs.writeFileString(local, "local turn\n", { flag: "a" });
+        yield* ensureCodexRuntimeSession(layout, id);
+        expect(yield* fs.readFileString(local)).toContain("local turn");
+        expect(
+          yield* fs.readFileString(NodePath.join(origin, dir, name(id + "_" + revision))),
+        ).toBe(header(true));
+      }),
+  );
+
+  for (const compressed of [false, true])
     it.effect.skipIf(!symlinksSupported)(
-      "rejects shared entries that already exist in the shadow home as real files",
+      `keeps fork prefixes separate from later full parent resumes (compressed ${compressed})`,
       () =>
         Effect.gen(function* () {
-          const path = yield* Path.Path;
-          const sharedHome = yield* makeTempDir("t3code-codex-shared-");
-          const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
-          const shadowHome = path.join(shadowRoot, "shadow");
-          yield* writeTextFile(path.join(sharedHome, "config.toml"), 'model = "gpt-5-codex"\n');
-          yield* writeTextFile(path.join(shadowHome, "config.toml"), 'model = "local"\n');
-
-          const layout = yield* resolveCodexHomeLayout(
-            decodeCodexSettings({
-              homePath: sharedHome,
-              shadowHomePath: shadowHome,
-            }),
-          );
-
-          const error = yield* materializeCodexShadowHome(layout).pipe(Effect.flip);
-
-          expect(error).toBeInstanceOf(CodexShadowHomeEntryConflictError);
-          expect(error).toMatchObject({
-            sharedHomePath: sharedHome,
-            effectiveHomePath: shadowHome,
-            entryName: "config.toml",
-            linkPath: path.join(shadowHome, "config.toml"),
-            targetPath: path.join(sharedHome, "config.toml"),
+          const { fs, origin, layout, home } = yield* fixture();
+          const parent = "019c0000-0000-7000-8000-000000000011";
+          const child = "019c0000-0000-7000-8000-000000000012";
+          const dir = NodePath.join("sessions", "2026", "12", "01");
+          const filename = (id: string) => `rollout-2026-12-01T12-00-00-${id}.jsonl`;
+          const folder = NodePath.join(origin, dir);
+          yield* fs.makeDirectory(folder, { recursive: true });
+          const header = (id: string, base?: { thread_id: string; end_byte_offset: number }) =>
+            JSON.stringify({
+              type: "session_meta",
+              payload: { cwd: "/工作", id, ...(base && { history_base: base }) },
+            }) + "\n";
+          const prefix =
+            header(parent) + '{"type":"event_msg","payload":{"message":"inherited"}}\n';
+          const full =
+            prefix +
+            JSON.stringify({
+              type: "event_msg",
+              payload: { message: "parent only".repeat(20000) },
+            }) +
+            "\n";
+          const rawParent = compressed ? NodeZlib.zstdCompressSync(full) : Buffer.from(full);
+          const parentFile = NodePath.join(folder, filename(parent) + (compressed ? ".zst" : ""));
+          yield* fs.writeFile(parentFile, rawParent);
+          const original = header(child, {
+            thread_id: parent,
+            end_byte_offset: Buffer.byteLength(prefix),
           });
-          expect(error.message).toBe(
-            `Cannot create Codex shadow home entry 'config.toml' because '${path.join(shadowHome, "config.toml")}' already exists and is not a symlink.`,
-          );
+          yield* fs.writeFileString(NodePath.join(folder, filename(child)), original);
+          yield* prepareCodexRuntimeHome(layout);
+          const localChild = NodePath.join(home, dir, filename(child));
+          const localParent = NodePath.join(home, dir, filename(parent));
+          const archive = NodePath.join(home, "archived_sessions");
+          for (let attempt = 0; attempt < 2; attempt++) {
+            if (attempt) {
+              yield* fs.remove(localChild);
+              yield* fs.writeFileString(NodePath.join(home, ".t3-imports", child), "");
+            }
+            yield* ensureCodexRuntimeSession(layout, child);
+            const restored = yield* fs.readFileString(localChild);
+            const base = JSON.parse(restored).payload.history_base;
+            expect(base.thread_id).not.toBe(parent);
+            expect(base.end_byte_offset).toBe(Buffer.byteLength(prefix));
+            expect(restored.replace(base.thread_id, parent)).toBe(original);
+            expect(yield* fs.readDirectory(archive)).toEqual([filename(base.thread_id)]);
+            const inherited = yield* fs.readFileString(
+              NodePath.join(archive, filename(base.thread_id)),
+            );
+            expect(inherited.replace(base.thread_id, parent)).toBe(prefix);
+            expect(yield* fs.readDirectory(NodePath.join(home, dir))).not.toContain(
+              filename(parent),
+            );
+          }
+          yield* ensureCodexRuntimeSession(layout, parent);
+          expect(yield* fs.readFileString(localParent)).toBe(full);
+          expect(Buffer.from(yield* fs.readFile(parentFile))).toEqual(rawParent);
+          expect(yield* fs.readFileString(NodePath.join(folder, filename(child)))).toBe(original);
         }),
     );
-  });
+
+  it.effect.skipIf(!symlinksSupported)(
+    "rejects redirected runtime roots and skips linked native transcript directories",
+    () =>
+      Effect.gen(function* () {
+        const { fs, origin, layout, home } = yield* fixture();
+        yield* prepareCodexRuntimeHome(layout);
+        yield* fs.symlink(origin, NodePath.join(home, "sessions"));
+        expect(yield* Effect.flip(prepareCodexRuntimeHome(layout))).toMatchObject({
+          _tag: "CodexRuntimeHomeError",
+        });
+        yield* fs.remove(NodePath.join(home, "sessions"));
+        yield* fs.symlink(origin, NodePath.join(origin, "sessions"));
+        yield* ensureCodexRuntimeSession(layout, "019c0000-0000-7000-8000-000000000001");
+        expect(yield* fs.readDirectory(home)).not.toContain("sessions");
+      }),
+  );
 });
