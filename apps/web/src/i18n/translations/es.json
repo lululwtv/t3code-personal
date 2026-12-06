@@ -23025,5 +23025,66 @@
   "15cf1e5f6faf65ee": "Ninguna voz coincide.",
   "466fedece1f482ae": "Modelo",
   "b04d07a7e53f477b": "El modelo de OpenRouter que transcribe tu dictado.",
-  "e7099a2abf7a2773": "tts texto a voz hablar leer en voz alta voz reproducción Grok OpenRouter ElevenLabs"
+  "e7099a2abf7a2773": "tts texto a voz hablar leer en voz alta voz reproducción Grok OpenRouter ElevenLabs",
+  "0151d735ee3a010c": "Redactar una solicitud de revisión",
+  "132837b63c1b751d": "No hay ningún chat principal vinculado a este ámbito. Configura un coordinador para ver las tareas correspondientes.",
+  "19bd2a689d957956": [
+    "Registros de chats principales cargados: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Pendientes: ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "20084d84add46148": "Abrir el chat principal",
+  "28e6754afc52c7a9": "Todas las tareas de los proyectos",
+  "2fb953a046335bec": [
+    "No se pudieron cargar los registros de tareas de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " chats principales."
+  ],
+  "46ab5553e7c99602": "Aún no hay registros de tareas disponibles.",
+  "4fd6d53b7ccd6f3b": "El estado de las tareas no está disponible mientras se restablece la conexión con este entorno.",
+  "64de67ce9c7e3d3f": "Aún no hay tareas. Empieza a programar o solicita una revisión desde el chat principal.",
+  "6b5c1f386c926c49": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " de las ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " tareas mostradas están completadas"
+  ],
+  "7b10783ef58f7615": "Chats principales de los proyectos",
+  "8dab85e829063e6c": "Tareas del proyecto",
+  "93aa7ad85b3ff71a": "Redactar una solicitud de programación",
+  "adae883fd7189da7": "Cargando tareas…",
+  "aef6b046f292d8fd": "No se pueden crear tareas en este servidor. Usa el chat principal.",
+  "cb6d2ebfbccccc7f": "Tareas completadas entre las mostradas",
+  "e307525d5e25c255": "Algunos registros de los chats principales aún se están cargando o no están disponibles. Los totales incluyen los registros de tareas cargados y los chats secundarios visibles de todos los niveles.",
+  "e8f3f1d84adb655b": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " completadas"
+  ],
+  "e92b4f4d94d0df3b": "Tarea sin título",
+  "f11f4ec1dc8b3d24": "El campo de mensaje del chat principal aún no está listo. Vuelve a intentarlo cuando termine de cargarse."
 }

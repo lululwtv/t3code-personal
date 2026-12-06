@@ -22874,5 +22874,66 @@
   "15cf1e5f6faf65ee": "Ingen röst matchar.",
   "466fedece1f482ae": "Modell",
   "b04d07a7e53f477b": "OpenRouter-modellen som transkriberar din diktering.",
-  "e7099a2abf7a2773": "tts text till tal uppläsning läs upp röst uppspelning Grok OpenRouter ElevenLabs"
+  "e7099a2abf7a2773": "tts text till tal uppläsning läs upp röst uppspelning Grok OpenRouter ElevenLabs",
+  "0151d735ee3a010c": "Skriv ett utkast till en granskningsbegäran",
+  "132837b63c1b751d": "Ingen huvudchatt är kopplad till det här området. Konfigurera en samordnare för att se tillhörande uppgifter.",
+  "19bd2a689d957956": [
+    "Inlästa huvudchattposter: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Saknas fortfarande: ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "20084d84add46148": "Öppna huvudchatten",
+  "28e6754afc52c7a9": "Alla projektuppgifter",
+  "2fb953a046335bec": [
+    "Det gick inte att läsa in uppgiftsposter för ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " huvudchattar."
+  ],
+  "46ab5553e7c99602": "Det finns inga uppgiftsposter ännu.",
+  "4fd6d53b7ccd6f3b": "Uppgifternas status är inte tillgänglig medan miljön återansluter.",
+  "64de67ce9c7e3d3f": "Inga uppgifter ännu. Börja koda eller begär en granskning från huvudchatten.",
+  "6b5c1f386c926c49": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " visade uppgifter klara"
+  ],
+  "7b10783ef58f7615": "Projektens huvudchattar",
+  "8dab85e829063e6c": "Projektuppgifter",
+  "93aa7ad85b3ff71a": "Skriv ett utkast till ett kodningsuppdrag",
+  "adae883fd7189da7": "Läser in uppgifter…",
+  "aef6b046f292d8fd": "Det går inte att skapa uppgifter på den här servern. Använd huvudchatten.",
+  "cb6d2ebfbccccc7f": "Slutförda uppgifter i den här vyn",
+  "e307525d5e25c255": "Vissa huvudchattposter läses fortfarande in eller är inte tillgängliga. Antalen omfattar inlästa uppgiftsposter och synliga underchattar på alla nivåer.",
+  "e8f3f1d84adb655b": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " klara"
+  ],
+  "e92b4f4d94d0df3b": "Namnlös uppgift",
+  "f11f4ec1dc8b3d24": "Huvudchattens meddelandefält är inte klart ännu. Försök igen när det har lästs in."
 }

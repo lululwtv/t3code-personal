@@ -24,6 +24,21 @@ import {
 const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
 const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
+
+describe("coordinator chat bindings", () => {
+  it("leaves existing installations unbound and preserves explicitly bound thread IDs", () => {
+    expect(decodeServerSettings({})).toMatchObject({
+      globalMainThreadId: null,
+      projectMainThreadIds: {},
+    });
+    const bindings = {
+      globalMainThreadId: "global-main",
+      projectMainThreadIds: { alpha: "alpha-main", beta: "beta-main" },
+    };
+    expect(decodeServerSettings(bindings)).toMatchObject(bindings);
+  });
+});
+
 const encodeProviderInstanceEnvironment = Schema.encodeSync(ProviderInstanceEnvironment);
 const decodeProviderInstanceEnvironment = Schema.decodeSync(ProviderInstanceEnvironment);
 // The environment variable shape builds released before secret references decode.
