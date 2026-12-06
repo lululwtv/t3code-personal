@@ -23,13 +23,19 @@ const { values } = NodeUtil.parseArgs({
     // An unpackaged app directory for a plain Electron executable, as PR CI runs it.
     app: { type: "string" },
     "artifacts-dir": { type: "string" },
+    "isolated-profile": { type: "boolean" },
   },
 });
 const executable = values.executable;
 if (!executable)
   throw new Error(
-    "Usage: smoke-desktop-app.ts --executable <app> [--app <dir>] [--artifacts-dir <dir>]",
+    "Usage: smoke-desktop-app.ts --executable <app> [--app <dir>] [--artifacts-dir <dir>] [--isolated-profile]",
   );
+const isolatedProfile = values["isolated-profile"];
+// oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone smoke tooling checks the launch host without an Effect runtime.
+if (isolatedProfile && process.platform !== "darwin") {
+  throw new Error("--isolated-profile is supported only on macOS.");
+}
 const artifactsDir = NodePath.resolve(values["artifacts-dir"] ?? "desktop-launch-check");
 
 const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-desktop-launch-"));
@@ -69,19 +75,30 @@ let child: NodeChildProcess.ChildProcess | undefined;
 let browser: Browser | undefined;
 try {
   child = NodeChildProcess.spawn(
-    executable,
+    isolatedProfile ? NodePath.resolve(executable) : executable,
     [
       ...(values.app ? [NodePath.resolve(values.app)] : []),
       // Linux CI runners do not allow the Chromium sandbox's user namespaces.
       "--no-sandbox",
       "--remote-debugging-port=0",
+      ...(isolatedProfile
+        ? [`--user-data-dir=${NodePath.join(home, "electron")}`, "--use-mock-keychain"]
+        : []),
     ],
     {
       stdio: ["ignore", "inherit", "pipe"],
-      // HOME stays real: on macOS a fake HOME has no login keychain, and safeStorage blocks the
-      // main process on a keychain dialog. macOS keeps its Electron profile in the runner's HOME.
+      cwd: isolatedProfile ? home : undefined,
       env: {
-        ...process.env,
+        // CI uses the runner's HOME for safeStorage. Local isolation uses Chromium's mock
+        // keychain and a clean environment with no provider paths or credentials inherited.
+        ...(isolatedProfile
+          ? {
+              HOME: home,
+              CFFIXED_USER_HOME: home,
+              TMPDIR: home,
+              PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+            }
+          : process.env),
         XDG_CONFIG_HOME: NodePath.join(home, ".config"),
         XDG_DATA_HOME: NodePath.join(home, ".local/share"),
         T3CODE_HOME: t3Home,
