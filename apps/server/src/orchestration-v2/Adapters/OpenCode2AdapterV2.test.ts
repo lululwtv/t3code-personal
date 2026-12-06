@@ -2039,6 +2039,30 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 
+  it.effect("preserves the binding when a managed OpenCode 2 checkpoint is missing", () =>
+    Effect.gen(function* () {
+      const runtime = yield* openCode2ReplayRuntimeWithInstructions(
+        [
+          ...opening,
+          out("session.get", { sessionID: SESSION }),
+          reply("session.get", {
+            status: 404,
+            body: {
+              _tag: "SessionNotFoundError",
+              sessionID: SESSION,
+              message: "Session not found",
+            },
+          }),
+        ],
+        { external: false },
+      );
+      const failure = yield* runtime
+        .resumeThread({ providerThread: providerThread(yield* DateTime.now) })
+        .pipe(Effect.flip);
+      assert.equal(failure._tag, "ProviderAdapterMissingCheckpointError");
+    }),
+  );
+
   it.effect("moves the session when the thread's worktree changed", () =>
     Effect.gen(function* () {
       const runtime = yield* openCode2ReplayRuntimeWithInstructions([

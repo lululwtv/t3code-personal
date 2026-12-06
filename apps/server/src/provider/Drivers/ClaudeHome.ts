@@ -44,7 +44,7 @@ export const makeClaudeEnvironment = Effect.fn("makeClaudeEnvironment")(function
   const resolvedHomePath = yield* resolveClaudeHomePath(config);
   return {
     ...resolvedBaseEnv,
-    // Changing HOME hides macOS Keychain credentials; use CLAUDE_CONFIG_DIR to keep login access.
+    // Claude scopes its Keychain service to this literal directory. Keep HOME for other tools.
     CLAUDE_CONFIG_DIR: resolvedHomePath,
   };
 });
@@ -159,7 +159,7 @@ export const makeClaudeContinuationGroupKey = Effect.fn("makeClaudeContinuationG
     const fileSystem = yield* FileSystem.FileSystem;
     const resolvedHomePath = yield* resolveClaudeHomePath(config, environment);
     // Two instances that reach one Claude home through a symlink share sessions, so they can resume.
-    // Only the key uses the real path: the spawn keeps the literal path, which names the Keychain login.
+    // This is the native session origin; the runtime directory independently scopes the login.
     const canonicalHomePath = yield* fileSystem
       .realPath(resolvedHomePath)
       .pipe(Effect.orElseSucceed(() => resolvedHomePath));
@@ -187,5 +187,5 @@ export const claudeSignedOutMessage = (input: {
     input.configDir !== undefined
       ? ` from ${quotePath(input.cwd)}, with CLAUDE_CONFIG_DIR set to ${quotePath(input.configDir)}`
       : "";
-  return `Claude could not authenticate. Sign in to Claude Code in this provider's settings, or run \`claude auth login\` on this environment's machine${configuration}, then start a new thread. For API-key authentication, check this instance's configured credentials.`;
+  return `Claude could not authenticate. Each T3 Claude provider has its own sign-in. Sign in to Claude Code in this provider's settings, or run \`claude auth login\` on this environment's machine${configuration}, then start a new thread. For API-key authentication, check this instance's configured credentials.`;
 };

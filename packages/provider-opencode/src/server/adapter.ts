@@ -71,7 +71,10 @@ import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
-import { readableProviderErrorMessage } from "./providerErrorMessage.ts";
+import {
+  missingOpenCodeSessionMessage,
+  readableProviderErrorMessage,
+} from "./providerErrorMessage.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -3803,13 +3806,14 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             },
             (effect, threadInput) =>
               effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterEnsureThreadError({
-                      driver: OPENCODE_PROVIDER,
-                      threadId: threadInput.threadId,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  cause._tag === "ProviderAdapterMissingCheckpointError"
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterEnsureThreadError({
+                        driver: OPENCODE_PROVIDER,
+                        threadId: threadInput.threadId,
+                        cause,
+                      }),
                 ),
               ),
           ),
@@ -3818,6 +3822,21 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               const sessionId = nativeThreadId(threadInput.providerThread);
               const response = yield* sdkCall("session.get", { sessionID: sessionId }, () =>
                 client.session.get({ sessionID: sessionId }),
+              ).pipe(
+                Effect.mapError((cause) =>
+                  !connection.external && isOpenCodeNotFound(cause)
+                    ? new ProviderAdapter.ProviderAdapterMissingCheckpointError({
+                        driver: OPENCODE_PROVIDER,
+                        providerThreadId: threadInput.providerThread.id,
+                        detail: missingOpenCodeSessionMessage(
+                          1,
+                          sessionId,
+                          options.environment.OPENCODE_DB ??
+                            "the opencode.db file in the session directory shown in T3 provider settings",
+                        ),
+                      })
+                    : cause,
+                ),
               );
               const nativeSession = unwrapData("session.get", response);
               // OpenCode 1.x runs a session, and publishes its events, in the directory it lives
@@ -3851,14 +3870,15 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             },
             (effect, threadInput) =>
               effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterResumeThreadError({
-                      driver: OPENCODE_PROVIDER,
-                      providerSessionId: input.providerSessionId,
-                      providerThreadId: threadInput.providerThread.id,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  cause._tag === "ProviderAdapterMissingCheckpointError"
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterResumeThreadError({
+                        driver: OPENCODE_PROVIDER,
+                        providerSessionId: input.providerSessionId,
+                        providerThreadId: threadInput.providerThread.id,
+                        cause,
+                      }),
                 ),
               ),
           ),

@@ -1,3 +1,4 @@
+import { providerSessionDirectory } from "@t3tools/provider-core/server/pathExpansion";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -78,7 +79,16 @@ const encodeJsonLine = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const PI_INSTANCE_ID = ProviderInstanceId.make("pi");
 const THREAD_ID = ThreadId.make("thread-pi-test");
 const SESSION_ID = ProviderSessionId.make("provider-session-pi-test");
-const FAKE_SESSION_FILE = "/fake/.pi/agent/sessions/--workspace--/0001_abc.jsonl";
+const testSessionDirectory = Effect.gen(function* () {
+  const host = yield* ProviderHost.ProviderHost;
+  const dir = providerSessionDirectory(host.paths.stateDir, PI_PROVIDER, PI_INSTANCE_ID);
+  yield* (yield* FileSystem.FileSystem).makeDirectory(dir, { recursive: true }).pipe(Effect.orDie);
+  return dir;
+});
+const testSessionFile = Effect.map(
+  testSessionDirectory,
+  (dir) => `${dir}/--workspace--/0001_abc.jsonl`,
+);
 /** Deliberately outside the valid pid range so a group-kill can never land. */
 const FAKE_PID = 999_999_999;
 
@@ -250,7 +260,7 @@ const makeFakePiWithResponses = Effect.fnUntraced(function* (
   let failFork = false;
   let vetoNewSession = false;
   let deferredLifecycle: string | undefined;
-  let sessionFile = FAKE_SESSION_FILE;
+  let sessionFile = yield* testSessionFile;
   let sessionGeneration = 0;
   let models: ReadonlyArray<unknown> = [];
   let isStreaming: boolean | null = null;
@@ -551,7 +561,8 @@ const makeFakePiWithResponses = Effect.fnUntraced(function* (
   } satisfies FakePi;
 });
 
-const makeFakePi: Effect.Effect<FakePi> = makeFakePiWithResponses();
+const makeFakePi: Effect.Effect<FakePi, never, ProviderHost.ProviderHost | FileSystem.FileSystem> =
+  makeFakePiWithResponses();
 
 const makeAdapter = Effect.fnUntraced(function* (
   fake: FakePi,
@@ -1131,7 +1142,7 @@ describe("PiAdapterV2", () => {
       assert.equal(offer.providerThreadId, providerThread.id);
       assert.equal(offer.delivery, "adapter_buffered");
       assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
-      yield* fake.resolveDeferredState(recordedIdleState(FAKE_SESSION_FILE));
+      yield* fake.resolveDeferredState(recordedIdleState(yield* testSessionFile));
       yield* Fiber.join(registering);
       let dispatchCommitted = false;
       yield* offer.dispatchIfCurrent!(
@@ -1560,11 +1571,11 @@ describe("PiAdapterV2", () => {
           SESSION_ID,
           undefined,
           undefined,
-          FAKE_SESSION_FILE,
+          yield* testSessionFile,
         );
         const args = fake.lastSpawn().args;
         assert.include(args, "--session");
-        assert.equal(args[args.indexOf("--session") + 1], FAKE_SESSION_FILE);
+        assert.equal(args[args.indexOf("--session") + 1], yield* testSessionFile);
         assert.notInclude(args, "--no-session");
         assert.notInclude(args, "--no-extensions");
         assert.include(args, "--extension");
@@ -1583,7 +1594,9 @@ describe("PiAdapterV2", () => {
         yield* Deferred.await(reading);
         yield* TestClock.adjust(Duration.millis(16_820));
         yield* fake.resolveDeferredState({
-          ...recordedIdleState(FAKE_SESSION_FILE.replace("/--workspace--/", "/--workspace--/./")),
+          ...recordedIdleState(
+            (yield* testSessionFile).replace("/--workspace--/", "/--workspace--/./"),
+          ),
         });
         const providerThread = yield* Fiber.join(registering);
         assert.equal(providerThread.id, persisted.id);
@@ -1651,7 +1664,7 @@ describe("PiAdapterV2", () => {
           SESSION_ID,
           undefined,
           undefined,
-          FAKE_SESSION_FILE,
+          yield* testSessionFile,
         );
         assert.include(failed.lastSpawn().args, "--session");
         yield* Deferred.await(transportDown);
@@ -1663,10 +1676,10 @@ describe("PiAdapterV2", () => {
         const switched = replacement.allRequests().find((r) => r.type === "switch_session");
         if (providerThread.nativeThreadRef === null) {
           assert.isUndefined(switched);
-          assert.notEqual(resumed.nativeThreadRef?.nativeId, FAKE_SESSION_FILE);
+          assert.notEqual(resumed.nativeThreadRef?.nativeId, yield* testSessionFile);
         } else {
-          assert.equal(switched?.sessionPath, FAKE_SESSION_FILE);
-          assert.equal(resumed.nativeThreadRef?.nativeId, FAKE_SESSION_FILE);
+          assert.equal(switched?.sessionPath, yield* testSessionFile);
+          assert.equal(resumed.nativeThreadRef?.nativeId, yield* testSessionFile);
         }
         yield* startTurn(runtime, resumed);
         yield* replacement.takeRequest("prompt");
@@ -1684,14 +1697,16 @@ describe("PiAdapterV2", () => {
       const fileSystem = yield* FileSystem.FileSystem;
       const fake = yield* makeFakePi;
       const forkFake = yield* makeFakePi;
-      const forkFile = "/fake/forked-into-worktree.jsonl";
+      const forkFile = `${yield* testSessionDirectory}/forked-into-worktree.jsonl`;
       const { runtime } = yield* openRuntime(fake, "default", THREAD_ID, SESSION_ID, forkFake);
       const providerThread = yield* runtime.ensureThread({
         threadId: THREAD_ID,
         modelSelection: modelSelection("default"),
         runtimePolicy,
       });
-      const dir = yield* fileSystem.makeTempDirectoryScoped();
+      const dir = yield* fileSystem.makeTempDirectoryScoped({
+        directory: yield* testSessionDirectory,
+      });
       const sessionAt = (sessionCwd: string) =>
         Effect.gen(function* () {
           const file = `${dir}/${sessionCwd.length}.jsonl`;
@@ -1714,13 +1729,37 @@ describe("PiAdapterV2", () => {
 
       const otherCwd = yield* sessionAt(`${host.paths.cwd}-original-checkout`);
       forkFake.queueState({ sessionFile: forkFile });
-      fake.queueState({ sessionFile: FAKE_SESSION_FILE });
+      fake.queueState({ sessionFile: yield* testSessionFile });
       fake.queueState({ sessionFile: forkFile });
       const resumed = yield* runtime.resumeThread({ providerThread: otherCwd });
       const args = forkFake.lastSpawn().args;
       assert.equal(args[args.indexOf("--fork") + 1], otherCwd.nativeThreadRef?.nativeId);
       assert.equal(lastSwitch(), forkFile);
       assert.equal(resumed.nativeThreadRef?.nativeId, forkFile);
+
+      const nativeDirectory = yield* fileSystem.makeTempDirectoryScoped();
+      const nativePath = `${nativeDirectory}/selected.jsonl`;
+      const source = encodeJsonLine({
+        type: "session",
+        version: 3,
+        id: "native",
+        cwd: host.paths.cwd,
+      });
+      yield* fileSystem.writeFileString(nativePath, source);
+      forkFake.queueState({ sessionFile: forkFile });
+      fake.queueState({ sessionFile: forkFile });
+      fake.queueState({ sessionFile: forkFile });
+      const imported = yield* runtime.resumeThread({
+        providerThread: {
+          ...sameCwd,
+          nativeThreadRef: { driver: PI_PROVIDER, nativeId: nativePath, strength: "strong" },
+        },
+      });
+      assert.equal(forkFake.lastSpawn().args.at(-1), nativePath);
+      assert.equal(imported.nativeThreadRef?.nativeId, forkFile);
+      assert.equal(imported.nativeMetadata?.piOriginSessionFile, nativePath);
+      assert.equal(lastSwitch(), forkFile);
+      assert.equal(yield* fileSystem.readFileString(nativePath), source);
 
       // A cold start may attach only a session recorded in this cwd; others take the fork above.
       for (const thread of [sameCwd, otherCwd]) {
@@ -1780,7 +1819,7 @@ describe("PiAdapterV2", () => {
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
       fake.queueState({
-        sessionFile: FAKE_SESSION_FILE,
+        sessionFile: yield* testSessionFile,
         model: { provider: "anthropic", id: "large", contextWindow: 1_000_000 },
       });
       fake.queueModels([{ provider: "anthropic", id: "small", contextWindow: 32_000 }]);
@@ -1853,7 +1892,7 @@ describe("PiAdapterV2", () => {
         existingProviderThread: placeholder,
       });
       assert.equal(providerThread.id, placeholder.id);
-      assert.equal(providerThread.nativeThreadRef?.nativeId, FAKE_SESSION_FILE);
+      assert.equal(providerThread.nativeThreadRef?.nativeId, yield* testSessionFile);
       assert.isFalse(fake.allRequests().some((request) => request.type === "new_session"));
       const updated = yield* takeEvent((event) => event.type === "provider_thread.updated");
       assert.isTrue(
@@ -1923,7 +1962,7 @@ describe("PiAdapterV2", () => {
         fake.queueState({
           model: { provider: "anthropic", id: "model-b" },
           thinkingLevel: "high",
-          sessionFile: FAKE_SESSION_FILE,
+          sessionFile: yield* testSessionFile,
         });
         const { runtime, takeEvent } = yield* openRuntime(fake);
         const providerThread = yield* runtime.ensureThread({
@@ -2036,7 +2075,7 @@ describe("PiAdapterV2", () => {
         modelSelection: modelSelection("default"),
         runtimePolicy,
       });
-      assert.equal(providerThread.nativeThreadRef?.nativeId, FAKE_SESSION_FILE);
+      assert.equal(providerThread.nativeThreadRef?.nativeId, yield* testSessionFile);
       const childFile = "/fake/extension-child.jsonl";
 
       // An extension command such as /handoff calls ctx.newSession(); later prompts go to its file.
@@ -2085,7 +2124,7 @@ describe("PiAdapterV2", () => {
         fake.queueState({
           model: { provider: "xai", id: "grok-4.6" },
           thinkingLevel: "medium",
-          sessionFile: FAKE_SESSION_FILE,
+          sessionFile: yield* testSessionFile,
           sessionId: "abc",
         });
         const { runtime, takeEvent } = yield* openRuntime(fake);
@@ -2179,7 +2218,7 @@ describe("PiAdapterV2", () => {
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
       const forkFake = yield* makeFakePi;
-      const forkFile = "/fake/forked.jsonl";
+      const forkFile = `${yield* testSessionDirectory}/forked.jsonl`;
       const { runtime, takeEvent } = yield* openRuntime(
         fake,
         "default",
@@ -2219,7 +2258,7 @@ describe("PiAdapterV2", () => {
       yield* fake.emit({ type: "agent_settled" });
       yield* takeEvent((event) => event.type === "turn.terminal");
       forkFake.queueState({ sessionFile: forkFile });
-      fake.queueState({ sessionFile: FAKE_SESSION_FILE });
+      fake.queueState({ sessionFile: yield* testSessionFile });
       fake.queueState({ sessionFile: forkFile });
       const target = ThreadId.make("fork-target");
       const forked = yield* runtime.forkThread({
@@ -2231,9 +2270,9 @@ describe("PiAdapterV2", () => {
       assert.equal(forked.appThreadId, target);
       assert.equal(forked.nativeThreadRef?.nativeId, forkFile);
       assert.notEqual(forked.id, source.id);
-      assert.equal(source.nativeThreadRef?.nativeId, FAKE_SESSION_FILE);
+      assert.equal(source.nativeThreadRef?.nativeId, yield* testSessionFile);
       const args = forkFake.lastSpawn().args;
-      assert.equal(args[args.indexOf("--fork") + 1], FAKE_SESSION_FILE);
+      assert.equal(args[args.indexOf("--fork") + 1], yield* testSessionFile);
       assert.include(args, "--no-extensions");
       assert.include(args, "--no-tools");
       assert.include(args, "--offline");
@@ -3140,7 +3179,7 @@ describe("PiAdapterV2", () => {
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
       fake.queueState({
-        sessionFile: FAKE_SESSION_FILE,
+        sessionFile: yield* testSessionFile,
         model: { provider: "anthropic", id: "large", contextWindow: 1_000_000 },
       });
       const { runtime, takeEvent } = yield* openRuntime(fake);
@@ -3296,7 +3335,7 @@ describe("PiAdapterV2", () => {
   ] as const)("restores a legacy checkpoint after a %s", (scenario) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const dir = yield* fs.makeTempDirectoryScoped();
+      const dir = yield* fs.makeTempDirectoryScoped({ directory: yield* testSessionDirectory });
       const original = `${dir}/z-original.jsonl`;
       const switched = `${dir}/current.jsonl`;
       const priorFork = `${dir}/fork.jsonl`;

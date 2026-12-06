@@ -11,6 +11,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { prepareClaudeRuntimeHome } from "./Drivers/ClaudeRuntimeHome.ts";
 import { claudeSignInUrl, makeClaudeAuth } from "./ClaudeAuth.ts";
 
 const testLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
@@ -39,14 +40,14 @@ case "$1 $2" in
     printf '%s' "$code" > "$dir/received"
     [ "$code" = good-code ] || exit 1
   fi
-  touch "$dir/signed-in"
+  touch "$CLAUDE_CONFIG_DIR/signed-in"
   echo "Login successful."
   ;;
 "auth status")
-  if [ -e "$dir/signed-in" ]; then echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0; fi
+  if [ -e "$CLAUDE_CONFIG_DIR/signed-in" ]; then echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0; fi
   echo '{"loggedIn":false,"authMethod":"none"}'; exit 1
   ;;
-"auth logout") rm -f "$dir/signed-in" ;;
+"auth logout") rm -f "$CLAUDE_CONFIG_DIR/signed-in" ;;
 esac
 `;
 
@@ -56,18 +57,27 @@ const makeHarness = Effect.fn("ClaudeAuth.test.makeHarness")(function* (
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-auth-" });
   const binaryPath = `${dir}/claude`;
+  const instanceId = ProviderInstanceId.make("claudeAgent");
+  const layout = yield* prepareClaudeRuntimeHome({
+    stateDir: `${dir}/state`,
+    instanceId,
+    config: { enabled: true, homePath: `${dir}/native` },
+    environment: {},
+  });
   const script = fakeClaude(dir);
   yield* fs.writeFileString(
     binaryPath,
-    options.statusSaysSignedOut ? script.replace('touch "$dir/signed-in"', ":") : script,
+    options.statusSaysSignedOut
+      ? script.replace('touch "$CLAUDE_CONFIG_DIR/signed-in"', ":")
+      : script,
     { mode: 0o755 },
   );
   let changes = 0;
   const controller = yield* makeClaudeAuth({
-    instanceId: ProviderInstanceId.make("claudeAgent"),
-    credentialKey: `claude:home:${dir}`,
+    instanceId,
+    credentialKey: `claude:home:${layout.homePath}`,
     binaryPath,
-    environment: { PATH: "/usr/bin:/bin", HOME: dir },
+    environment: { PATH: "/usr/bin:/bin", HOME: dir, CLAUDE_CONFIG_DIR: layout.homePath },
     onChanged: Effect.sync(() => {
       changes++;
     }),
@@ -81,14 +91,14 @@ const makeHarness = Effect.fn("ClaudeAuth.test.makeHarness")(function* (
       state.phase === "succeeded" || state.phase === "failed" || state.phase === "cancelled",
   );
   const waiting = waitFor((state) => state.phase === "waiting");
-  return { fs, dir, controller, waiting, finished, changes: () => changes };
+  return { fs, dir, layout, controller, waiting, finished, changes: () => changes };
 });
 
 // The fixtures are /bin/sh scripts.
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude Code sign-in", () => {
   it.live("passes the pasted code to the CLI and checks auth status", () =>
     Effect.gen(function* () {
-      const { fs, dir, controller, waiting, finished, changes } = yield* makeHarness();
+      const { fs, dir, layout, controller, waiting, finished, changes } = yield* makeHarness();
       yield* controller.start(owner, Effect.void, "console", undefined, "client");
       const prompt = yield* waiting;
       assert.deepInclude(prompt.interaction, {
@@ -100,6 +110,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude Code si
       assert.strictEqual((yield* finished).phase, "succeeded");
       assert.strictEqual(yield* fs.readFileString(`${dir}/received`), "good-code");
       assert.strictEqual((yield* fs.readFileString(`${dir}/method`)).trim(), "--console");
+      assert.isTrue(yield* fs.exists(`${layout.homePath}/signed-in`));
+      assert.isFalse(yield* fs.exists(`${layout.originHome}/signed-in`));
       assert.strictEqual(changes(), 1);
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
@@ -164,11 +176,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude Code si
 
   it.live("logout runs the CLI's own logout", () =>
     Effect.gen(function* () {
-      const { fs, dir, controller, changes } = yield* makeHarness();
-      yield* fs.writeFileString(`${dir}/signed-in`, "");
+      const { fs, layout, controller, changes } = yield* makeHarness();
+      yield* fs.writeFileString(`${layout.homePath}/signed-in`, "");
       const state = yield* controller.logout(Effect.void);
       assert.strictEqual(state.message, "Signed out of Claude Code.");
-      assert.isFalse(yield* fs.exists(`${dir}/signed-in`));
+      assert.isFalse(yield* fs.exists(`${layout.homePath}/signed-in`));
       assert.strictEqual(changes(), 1);
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );

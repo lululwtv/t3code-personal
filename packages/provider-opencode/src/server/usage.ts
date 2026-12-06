@@ -1,6 +1,10 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Uses nanosecond stat timestamps (mtimeNs/ctimeNs) for reliable snapshot caching.
 import * as NodeFSP from "node:fs/promises";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { ProviderDriverKind } from "@t3tools/contracts";
+import {
+  expandHomePath,
+  providerSessionDirectory,
+} from "@t3tools/provider-core/server/pathExpansion";
 import {
   totalTokens,
   type ProviderUsageReader,
@@ -868,6 +872,16 @@ export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCode
     const roots = new Set<string>();
     for (const instance of instances) {
       for (const root of yield* resolveOpenCodeDataDirs(instance.environment)) roots.add(root);
+      if (stateDir !== undefined && !instance.config?.serverUrl.trim()) {
+        const dir = providerSessionDirectory(
+          stateDir,
+          ProviderDriverKind.make("opencode"),
+          instance.instanceId,
+        );
+        const fs = yield* FileSystem.FileSystem;
+        if (yield* fs.exists(path.join(dir, "opencode.db")).pipe(Effect.orElseSucceed(() => false)))
+          roots.add(dir);
+      }
     }
     const filterFiles = (
       files: readonly { readonly path: string; readonly records: readonly UsageRecord[] }[],

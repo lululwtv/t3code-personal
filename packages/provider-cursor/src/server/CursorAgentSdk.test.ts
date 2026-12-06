@@ -162,8 +162,16 @@ describe("CursorAgentSdkRunner", () => {
         vi.importActual<typeof import("./sdk.ts")>("./sdk.ts"),
       );
       const sdk = loaders.loadCursorSdk();
-      const store = new sdk.JsonlLocalAgentStore(workspace);
       const storeCwd = `${workspace}/checkout`;
+      const stateRoot = `${workspace}/t3-state`;
+      const store = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          loaders
+            .loadCursorSqlite()
+            .SqliteLocalAgentStore.open({ workspaceRef: storeCwd, stateRoot }),
+        ),
+        (store) => Effect.promise(() => store.dispose()),
+      );
       const cwd = `${workspace}/worktree`;
       const platform = yield* Effect.promise(() =>
         sdk.createAgentPlatform({ localStore: store, workspaceRef: storeCwd }),
@@ -177,11 +185,24 @@ describe("CursorAgentSdkRunner", () => {
           loadSqlite: loaders.loadCursorSqlite,
         }),
       );
+      const missing = yield* runner
+        .open({
+          operation: "resume",
+          agentId: agent.agentId,
+          storeCwd,
+          stateRoot: `${workspace}/other-t3-state`,
+          options: { apiKey: "synthetic-cursor-key", local: { cwd } },
+          threadId: ThreadId.make("moved-workspace"),
+          providerSessionId: ProviderSessionId.make("moved-workspace"),
+        })
+        .pipe(Effect.flip);
+      assert.equal(missing.method, CursorAgentSdk.CURSOR_MISSING_CHECKPOINT);
       const session = yield* runner.open({
         operation: "resume",
+        stateRoot,
         agentId: agent.agentId,
         storeCwd,
-        options: { apiKey: "synthetic-cursor-key", local: { cwd, store } },
+        options: { apiKey: "synthetic-cursor-key", local: { cwd } },
         threadId: ThreadId.make("moved-workspace"),
         providerSessionId: ProviderSessionId.make("moved-workspace"),
       });
@@ -462,19 +483,21 @@ describe("CursorAgentSdkRunner", () => {
         const runner = yield* CursorAgentSdk.CursorAgentSdkRunner;
         const session = yield* runner.open({
           operation: "create",
+          stateRoot: "/t3/one/workspace",
           options: { local: { cwd: "/workspace/cursor-store-test" } },
           threadId: ThreadId.make("thread-cursor-agent-sdk-store"),
           providerSessionId: ProviderSessionId.make("provider-session-cursor-agent-sdk-store"),
         });
         const peer = yield* runner.open({
           operation: "create",
+          stateRoot: "/t3/one/workspace",
           options: { local: { cwd: "/workspace/cursor-store-test" } },
           threadId: ThreadId.make("thread-cursor-agent-sdk-store-peer"),
           providerSessionId: ProviderSessionId.make("provider-session-cursor-agent-sdk-store-peer"),
         });
 
         assert.deepStrictEqual(cursorSdkMock.sqliteOpen.mock.calls, [
-          [{ workspaceRef: "/workspace/cursor-store-test" }],
+          [{ workspaceRef: "/workspace/cursor-store-test", stateRoot: "/t3/one/workspace" }],
         ]);
         const passedOptions = cursorSdkMock.create.mock.calls[0]?.[0] as
           | { readonly local?: { readonly store?: { readonly persistRunEvents?: boolean } } }

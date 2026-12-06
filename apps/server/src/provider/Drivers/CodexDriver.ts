@@ -66,9 +66,12 @@ import {
 } from "@t3tools/provider-core/server/snapshotSettings";
 import {
   codexContinuationIdentity,
-  codexHomeLaunchArgs,
-  materializeCodexShadowHome,
-  resolveCodexHomeLayout,
+  codexRuntimeLaunchArgs,
+  codexStorageLaunchArgs,
+  codexRuntimeEnvironment,
+  prepareCodexRuntimeHome,
+  resolveCodexRuntimeHome,
+  resolveCodexAuthHome,
 } from "./CodexHomeLayout.ts";
 import { makeManagedCodexProvider } from "./CodexManagedProvider.ts";
 import { makeCodexCliAuth } from "../CodexCliAuth.ts";
@@ -164,7 +167,7 @@ export type CodexDriverEnv =
 export const CodexDriver: ProviderDriver<
   CodexSettings,
   CodexDriverEnv,
-  Path.Path | CodexUsageHistory.CodexUsageHistory
+  FileSystem.FileSystem | Path.Path | CodexUsageHistory.CodexUsageHistory
 > = {
   driverKind: DRIVER_KIND,
   metadata: {
@@ -201,15 +204,17 @@ export const CodexDriver: ProviderDriver<
     const installation = yield* CodexInstallation.CodexInstallation;
     const modelCatalog = yield* ModelCatalog.ModelCatalog;
     const currentCatalog = modelCatalog.current(DRIVER_KIND);
-    const processEnv = yield* withVendorCliInstallPath(
+    const nativeEnvironment = yield* withVendorCliInstallPath(
       yield* mergeProviderInstanceEnvironment(environment, yield* HostProcess.Environment),
     );
-    const environmentHome = processEnv.CODEX_HOME;
-    const homeConfig =
-      !config.homePath.trim() && environmentHome?.trim()
-        ? { ...config, homePath: environmentHome }
-        : config;
-    const homeLayout = yield* resolveCodexHomeLayout(homeConfig);
+    const { stateDir } = yield* ServerConfig.ServerConfig;
+    const homeLayout = yield* resolveCodexRuntimeHome(
+      stateDir,
+      instanceId,
+      config,
+      nativeEnvironment,
+    );
+    const processEnv = codexRuntimeEnvironment(homeLayout, nativeEnvironment);
     const continuationIdentity = codexContinuationIdentity(homeLayout);
     const stampInstance = withInstanceIdentity({
       instanceId,
@@ -220,13 +225,14 @@ export const CodexDriver: ProviderDriver<
     });
     const stampIdentity: typeof stampInstance = (draft) => ({
       ...stampInstance(draft),
+      localSessionDirectory: homeLayout.effectiveHomePath,
       // The vendor installer puts `codex` on PATH, so it cannot fill a custom binary path.
       setup: {
         canAuthenticate: true,
         canInstall: ["", "codex"].includes(config.binaryPath.trim()),
       },
     });
-    yield* materializeCodexShadowHome(homeLayout).pipe(
+    yield* prepareCodexRuntimeHome(homeLayout).pipe(
       Effect.mapError(
         (cause) =>
           new ProviderDriverError({
@@ -241,8 +247,11 @@ export const CodexDriver: ProviderDriver<
       ...config,
       enabled,
       binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
-      homePath: homeLayout.effectiveHomePath ?? "",
-      launchArgs: codexHomeLaunchArgs(pathService, homeLayout, config.launchArgs),
+      homePath: homeLayout.effectiveHomePath,
+      launchArgs: codexRuntimeLaunchArgs(
+        homeLayout,
+        resolveCodexLaunchArgs(config.launchArgs, nativeEnvironment),
+      ),
     } satisfies CodexSettings;
     const resolveInstallation = yield* makeCachedProviderMaintenanceResolution(
       resolveProviderMaintenanceCapabilitiesEffect(
@@ -270,7 +279,7 @@ export const CodexDriver: ProviderDriver<
         accentColor,
         environment,
         enabled,
-        config: homeConfig,
+        config,
       },
       {
         onUsageLimits: (update) => snapshot.applyUsageLimits(update),
@@ -353,15 +362,41 @@ export const CodexDriver: ProviderDriver<
     );
     // The auth.json directory. Auth overlays use effectiveHomePath; the continuation key would
     // conflate them with shared homes.
-    const accountKey = homeLayout.effectiveHomePath ?? homeLayout.sharedHomePath;
+    let accountKey = yield* resolveCodexAuthHome(homeLayout).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderDriverError({
+            driver: DRIVER_KIND,
+            instanceId,
+            detail: cause.message,
+            cause,
+          }),
+      ),
+    );
+    const prepareAuthHome = prepareCodexRuntimeHome(homeLayout).pipe(
+      Effect.andThen(resolveCodexAuthHome(homeLayout)),
+      Effect.tap((home) =>
+        Effect.sync(() => {
+          accountKey = home;
+        }),
+      ),
+    );
+    // A native-home account helper can backfill its SQLite catalog from the native rollouts.
+    // Keep that catalog out of the runtime used by T3 conversation reads and resumes.
+    const authState = pathService.join(homeLayout.effectiveHomePath, "auth-helper");
     const auth = yield* makeCodexCliAuth({
       instanceId,
-      credentialKey: `codex:${accountKey}`,
+      get credentialKey() {
+        return `codex:${accountKey}`;
+      },
+      prepareHome: prepareAuthHome,
       launch: {
         binaryPath: effectiveConfig.binaryPath,
-        homePath: effectiveConfig.homePath,
-        launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
-        environment: processEnv,
+        launchArgs: codexStorageLaunchArgs(
+          authState,
+          resolveCodexLaunchArgs(config.launchArgs, nativeEnvironment),
+        ),
+        environment: { ...processEnv, CODEX_SQLITE_HOME: authState },
       },
       onChanged: codexHelper.invalidateAll.pipe(
         Effect.andThen(snapshot.refresh),
@@ -454,15 +489,17 @@ export const CodexDriver: ProviderDriver<
     // `codex login` and `codex logout` rewrite auth.json outside T3.
     // A missing home cannot be watched, so wait for it, watch it, and recheck once that watch
     // is ready: a login written before then produces no event.
-    const authChanges = (
+    const trackChanges = (
+      directory: string,
+      names: ReadonlySet<string>,
       recheckWhenReady: boolean,
     ): Stream.Stream<unknown, PlatformError.PlatformError> =>
       Stream.unwrap(
         Effect.gen(function* () {
           const ready = yield* Deferred.make<void>();
           const changes = fileSystem
-            .watch(accountKey, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) })
-            .pipe(Stream.filter((event) => pathService.basename(event.path) === "auth.json"));
+            .watch(directory, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) })
+            .pipe(Stream.filter((event) => names.has(pathService.basename(event.path))));
           return recheckWhenReady
             ? Stream.merge(changes, Stream.fromEffect(Deferred.await(ready)))
             : changes;
@@ -471,33 +508,54 @@ export const CodexDriver: ProviderDriver<
         Stream.catchReason("PlatformError", "NotFound", () =>
           Stream.fromEffect(
             fileSystem
-              .exists(accountKey)
+              .exists(directory)
               .pipe(Effect.repeat({ until: Boolean, schedule: Schedule.spaced("1 second") })),
-          ).pipe(Stream.drain, Stream.concat(Stream.suspend(() => authChanges(true)))),
+          ).pipe(
+            Stream.drain,
+            Stream.concat(Stream.suspend(() => trackChanges(directory, names, true))),
+          ),
         ),
       );
     // A watch follows the folder it opened, so when the home is replaced, watch the new one.
-    let homeWatched = false;
-    const homeChanges = watchDirectoryReplacements(
-      (ready) => watchDirectoryEntry(pathService.resolve(accountKey), ready),
-      Stream.suspend(() => {
-        const replaced = homeWatched;
-        homeWatched = true;
-        return authChanges(replaced).pipe(Stream.as(undefined), Stream.ignoreCause({ log: true }));
-      }),
-    );
-    if (effectiveConfig.enabled) {
-      yield* homeChanges.pipe(
-        Stream.debounce(Duration.millis(250)),
-        Stream.runForEach(() =>
-          codexHelper.invalidateAll.pipe(
-            Effect.andThen(snapshot.refresh),
-            Effect.ignoreCause({ log: true }),
-          ),
-        ),
-        Effect.ignoreCause({ log: true }),
-        Effect.forkScoped,
+    const homeChanges = (directory: string, names: ReadonlySet<string>) => {
+      let homeWatched = false;
+      return watchDirectoryReplacements(
+        (ready) => watchDirectoryEntry(pathService.resolve(directory), ready),
+        Stream.suspend(() => {
+          const replaced = homeWatched;
+          homeWatched = true;
+          return trackChanges(directory, names, replaced).pipe(
+            Stream.as(undefined),
+            Stream.ignoreCause({ log: true }),
+          );
+        }),
       );
+    };
+    if (effectiveConfig.enabled) {
+      const watched = new Map<string, Set<string>>();
+      for (const [dir, name] of [
+        [homeLayout.sharedHomePath, "config.toml"],
+        [homeLayout.accountHome, "auth.json"],
+        [homeLayout.effectiveHomePath, "auth.json"],
+      ] as const) {
+        const names = watched.get(dir) ?? new Set<string>();
+        names.add(name);
+        watched.set(dir, names);
+      }
+      for (const [dir, names] of watched) {
+        yield* homeChanges(dir, names).pipe(
+          Stream.debounce(Duration.millis(250)),
+          Stream.runForEach(() =>
+            prepareAuthHome.pipe(
+              Effect.andThen(codexHelper.invalidateAll),
+              Effect.andThen(snapshot.refresh),
+              Effect.ignoreCause({ log: true }),
+            ),
+          ),
+          Effect.ignoreCause({ log: true }),
+          Effect.forkScoped,
+        );
+      }
     }
     return {
       instanceId,

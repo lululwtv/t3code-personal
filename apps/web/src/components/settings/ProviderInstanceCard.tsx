@@ -1447,6 +1447,21 @@ export function ProviderInstanceCard({
             </div>
           }
         />
+        <SettingsRow
+          title={gt`Local chat history`}
+          description={
+            liveProvider?.localSessionDirectory
+              ? gt`T3 stores this provider’s chat sessions in its data directory.`
+              : gt`T3 keeps its conversation records. This provider may also save sessions in its own storage.`
+          }
+          control={
+            liveProvider?.localSessionDirectory ? (
+              <code className="block max-w-full text-xs break-all select-all">
+                {liveProvider.localSessionDirectory}
+              </code>
+            ) : undefined
+          }
+        />
         {readsUsage ? (
           <SettingsRow
             title={gt`Usage access`}

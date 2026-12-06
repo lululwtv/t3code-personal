@@ -1,9 +1,14 @@
+import * as FileSystem from "effect/FileSystem";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { ProviderDriverKind } from "@t3tools/contracts";
+import {
+  expandHomePath,
+  providerSessionDirectory,
+} from "@t3tools/provider-core/server/pathExpansion";
 import {
   parseTimestampMs,
   tokenCount,
@@ -125,13 +130,18 @@ export const piUsageFormat: TranscriptUsageFormat<typeof PiScanState.Type> = {
   state: { initial: () => ({ sessionId: "" }), schema: PiScanState },
 };
 
-export const piUsageReader: ProviderUsageReader<PiSettings, Path.Path> = {
+export const piUsageReader: ProviderUsageReader<PiSettings, Path.Path | FileSystem.FileSystem> = {
   kind: "transcripts",
   provider: "pi",
   format: piUsageFormat,
   // Pi model IDs are `<provider>/<rate model>`.
   rateModel: (model) => model.slice(model.indexOf("/") + 1),
-  directories: Effect.fn("piUsageReader.directories")(function* ({ config, environment }) {
+  directories: Effect.fn("piUsageReader.directories")(function* ({
+    config,
+    environment,
+    stateDir,
+    instanceId,
+  }) {
     const path = yield* Path.Path;
     const home = yield* HostProcess.HomeDirectory;
     const platform = yield* HostProcess.Platform;
@@ -139,8 +149,17 @@ export const piUsageReader: ProviderUsageReader<PiSettings, Path.Path> = {
     const sessionDirArg = config === undefined ? undefined : piLaunchSessionDir(config.launchArgs);
     const launchDir =
       sessionDirArg === undefined ? undefined : expandHomePath(sessionDirArg, launchHome);
-    // --session-dir moves only T3-launched sessions; terminal sessions stay in Pi's own directory.
+    const managedDir =
+      stateDir === undefined
+        ? undefined
+        : providerSessionDirectory(stateDir, ProviderDriverKind.make("pi"), instanceId);
+    const fs = yield* FileSystem.FileSystem;
+    // Native and previously configured roots still contribute historical usage.
     return [
+      ...(managedDir !== undefined &&
+      (yield* fs.exists(managedDir).pipe(Effect.orElseSucceed(() => false)))
+        ? [{ dir: managedDir }]
+        : []),
       ...(launchDir !== undefined && path.isAbsolute(launchDir)
         ? [{ dir: path.resolve(launchDir) }]
         : []),

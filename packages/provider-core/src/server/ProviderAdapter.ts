@@ -305,6 +305,22 @@ export class ProviderAdapterResumeThreadError extends Schema.TaggedError<Provide
   }
 }
 
+export class ProviderAdapterMissingCheckpointError extends Schema.TaggedError<ProviderAdapterMissingCheckpointError>()(
+  "ProviderAdapterMissingCheckpointError",
+  {
+    driver: ProviderDriverKind,
+    providerThreadId: ProviderThreadId,
+    detail: Schema.optional(Schema.String),
+  },
+) {
+  override get message(): string {
+    return (
+      this.detail ??
+      "T3 could not find the provider session for this chat. Its conversation is still visible here. Check the original provider account and session storage before retrying."
+    );
+  }
+}
+
 /**
  * The native thread is live in another process that owns its writes. Starting
  * a replacement would split the conversation, so callers must not fall back.
@@ -548,6 +564,7 @@ export const ProviderAdapterV2Error = Schema.Union([
   ProviderAdapterCloseSessionError,
   ProviderAdapterResumeThreadError,
   ProviderAdapterThreadInUseError,
+  ProviderAdapterMissingCheckpointError,
   ProviderAdapterEnsureThreadError,
   ProviderAdapterReadThreadSnapshotError,
   ProviderAdapterRollbackThreadError,

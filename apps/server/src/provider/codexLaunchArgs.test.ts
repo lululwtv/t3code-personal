@@ -6,6 +6,7 @@ import { describe, it } from "vite-plus/test";
 
 import {
   codexAppServerArgs,
+  codexChatAppServerArgs,
   codexExecLaunchArgs,
   resolveCodexLaunchArgs,
 } from "./codexLaunchArgs.ts";
@@ -13,6 +14,14 @@ import {
 const decodeCodexSettings = Schema.decodeUnknownSync(CodexSettings);
 
 describe("codexAppServerArgs", () => {
+  it("overrides the native notify command only on the final chat launch", () => {
+    const native = codexAppServerArgs(String.raw`-c 'notify=["fixture"]' -c 'features.hooks=true'`);
+    const chat = codexChatAppServerArgs(native);
+    NodeAssert.deepEqual(chat.slice(-4), ["-c", "features.hooks=true", "-c", "notify=[]"]);
+    NodeAssert.ok(native.includes('notify=["fixture"]'));
+    NodeAssert.ok(!native.includes("notify=[]"));
+  });
+
   it.each([
     {
       name: "preserves escaped TOML quotes in config values",

@@ -212,10 +212,14 @@ import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import {
   claudeLocalSettingsDirectory,
   claudeSignedOutMessage,
-  makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
 } from "../../provider/Drivers/ClaudeHome.ts";
+import {
+  claudeRuntimeEnvironment,
+  importClaudeRuntimeSession,
+  prepareClaudeRuntimeHome,
+} from "../../provider/Drivers/ClaudeRuntimeHome.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   resolveClaudeCatalogContextWindowTokens,
@@ -4338,9 +4342,11 @@ export function claudeEffectiveQueryPolicyKey(
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"],
+  nativeConfig?: string,
 ): string {
   return JSON.stringify({
     workspace,
+    nativeConfig,
     runtimePolicy: claudeRuntimeQueryPolicyKey({
       ...queryPolicy,
       ...(mcpOverrides.allowedTools === undefined
@@ -6465,6 +6471,7 @@ function claudeProposedPlan(input: unknown): string | null {
 }
 
 export interface ClaudeAdapterV2Options {
+  readonly runtimeHome?: Effect.Success<ReturnType<typeof prepareClaudeRuntimeHome>>;
   readonly instanceId: ProviderInstanceId;
   readonly settings: ClaudeSettings;
   readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
@@ -6543,6 +6550,55 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     adapterOptions.settings,
     adapterOptions.environment,
   ).pipe(Effect.provideService(Path.Path, path));
+  const isMissingClaudeCheckpoint = Schema.is(
+    ProviderAdapter.ProviderAdapterMissingCheckpointError,
+  );
+  let nativeConfigStamp: string | undefined;
+  const refreshConfiguration =
+    adapterOptions.runtimeHome?.refresh.pipe(
+      Effect.tap((stamp) =>
+        Effect.sync(() => {
+          nativeConfigStamp = stamp;
+        }),
+      ),
+      Effect.mapError(
+        (cause) =>
+          new ProviderAdapter.ProviderAdapterProtocolError({
+            driver: CLAUDE_PROVIDER,
+            detail: "Could not refresh Claude configuration.",
+            cause,
+          }),
+      ),
+    ) ?? Effect.void;
+  const prepareResume = Effect.fnUntraced(function* (
+    nativeId: string,
+    source: OrchestrationV2ProviderThread,
+    required = false,
+  ) {
+    if (!adapterOptions.runtimeHome) return;
+    const found = yield* importClaudeRuntimeSession(
+      adapterOptions.runtimeHome,
+      nativeId,
+      source.providerInstanceId,
+      source.appThreadId,
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderAdapter.ProviderAdapterProtocolError({
+            driver: CLAUDE_PROVIDER,
+            detail: "Could not prepare the saved Claude session.",
+            cause,
+          }),
+      ),
+    );
+    if (!found && required)
+      return yield* new ProviderAdapter.ProviderAdapterMissingCheckpointError({
+        driver: CLAUDE_PROVIDER,
+        providerThreadId: source.id,
+        detail:
+          "This Claude session is missing from the selected account home. Restore this provider’s original Claude account home and retry, or start a new chat.",
+      });
+  });
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
   const customHome =
@@ -14679,6 +14735,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             queryPolicy,
             mcpOverrides,
             turnInput.runtimePolicy.workspace,
+            nativeConfigStamp,
           );
           const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
             queryPolicy,
@@ -14710,14 +14767,25 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             return existing;
           }
-          // A changed folder list alone must not end background work; a later process picks it up.
+          const mustKeepProcess = Effect.gen(function* () {
+            return (
+              existing !== null &&
+              ((yield* liveProcessRunsBackgroundWork(existing)) ||
+                scheduledWakeupsByNativeThread.has(nativeThreadId) ||
+                (yield* holdsBufferedWake(
+                  nativeThreadId,
+                  (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [],
+                )))
+            );
+          });
+          // Folder and native configuration changes can wait until the process holding its tasks and wakeups finishes.
           const queryPolicyKey =
             existing !== null &&
             existing.nativeThreadId === nativeThreadId &&
             !existing.stopping &&
             existing.queryPolicyKey !== openedQueryPolicyKey &&
             existing.queryPolicyKeyWithoutWorkspace === queryPolicyKeyWithoutWorkspace &&
-            (yield* liveProcessRunsBackgroundWork(existing))
+            (yield* mustKeepProcess)
               ? existing.queryPolicyKey
               : openedQueryPolicyKey;
           let replaceStaleProcess = false;
@@ -14731,13 +14799,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             resumeSessionAt === undefined
           ) {
             // Decided before the transcript read: with no pending wakeup then, none can fire during it.
-            const keepsWork =
-              (yield* liveProcessRunsBackgroundWork(existing)) ||
-              scheduledWakeupsByNativeThread.has(nativeThreadId) ||
-              (yield* holdsBufferedWake(
-                nativeThreadId,
-                (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [],
-              ));
+            const keepsWork = yield* mustKeepProcess;
             if (yield* liveProcessMissedTranscriptMessages(existing)) {
               if (keepsWork) {
                 yield* Effect.logWarning(
@@ -14898,6 +14960,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             turnInput.nativeThreadHasTurns ?? turnInput.providerTurnOrdinal > 1;
           const shouldResume =
             resumeSessionAt !== undefined || openedWithResume || hasPersistedProviderTurn;
+          if (shouldResume) {
+            yield* prepareResume(nativeThreadId, turnInput.providerThread, true);
+          }
           const sdkSettings = withThreadSkillSettings(
             launchArgSettings === undefined
               ? undefined
@@ -15216,6 +15281,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
         const startTurn = Effect.fn("ClaudeAdapterV2.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
+            yield* refreshConfiguration;
             modelCatalog = yield* loadModelCatalog;
             const startedAt = yield* DateTime.now;
             const nativeThreadId = yield* getNativeThreadId(turnInput.providerThread);
@@ -15747,15 +15813,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   ),
                 ),
               ),
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterTurnStartError({
-                    driver: CLAUDE_PROVIDER,
-                    threadId: turnInput.threadId,
-                    providerThreadId: turnInput.providerThread.id,
-                    runId: turnInput.runId,
-                    cause,
-                  }),
+              Effect.mapError((cause) =>
+                isMissingClaudeCheckpoint(cause)
+                  ? cause
+                  : new ProviderAdapter.ProviderAdapterTurnStartError({
+                      driver: CLAUDE_PROVIDER,
+                      threadId: turnInput.threadId,
+                      providerThreadId: turnInput.providerThread.id,
+                      runId: turnInput.runId,
+                      cause,
+                    }),
               ),
             ),
         );
@@ -16288,6 +16355,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               readonly providerThread: OrchestrationV2ProviderThread;
               readonly importedNativeSession?: boolean;
             }) {
+              yield* refreshConfiguration;
               const nativeThreadId = threadInput.providerThread.nativeThreadRef?.nativeId;
               if (nativeThreadId !== undefined && nativeThreadId !== null) {
                 const recordedTitle = threadInput.providerThread.nativeMetadata?.title;
@@ -16301,6 +16369,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 // A live process holds the conversation even before saving it.
                 (yield* Ref.get(queryContext))?.nativeThreadId !== nativeThreadId
               ) {
+                yield* prepareResume(
+                  nativeThreadId,
+                  threadInput.providerThread,
+                  threadInput.importedNativeSession === true ||
+                    threadInput.providerThread.firstRunOrdinal !== null ||
+                    threadInput.providerThread.lastRunOrdinal !== null,
+                );
                 if (missingNativeThreads.has(nativeThreadId)) {
                   return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                     driver: CLAUDE_PROVIDER,
@@ -16353,14 +16428,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             },
             (effect, threadInput) =>
               effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterResumeThreadError({
-                      driver: CLAUDE_PROVIDER,
-                      providerSessionId: input.providerSessionId,
-                      providerThreadId: threadInput.providerThread.id,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  isMissingClaudeCheckpoint(cause)
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterResumeThreadError({
+                        driver: CLAUDE_PROVIDER,
+                        providerSessionId: input.providerSessionId,
+                        providerThreadId: threadInput.providerThread.id,
+                        cause,
+                      }),
                 ),
               ),
           ),
@@ -16846,6 +16922,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
               const sourceNativeThreadId = yield* getNativeThreadId(forkInput.sourceProviderThread);
               yield* closeLiveQueryForNativeThread(sourceNativeThreadId);
+              yield* prepareResume(sourceNativeThreadId, forkInput.sourceProviderThread, true);
               const upToMessageId = yield* resolveClaudeForkUpToMessageId(forkInput);
               // A moved project still has its transcript under the original cwd.
               // Let the SDK find the session by ID within this Claude home.
@@ -16896,13 +16973,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             },
             (effect, forkInput) =>
               effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterForkThreadError({
-                      driver: CLAUDE_PROVIDER,
-                      providerThreadId: forkInput.sourceProviderThread.id,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  isMissingClaudeCheckpoint(cause)
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterForkThreadError({
+                        driver: CLAUDE_PROVIDER,
+                        providerThreadId: forkInput.sourceProviderThread.id,
+                        cause,
+                      }),
                 ),
               ),
           ),
@@ -16941,7 +17019,12 @@ export const createClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2Driver.create")(
     input: ProviderAdapterDriverCreateInput<ClaudeSettings>,
     hooks: Pick<
       ClaudeAdapterV2Options,
-      "scopedLimitNames" | "onUsageLimits" | "onSessionInit" | "modelCatalog" | "routeModelCatalog"
+      | "scopedLimitNames"
+      | "onUsageLimits"
+      | "onSessionInit"
+      | "modelCatalog"
+      | "routeModelCatalog"
+      | "runtimeHome"
     > = {},
   ) {
     const { instanceId, environment, enabled, config } = input;
@@ -16957,7 +17040,16 @@ export const createClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2Driver.create")(
       environment,
       hostEnvironment,
     );
-    const claudeEnvironment = yield* makeClaudeEnvironment(config, baseEnvironment);
+    const runtimeHome =
+      hooks.runtimeHome ??
+      (yield* prepareClaudeRuntimeHome({
+        stateDir: serverConfig.stateDir,
+        instanceId,
+        config: { ...config, enabled },
+        environment: baseEnvironment,
+      }));
+    const runtimeSettings = { ...config, enabled, homePath: runtimeHome.homePath };
+    const claudeEnvironment = claudeRuntimeEnvironment(runtimeHome.homePath, baseEnvironment);
     const path = yield* Path.Path;
     const random = yield* SecureRandom.SecureRandom;
     const binaryPath = yield* resolveClaudeSdkExecutablePath(
@@ -16966,7 +17058,8 @@ export const createClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2Driver.create")(
     );
     return yield* makeClaudeAdapterV2({
       instanceId,
-      settings: { ...config, enabled, binaryPath },
+      settings: { ...runtimeSettings, binaryPath },
+      runtimeHome,
       environment: claudeEnvironment,
       attachmentsDir: serverConfig.attachmentsDir,
       fileSystem,

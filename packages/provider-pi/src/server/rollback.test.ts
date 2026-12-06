@@ -12,6 +12,8 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { providerSessionDirectory } from "@t3tools/provider-core/server/pathExpansion";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -79,8 +81,15 @@ it.effect.each([
     const repro =
       scenario === "a checkpoint recorded before upgrading, followed by a session switch";
     const fs = yield* FileSystem.FileSystem;
-    const dir = yield* fs.makeTempDirectoryScoped();
-    const oldFile = `${dir}/old.jsonl`;
+    const host = yield* ProviderHost.ProviderHost;
+    const dir = providerSessionDirectory(
+      host.paths.stateDir,
+      PI_PROVIDER,
+      ProviderInstanceId.make("pi"),
+    );
+    yield* fs.makeDirectory(dir, { recursive: true });
+    const originDir = repro ? yield* fs.makeTempDirectoryScoped({ directory: dir }) : dir;
+    const oldFile = `${originDir}/old.jsonl`;
     const currentFile = `${dir}/current.jsonl`;
     const previousForkFile = `${dir}/previous-fork.jsonl`;
     const forkedFile = `${dir}/forked.jsonl`;
@@ -209,7 +218,17 @@ it.effect.each([
       runtimePolicy,
     });
     const events = yield* runtime.events.pipe(Stream.runDrain, Effect.result, Effect.forkScoped);
-    const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+    const ensured = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+    const providerThread = repro
+      ? { ...ensured, nativeMetadata: { piOriginSessionFile: `${originDir}/selected.jsonl` } }
+      : ensured;
+    if (repro) {
+      yield* fs.writeFileString(
+        `${originDir}/selected.jsonl`,
+        yield* fs.readFileString(currentFile),
+      );
+      yield* runtime.resumeThread({ providerThread });
+    }
     const turns = (repeated ? [1, 2, 3, 4] : [1, 2, 3]).map(
       (ordinal): OrchestrationV2ProviderTurn => ({
         id: ProviderTurnId.make(`turn-${ordinal}`),

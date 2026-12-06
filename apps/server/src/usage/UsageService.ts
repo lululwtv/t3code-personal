@@ -706,6 +706,7 @@ export const make = Effect.gen(function* () {
       Effect.fnUntraced(function* ([id, instance]) {
         const instanceConfig: ProviderUsageInstance<Config> = {
           instanceId: ProviderInstanceId.make(id),
+          stateDir: config.stateDir,
           config: Option.getOrUndefined(decodeConfig(instance.config ?? {})),
           environment: yield* mergeProviderInstanceEnvironment(
             instance.environment,
@@ -2164,6 +2165,7 @@ export const make = Effect.gen(function* () {
           let usageRecord = record;
           if (
             sharedSessionProviders.has(record.provider) &&
+            (record.provider !== "claude" || record.dedupeKey === null) &&
             crossFileSessions.has(record.sessionId)
           ) {
             // Dedupe moved copies but retain repeated equal events within a file, including second-precision timestamps.

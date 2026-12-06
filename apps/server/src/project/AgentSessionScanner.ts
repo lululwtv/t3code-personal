@@ -1995,7 +1995,7 @@ export const make = Effect.gen(function* () {
           const codexHome = environmentHome("CODEX_HOME");
           const codexSettings =
             config.value.homePath.trim().length === 0 &&
-            config.value.shadowHomePath.trim().length === 0 &&
+            config.value.setupMode !== "managed" &&
             codexHome?.trim()
               ? { ...config.value, homePath: codexHome }
               : config.value;

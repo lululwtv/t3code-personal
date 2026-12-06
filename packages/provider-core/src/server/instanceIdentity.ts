@@ -9,12 +9,16 @@ export const withInstanceIdentity =
     readonly driverKind: ProviderDriverKind;
     readonly displayName: string | undefined;
     readonly accentColor: string | undefined;
+    readonly localSessionDirectory?: string;
     readonly continuationGroupKey: string;
   }) =>
   (snapshot: ServerProviderDraft): ServerProvider => ({
     ...snapshot,
     instanceId: input.instanceId,
     driver: input.driverKind,
+    ...(input.localSessionDirectory === undefined
+      ? {}
+      : { localSessionDirectory: input.localSessionDirectory }),
     ...(input.displayName ? { displayName: input.displayName } : {}),
     ...(input.accentColor ? { accentColor: input.accentColor } : {}),
     continuation: { groupKey: input.continuationGroupKey },

@@ -1,3 +1,4 @@
+import { providerSessionDirectory } from "@t3tools/provider-core/server/pathExpansion";
 import {
   ProviderDriverKind,
   ProviderSetupError,
@@ -106,6 +107,7 @@ export const CursorDriver: ProviderDriver<
       instanceId,
     });
     const stampIdentity = withInstanceIdentity({
+      localSessionDirectory: providerSessionDirectory(host.paths.stateDir, DRIVER_KIND, instanceId),
       instanceId,
       driverKind: DRIVER_KIND,
       displayName: displayName ?? "Grok Build",

@@ -58,7 +58,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   const setup = { canAuthenticate: true, canInstall: true };
   const runtimePaths = {
     homePath: runtime.homeLayout.sharedHomePath,
-    shadowHomePath: runtime.homeLayout.mode === "authOverlay" ? runtime.homePath : null,
+    shadowHomePath: runtime.homeLayout.legacyHome ?? null,
   };
   const pending = makePendingCodexProvider({ ...config, enabled, customModels: [] }).pipe(
     Effect.map((draft) =>
@@ -67,6 +67,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
         models: [],
         setup,
         runtimePaths,
+        localSessionDirectory: runtime.homePath,
       }),
     ),
   );
@@ -172,6 +173,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
           })),
           setup,
           runtimePaths,
+          localSessionDirectory: runtime.homePath,
           ...(draft.slashCommands
             ? {
                 slashCommands: draft.slashCommands.filter((command) => command.name !== "feedback"),

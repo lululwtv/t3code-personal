@@ -801,8 +801,14 @@ export const withOpenCode2Catalog = (
     : {
         ...snapshot,
         status: "ready",
-        auth: { ...snapshot.auth, status: "authenticated" },
-        message: openCode2ReadyMessage(snapshot.version, catalog.length),
+        auth:
+          snapshot.localSessionDirectory === undefined
+            ? { ...snapshot.auth, status: "authenticated" }
+            : snapshot.auth,
+        message:
+          snapshot.localSessionDirectory !== undefined && snapshot.auth.status !== "authenticated"
+            ? snapshot.message
+            : openCode2ReadyMessage(snapshot.version, catalog.length),
         models: openCode2ProviderModels(settings, catalog),
       };
 

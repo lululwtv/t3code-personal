@@ -9,6 +9,10 @@ import type {
   SettingSource,
   ToolCall,
 } from "@cursor/sdk";
+import {
+  providerSessionDirectory,
+  workspaceSessionDirectory,
+} from "@t3tools/provider-core/server/pathExpansion";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivity";
@@ -2913,6 +2917,14 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               operation: openInput.operation,
               ...(openInput.agentId === undefined ? {} : { agentId: openInput.agentId }),
               storeCwd,
+              stateRoot: workspaceSessionDirectory(
+                providerSessionDirectory(
+                  host.paths.stateDir,
+                  CURSOR_DRIVER_KIND,
+                  adapterOptions.instanceId,
+                ),
+                storeCwd,
+              ),
               options,
               threadId: openInput.threadId,
               providerSessionId: input.providerSessionId,
@@ -3463,6 +3475,11 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             ),
           ensureThread: Effect.fn("CursorAdapterV2.ensureThread")(
             function* (threadInput: ProviderAdapter.ProviderAdapterV2EnsureThreadInput) {
+              if (threadInput.existingProviderThread?.nativeThreadRef != null) {
+                return yield* runtime.resumeThread({
+                  providerThread: threadInput.existingProviderThread,
+                });
+              }
               const opened = yield* openAgent({
                 operation: "create",
                 threadId: threadInput.threadId,
@@ -3483,13 +3500,14 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             },
             (effect, threadInput) =>
               effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterEnsureThreadError({
-                      driver: CursorAgentSdk.CURSOR_PROVIDER,
-                      threadId: threadInput.threadId,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  cause._tag === "ProviderAdapterMissingCheckpointError"
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterEnsureThreadError({
+                        driver: CursorAgentSdk.CURSOR_PROVIDER,
+                        threadId: threadInput.threadId,
+                        cause,
+                      }),
                 ),
               ),
           ),
@@ -3519,14 +3537,21 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             },
             (effect, threadInput) =>
               effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterResumeThreadError({
-                      driver: CursorAgentSdk.CURSOR_PROVIDER,
-                      providerSessionId: input.providerSessionId,
-                      providerThreadId: threadInput.providerThread.id,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  CursorAgentSdk.isCursorAgentSdkRunnerError(cause) &&
+                  cause.method === CursorAgentSdk.CURSOR_MISSING_CHECKPOINT
+                    ? new ProviderAdapter.ProviderAdapterMissingCheckpointError({
+                        driver: CursorAgentSdk.CURSOR_PROVIDER,
+                        providerThreadId: threadInput.providerThread.id,
+                        detail:
+                          "This chat’s Cursor checkpoint is missing from T3 storage. Chats created before the storage change can still have their checkpoint in the original Cursor workspace on this machine. The conversation remains visible in T3. To continue here, start a new chat with the messages you need.",
+                      })
+                    : new ProviderAdapter.ProviderAdapterResumeThreadError({
+                        driver: CursorAgentSdk.CURSOR_PROVIDER,
+                        providerSessionId: input.providerSessionId,
+                        providerThreadId: threadInput.providerThread.id,
+                        cause,
+                      }),
                 ),
               ),
           ),

@@ -41,7 +41,9 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 
+import { providerSessionDirectory } from "@t3tools/provider-core/server/pathExpansion";
 import * as ServerConfig from "../config.ts";
+import { prepareClaudeRuntimeHome } from "../provider/Drivers/ClaudeRuntimeHome.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as CodexUsageHistory from "./CodexUsageHistory.ts";
@@ -895,6 +897,24 @@ describe("UsageService", () => {
           yield* service.awaitPersisted;
           const restarted = yield* UsageService.make;
           assert.deepStrictEqual((yield* restarted.readSummary(WINDOW)).buckets, grown.buckets);
+          const managed = providerSessionDirectory(
+            (yield* ServerConfig.ServerConfig).stateDir,
+            ProviderDriverKind.make("pi"),
+            ProviderInstanceId.make("pi-extra"),
+          );
+          yield* Effect.promise(async () => {
+            await NodeFSP.mkdir(NodePath.join(managed, "workspace"), { recursive: true });
+            await NodeFSP.rename(
+              NodePath.join(dir, "fork.jsonl"),
+              NodePath.join(managed, "workspace", "fork.jsonl"),
+            );
+          });
+          const isolated = yield* restarted.readSummary(WINDOW);
+          assert.deepStrictEqual(isolated.buckets, grown.buckets);
+          assert.equal(
+            isolated.sources.filter((source) => source.fingerprint.provider === "pi").length,
+            2,
+          );
         }).pipe(
           Effect.scoped,
           Effect.provide(
@@ -2132,6 +2152,53 @@ describe("UsageService", () => {
             }),
           ),
         );
+      }),
+  );
+
+  it.effect(
+    "counts an adopted Claude history once, including its partial blocks and records without message IDs",
+    () =>
+      Effect.gen(function* () {
+        const { home, transcript, settings } = yield* setup;
+        const anonymous =
+          JSON.stringify({
+            type: "assistant",
+            timestamp: "2026-08-01T10:01:00Z",
+            sessionId: "session-1",
+            message: { model: "claude-fable-5", usage: { input_tokens: 1, output_tokens: 4 } },
+          }) + "\n";
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(transcript, claudeCopy(PARTIAL_USAGE) + anonymous),
+        );
+        yield* Effect.gen(function* () {
+          const stateDir = (yield* ServerConfig.ServerConfig).stateDir;
+          const runtime = yield* prepareClaudeRuntimeHome({
+            stateDir,
+            instanceId: "claudeAgent",
+            config: { homePath: NodePath.join(home, "claude"), enabled: true },
+            environment: {},
+          });
+          const project = NodePath.join(runtime.homePath, "projects", "proj");
+          yield* Effect.promise(async () => {
+            await NodeFSP.mkdir(project, { recursive: true });
+            await NodeFSP.writeFile(
+              NodePath.join(project, "session.jsonl"),
+              claudeCopy(PARTIAL_USAGE) + anonymous + claudeCopy(COMPLETE_USAGE) + claudeLine(2, 7),
+            );
+          });
+          const service = yield* UsageService.make;
+          const result = yield* service.readSummary(WINDOW);
+          assert.strictEqual(totalOutputTokens(result), 264 + 4 + 7);
+          assert.strictEqual(
+            result.buckets.reduce((sum, bucket) => sum + bucket.records, 0),
+            3,
+          );
+          yield* service.awaitPersisted;
+          assert.deepStrictEqual(
+            (yield* (yield* UsageService.make).readSummary(WINDOW)).buckets,
+            result.buckets,
+          );
+        }).pipe(Effect.provide(layerService({ prefix: "claude-runtime-copy", home, settings })));
       }),
   );
 

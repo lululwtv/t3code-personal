@@ -72,6 +72,7 @@ export type CursorWorkerRequest =
       readonly operation: CursorAgentSdkOpenInput["operation"];
       readonly agentId?: string;
       readonly storeCwd?: string;
+      readonly stateRoot?: string;
       readonly options: AgentOptions;
       readonly threadId: ThreadId;
       readonly providerSessionId: OrchestrationV2ProviderSession["id"];

@@ -486,6 +486,7 @@ export const AntigravityDriver: ProviderDriver<
       instanceId,
     });
     const stampIdentity = withInstanceIdentity({
+      localSessionDirectory: path.join(profileDirectory, "antigravity-acp", "conversations"),
       instanceId,
       driverKind: DRIVER,
       displayName,
