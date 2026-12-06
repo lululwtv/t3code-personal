@@ -12,6 +12,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { canBindCoordinator, readPairedMain } from "./coordinatorBindings.ts";
 import * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
@@ -41,6 +42,7 @@ import * as ProviderRuntimeRecovery from "./orchestration-v2/ProviderRuntimeReco
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
+import { startProjectMains } from "./project/projectMains.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./vcs/VcsAutomaticFetchInterval.ts";
@@ -552,7 +554,27 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           ),
         ),
       ),
-      recover: runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
+      recover: runStartupPhase(
+        "orchestration-v2.recovery",
+        Effect.gen(function* () {
+          yield* Effect.gen(function* () {
+            const id = yield* readPairedMain(serverConfig);
+            if (id === undefined) return;
+            const settings = yield* serverSettings.getSettings;
+            if (id === null && !settings.telegramMainPinned) return;
+            if (id !== null && !canBindCoordinator(yield* orchestrator.getThreadShell(id))) {
+              return yield* Effect.logWarning("Paired coordinator thread is unavailable.");
+            }
+            if (settings.telegramMainPinned && id === settings.globalMainThreadId) return;
+            yield* serverSettings.updateSettings({ syncTelegramMain: id });
+          }).pipe(
+            Effect.catchCause(() =>
+              Effect.logWarning("Could not import the paired coordinator thread."),
+            ),
+          );
+          return yield* providerRuntimeRecovery.recover;
+        }),
+      ),
       recoverDelegatedTasks: runStartupPhase(
         "orchestration-v2.delegated-tasks.recover",
         orchestrator.recoverDelegatedTasks,
@@ -575,6 +597,11 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         : Effect.succeed({})
       ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
     });
+    yield* startProjectMains.pipe(
+      Effect.catchCause(() =>
+        Effect.logWarning("Could not initialize project coordinator discovery."),
+      ),
+    );
     yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.

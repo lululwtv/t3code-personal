@@ -182,6 +182,19 @@ function pullRequestSettles(
   return pullRequestAtMs >= userAnchorMs;
 }
 
+function isBoundMain(
+  settings: Pick<
+    import("@t3tools/contracts").ServerSettings,
+    "globalMainThreadId" | "projectMainThreadIds"
+  >,
+  thread: Pick<ProjectionStore.ProjectionSettlementCandidate, "id" | "projectId">,
+) {
+  return (
+    settings.globalMainThreadId === thread.id ||
+    settings.projectMainThreadIds[thread.projectId] === thread.id
+  );
+}
+
 export function isAutoSettlementCandidate(
   thread: Omit<ProjectionStore.ProjectionSettlementCandidate, "latestResumingMessageAt">,
   nowMs: number,
@@ -385,6 +398,7 @@ export const make = Effect.gen(function* () {
     const candidates = threads.filter(
       (thread) =>
         (automaticSettlementEnabled || isDelegatedAppThread(thread)) &&
+        !isBoundMain(settings, thread) &&
         isAutoSettlementCandidate(thread, nowMs),
     );
 
@@ -424,6 +438,7 @@ export const make = Effect.gen(function* () {
         // A terminal still running a program keeps its thread open; a later sweep settles it.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
         const uuid = yield* random.uuidV4();
+        if (isBoundMain(yield* settingsService.getSettings, thread)) return null;
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",
           commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),

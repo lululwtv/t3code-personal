@@ -2392,6 +2392,76 @@ describe("OrchestratorMcpService provider resolution", () => {
       ),
   );
 
+  it.effect.each(["implementation", "review"] as const)(
+    "coordinator delegates %s with the provider's own model",
+    (role) =>
+      Effect.gen(function* () {
+        const claude = ProviderInstanceId.make("claudeAgent");
+        const expected = role === "review" ? claude : codexInstanceId;
+        const task = {
+          id: taskId,
+          threadId: parentThreadId,
+          origin: "app_owned",
+          childThreadId,
+          providerInstanceId: expected,
+          model: "child-model",
+          status: "running",
+          result: null,
+        };
+        const commands: unknown[] = [];
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          ServerSettings.layerTest({ globalMainThreadId: parentThreadId }),
+          providerRegistryLayer(
+            [codexInstanceId, claude].map((instanceId) =>
+              providerSnapshot({
+                instanceId,
+                driver: ProviderDriverKind.make(instanceId),
+                model: "child-model",
+              }),
+            ),
+          ),
+          adapterRegistryLayer([codexInstanceId, claude]),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            assertProviderInstanceEnabled: () => Effect.void,
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+            getThreadRecords: (id) =>
+              Effect.succeed(
+                id === parentThreadId
+                  ? parentProjection(commands.length ? [task] : [], {
+                      instanceId: codexInstanceId,
+                      model: "gpt-6.2-sol",
+                      options: [{ id: "reasoningEffort", value: "medium" }],
+                    })
+                  : childProjection,
+              ),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.push(command);
+                return {
+                  sequence: 1,
+                  storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+                } as never;
+              }),
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* service.delegateTask(scope, { task: "Check", role, mode: "async" });
+          assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, {
+            instanceId: expected,
+            model: "child-model",
+          });
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      }),
+  );
+
   it.effect("driver-only delegation skips an instance the project turned off", () =>
     Effect.gen(function* () {
       const altInstanceId = ProviderInstanceId.make("codex-alt");

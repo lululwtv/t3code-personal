@@ -293,6 +293,26 @@ describe("resolveComposerProviderSelection", () => {
     });
   }
 
+  it("uses the coordinator's required instance even when the prior session used another one", () => {
+    const required = entry("codex");
+    const previous = entry("claudeAgent");
+    const alternate = entry("codex", "other_codex");
+    const input = {
+      candidateInstanceIds: [previous.instanceId],
+      lockedProvider: required.driverKind,
+      lockedInstanceId: required.instanceId,
+      requiredInstanceId: required.instanceId,
+    };
+    expect(
+      resolveComposerProviderSelection({ ...input, entries: [previous, alternate, required] })
+        .selectedProviderEntry,
+    ).toBe(required);
+    expect(
+      resolveComposerProviderSelection({ ...input, entries: [previous, alternate] })
+        .selectedProviderEntry,
+    ).toBeUndefined();
+  });
+
   it.each([["claudeAgent", "claude_work"]])(
     "keeps imported %s history selectable through its custom instance",
     (driver, instanceId) => {

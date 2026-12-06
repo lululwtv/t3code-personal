@@ -23161,5 +23161,11 @@
     " abgeschlossen"
   ],
   "e92b4f4d94d0df3b": "Unbenannte Aufgabe",
-  "f11f4ec1dc8b3d24": "Das Eingabefeld im Hauptchat ist noch nicht bereit. Versuche es erneut, sobald es geladen ist."
+  "f11f4ec1dc8b3d24": "Das Eingabefeld im Hauptchat ist noch nicht bereit. Versuche es erneut, sobald es geladen ist.",
+  "26c1c16107808242": "Zuordnung als Projekt-Hauptchat aufheben",
+  "33a9ebd5f9018f57": "Zuordnung als globaler Hauptchat aufheben",
+  "416dd3500fe4577e": "Ändere die Kopplung der Telegram-Bridge und starte die Anwendung neu, um einen anderen globalen Hauptchat auszuwählen.",
+  "5d93267ca1f2a4be": "Als Hauptchat des Projekts festlegen",
+  "68e309816ab50199": "Codex ist für den globalen Koordinator nicht verfügbar.",
+  "ab737ce16006d5ff": "Als globalen Hauptchat festlegen"
 }

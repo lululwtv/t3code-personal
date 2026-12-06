@@ -27,6 +27,21 @@ const baseState: ThreadActionMenuState = {
 };
 
 describe("buildThreadActionMenuItems", () => {
+  it("shows both assignment actions and disables global changes while Telegram is paired", () => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      coordinatorBindings: { global: true, project: false, pinned: true },
+    });
+    expect(items.find((item) => item.id === "global-main")).toMatchObject({
+      label: "Clear global main",
+      disabled: true,
+    });
+    expect(items.find((item) => item.id === "project-main")?.label).toBe("Set as project main");
+    expect(buildThreadActionMenuItems(baseState).some((item) => item.id === "global-main")).toBe(
+      false,
+    );
+  });
+
   it.each([false, true])(
     "disables both lifecycle directions without permission (reversed: %s)",
     (reversed) => {

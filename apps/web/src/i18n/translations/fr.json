@@ -23197,5 +23197,11 @@
     " terminées"
   ],
   "e92b4f4d94d0df3b": "Tâche sans titre",
-  "f11f4ec1dc8b3d24": "La zone de saisie de la discussion principale n’est pas encore prête. Réessayez une fois son chargement terminé."
+  "f11f4ec1dc8b3d24": "La zone de saisie de la discussion principale n’est pas encore prête. Réessayez une fois son chargement terminé.",
+  "26c1c16107808242": "Retirer le rôle de discussion principale du projet",
+  "33a9ebd5f9018f57": "Retirer le rôle de discussion principale globale",
+  "416dd3500fe4577e": "Modifiez l’appairage de la passerelle Telegram et redémarrez l’application pour choisir une autre discussion principale globale.",
+  "5d93267ca1f2a4be": "Définir comme discussion principale du projet",
+  "68e309816ab50199": "Codex est indisponible pour le coordinateur global.",
+  "ab737ce16006d5ff": "Définir comme discussion principale globale"
 }

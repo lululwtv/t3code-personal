@@ -7,12 +7,26 @@ import {
   ProviderInstanceId,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
+  type ServerSettings,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { copySorted } from "./Array.ts";
 
 const DEFAULT_PROVIDER_DRIVER_KIND = ProviderDriverKind.make("codex");
+
+export const GLOBAL_COORDINATOR_EFFORT = "medium";
+const globalCoordinatorModel = createModelSelection(
+  ProviderInstanceId.make("codex"),
+  "gpt-6.2-sol",
+  [{ id: "reasoningEffort", value: GLOBAL_COORDINATOR_EFFORT }],
+);
+
+export const globalCoordinatorSelection = (
+  settings: Pick<ServerSettings, "globalMainThreadId">,
+  threadId: ThreadId,
+) => (settings.globalMainThreadId === threadId ? globalCoordinatorModel : undefined);
 
 export function modelSelectionCommandType(
   currentInstanceId: ProviderInstanceId,

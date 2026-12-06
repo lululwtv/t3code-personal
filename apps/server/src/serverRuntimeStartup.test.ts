@@ -33,6 +33,8 @@ import * as Keybindings from "./keybindings.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as LegacyV1ThreadImporter from "./orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
+import * as ApplicationEvents from "./persistence/OrchestrationEventStore.ts";
+import * as Stream from "effect/Stream";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProviderRuntimeRecovery from "./orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
@@ -152,7 +154,11 @@ it.effect.each([
           capabilities: { repositoryIdentity: true },
         }),
       }),
-      Layer.mock(ProjectStore.ProjectStoreV2)({}),
+      Layer.mock(ProjectStore.ProjectStoreV2)({ listShells: () => Effect.succeed([]) }),
+      Layer.mock(ApplicationEvents.OrchestrationEventStore)({
+        latestApplicationSequence: Effect.succeed(0),
+        streamProjectedApplicationEvents: () => Stream.empty,
+      }),
       Layer.mock(ProjectService.ProjectService)({
         bootstrap: () =>
           scenario === "project-failure"

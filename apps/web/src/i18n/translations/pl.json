@@ -24728,5 +24728,11 @@
     }
   ],
   "e92b4f4d94d0df3b": "Zadanie bez nazwy",
-  "f11f4ec1dc8b3d24": "Pole wiadomości na czacie głównym nie jest jeszcze gotowe. Spróbuj ponownie po jego wczytaniu."
+  "f11f4ec1dc8b3d24": "Pole wiadomości na czacie głównym nie jest jeszcze gotowe. Spróbuj ponownie po jego wczytaniu.",
+  "26c1c16107808242": "Usuń przypisanie czatu głównego projektu",
+  "33a9ebd5f9018f57": "Usuń przypisanie globalnego czatu głównego",
+  "416dd3500fe4577e": "Aby wybrać inny globalny czat główny, zmień powiązanie mostu Telegram i uruchom aplikację ponownie.",
+  "5d93267ca1f2a4be": "Ustaw jako czat główny projektu",
+  "68e309816ab50199": "Codex jest niedostępny dla globalnego koordynatora.",
+  "ab737ce16006d5ff": "Ustaw jako globalny czat główny"
 }

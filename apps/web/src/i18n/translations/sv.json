@@ -22935,5 +22935,11 @@
     " klara"
   ],
   "e92b4f4d94d0df3b": "Namnlös uppgift",
-  "f11f4ec1dc8b3d24": "Huvudchattens meddelandefält är inte klart ännu. Försök igen när det har lästs in."
+  "f11f4ec1dc8b3d24": "Huvudchattens meddelandefält är inte klart ännu. Försök igen när det har lästs in.",
+  "26c1c16107808242": "Ta bort kopplingen som projektets huvudchatt",
+  "33a9ebd5f9018f57": "Ta bort kopplingen som global huvudchatt",
+  "416dd3500fe4577e": "Ändra parkopplingen för Telegram-bryggan och starta om appen för att välja en annan global huvudchatt.",
+  "5d93267ca1f2a4be": "Ange som projektets huvudchatt",
+  "68e309816ab50199": "Codex är inte tillgängligt för den globala samordnaren.",
+  "ab737ce16006d5ff": "Ange som global huvudchatt"
 }

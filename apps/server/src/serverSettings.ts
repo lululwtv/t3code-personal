@@ -1502,6 +1502,16 @@ const make = Effect.gen(function* () {
             cause: parseFailure.value,
           });
         }
+        if (
+          current.telegramMainPinned &&
+          patch.globalMainThreadId !== undefined &&
+          patch.globalMainThreadId !== current.globalMainThreadId
+        ) {
+          return yield* new ServerSettingsError({
+            settingsPath,
+            operation: "telegram-main-pinned",
+          });
+        }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
         // a removed provider's reference is cleared below rather than restored by persistence.
         const updated = withoutRedirectedSecrets(

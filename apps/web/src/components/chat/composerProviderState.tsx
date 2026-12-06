@@ -136,6 +136,7 @@ export function getComposerProviderState(input: ComposerProviderStateInput): Com
 
 /** The caret stays on the same character when stepping strips a typed Ultrathink prefix. */
 export function getComposerReasoningStep(input: {
+  effortLocked?: boolean;
   provider: ProviderDriverKind;
   instanceId: ProviderInstanceId;
   model: string;
@@ -151,6 +152,7 @@ export function getComposerReasoningStep(input: {
   cursor: number;
   modelOptions: ReadonlyArray<ProviderOptionSelection>;
 } | null {
+  if (input.effortLocked) return null;
   const { prompt, cursor } = input;
   const { selections } = resolveComposerOptionSelections(
     input.models,
