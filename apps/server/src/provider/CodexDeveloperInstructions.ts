@@ -11,6 +11,31 @@ import {
 /** Codex silently truncates additionalContext values over 1,000 tokens, counted as UTF-8 bytes / 4. */
 export const CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES = 4_000;
 
+export function buildCodexOwnerContext(
+  text: string,
+): Record<string, V2TurnStartParams__AdditionalContextEntry> {
+  const sections: string[] = [];
+  let section = "";
+  let bytes = 0;
+  for (const character of text) {
+    const size = Buffer.byteLength(character);
+    if (bytes + size > CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES) {
+      sections.push(section);
+      section = "";
+      bytes = 0;
+    }
+    section += character;
+    bytes += size;
+  }
+  if (section !== "") sections.push(section);
+  return Object.fromEntries(
+    sections.map((value, index) => [
+      `t3_code_owner_instructions_${String(index + 1).padStart(6, "0")}`,
+      { kind: "application", value },
+    ]),
+  );
+}
+
 export interface T3CodeToolAvailability {
   readonly browser: boolean;
   readonly device: boolean;

@@ -140,6 +140,7 @@ import {
   resolveRuntimeMode,
   runtimeModeRank,
   taskPrompt,
+  withHandoverContext,
 } from "./delegatedTaskModes.ts";
 import {
   assertTargetWithinLimits,
@@ -4003,7 +4004,7 @@ const make = Effect.gen(function* () {
             ? { linkedSender: scope.client.senderThread }
             : {}),
           messageId,
-          text: input.message,
+          text: withHandoverContext(input.message, input.handoverContext),
           attachments: [],
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),

@@ -288,12 +288,21 @@ describe("CodexAdapterV2 runtime policy", () => {
         modelSelection,
         hasT3Mcp: true,
         appContext,
+        ownerInstructions: "é".repeat(2_001),
       });
       assert.deepEqual(withT3.additionalContext?.["mcp_app_todos_list_todos_item-1"], {
         kind: "untrusted",
         value: "Filtered to overdue",
       });
       assert.isDefined(withT3.additionalContext?.["t3_code_runtime"]);
+      assert.deepEqual(withT3.additionalContext?.["t3_code_owner_instructions_000001"], {
+        kind: "application",
+        value: "é".repeat(2_000),
+      });
+      assert.deepEqual(withT3.additionalContext?.["t3_code_owner_instructions_000002"], {
+        kind: "application",
+        value: "é",
+      });
     }),
   );
 });

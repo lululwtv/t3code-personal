@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import { currentDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
 import {
   DESKTOP_READINESS_CHALLENGE_PARAM,
@@ -115,6 +116,8 @@ const withHarness = <A, E, R>(
     | DesktopBackendConfiguration.DesktopBackendConfiguration
   >,
   prepared = true,
+  platform: NodeJS.Platform = "darwin",
+  isPackaged = true,
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -129,7 +132,9 @@ const withHarness = <A, E, R>(
           Layer.provideMerge(DesktopAppSettings.layerTest()),
           Layer.provideMerge(DesktopWslEnvironment.layerTest()),
           Layer.provideMerge(DesktopWslServerTree.layerTest()),
-          Layer.provideMerge(layerEnvironment(baseDir)),
+          Layer.provideMerge(
+            layerEnvironment(baseDir, { platform, isPackaged, resourcesPath: baseDir }),
+          ),
         ),
       ),
     );
@@ -227,7 +232,51 @@ const withPackagedWslHarness = <A, E, R>(
     );
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
+const readOwnerInstructionsEnvironment = () => process.env.T3CODE_OWNER_INSTRUCTIONS_FILE;
+
 describe("DesktopBackendConfiguration", () => {
+  it.effect.each([
+    ["default packaged mac", "darwin", true, true, undefined, undefined, true],
+    ["explicit override", "darwin", true, true, "/explicit.md", undefined, false],
+    ["custom home", "darwin", true, true, undefined, "/custom", false],
+    ["missing resource", "darwin", true, false, undefined, undefined, false],
+    ["unpackaged mac", "darwin", false, true, undefined, undefined, false],
+    ["packaged Linux", "linux", true, true, undefined, undefined, false],
+  ] as const)(
+    "scopes bundled owner instructions to the backend child for %s",
+    ([_name, platform, isPackaged, fixture, override, customHome, usesBundle]) =>
+      withHarness(
+        Effect.gen(function* () {
+          const environment = yield* DesktopEnvironment.DesktopEnvironment;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+          const ownerDirectory = environment.path.join(environment.resourcesPath, "owner");
+          const candidate = environment.path.join(ownerDirectory, "local-instructions.md");
+          if (fixture) {
+            yield* fileSystem.makeDirectory(ownerDirectory);
+            yield* fileSystem.writeFileString(candidate, "fixture");
+          }
+          vi.stubEnv("T3CODE_OWNER_INSTRUCTIONS_FILE", override);
+          vi.stubEnv("T3CODE_HOME", customHome);
+          try {
+            const config = yield* configuration.resolvePrimary;
+            assert.equal(config.extendEnv, true);
+            assert.equal(Object.hasOwn(config.env, "T3CODE_OWNER_INSTRUCTIONS_FILE"), usesBundle);
+            assert.equal(
+              config.env.T3CODE_OWNER_INSTRUCTIONS_FILE,
+              usesBundle ? candidate : undefined,
+            );
+            assert.equal(readOwnerInstructionsEnvironment(), override);
+          } finally {
+            vi.unstubAllEnvs();
+          }
+        }),
+        true,
+        platform,
+        isPackaged,
+      ),
+  );
+
   it.effect("resolvePrimary produces a stable scoped bootstrap token", () =>
     withHarness(
       Effect.gen(function* () {

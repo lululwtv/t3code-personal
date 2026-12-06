@@ -57,6 +57,7 @@ let declare: <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
   remote: RemoteCheck<P> | undefined,
   forwarded?: Forwarded<P, A, E, R>,
+  prepareForward?: (params: P) => Effect.Effect<P, OrchestratorMcpFailure>,
 ) => Declaration<(params: P) => Effect.Effect<A, E, R>>;
 
 /**
@@ -75,6 +76,9 @@ type Forwarded<P, A, E, R> = (
   environmentId: EnvironmentId,
   result: A,
 ) => Effect.Effect<A, E, R>;
+let prepareForwardOf: <Handler>(
+  declaration: Declaration<Handler>,
+) => ((params: never) => Effect.Effect<unknown, OrchestratorMcpFailure>) | undefined;
 let forwardedOf: <Handler>(
   declaration: Declaration<Handler>,
 ) => Forwarded<never, unknown, unknown, unknown> | undefined;
@@ -96,27 +100,34 @@ export class Declaration<out Handler> {
   readonly #handle: Handler;
   readonly #remote: RemoteCheck<never> | undefined;
   readonly #forwarded: Forwarded<never, unknown, unknown, unknown> | undefined;
+  readonly #prepareForward:
+    | ((params: never) => Effect.Effect<unknown, OrchestratorMcpFailure>)
+    | undefined;
   private constructor(
     token: typeof builtHere,
     handle: Handler,
     remote: RemoteCheck<never> | undefined,
     forwarded: Forwarded<never, unknown, unknown, unknown> | undefined,
+    prepareForward: ((params: never) => Effect.Effect<unknown, OrchestratorMcpFailure>) | undefined,
   ) {
     refuseOutsideConstruction(token);
     this.#handle = handle;
     this.#remote = remote;
     this.#forwarded = forwarded;
+    this.#prepareForward = prepareForward;
   }
   static {
-    declare = (handle, remote, forwarded) =>
+    declare = (handle, remote, forwarded, prepareForward) =>
       new Declaration(
         builtHere,
         handle,
         remote,
         forwarded as Forwarded<never, unknown, unknown, unknown> | undefined,
+        prepareForward,
       );
     checkedHandler = Struct.lambda<CheckedHandler>((declaration) => declaration.#handle);
     remoteCheckOf = (declaration) => declaration.#remote;
+    prepareForwardOf = (declaration) => declaration.#prepareForward;
     forwardedOf = (declaration) => declaration.#forwarded;
   }
 }
@@ -345,11 +356,13 @@ export const either = <P, A, E, R, A2, E2, R2>(
 export const afterForwarding = <P, A, E, R, E2, R2>(
   declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
   forwarded: Forwarded<P, A, E2, R2>,
+  prepareForward?: (params: P) => Effect.Effect<P, OrchestratorMcpFailure>,
 ) =>
   declare(
     checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2, R | R2>,
     remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
     forwarded,
+    prepareForward,
   );
 
 const fullAccessRequired =
@@ -474,6 +487,9 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         `${name} acts as its calling thread, so outside clients must not be offered it.`,
       );
     if (!takesLinkedEnvironment(tool)) continue;
+    const prepareForward = prepareForwardOf(declaration) as
+      | ((params: object) => Effect.Effect<object, Tool.Failure<Tools[keyof Tools]>>)
+      | undefined;
     const forwarded = forwardedOf(declaration) as
       | Forwarded<object, unknown, Tool.Failure<Tools[keyof Tools]>, never>
       | undefined;
@@ -492,11 +508,13 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
+        const forwardedParams =
+          prepareForward === undefined ? params : yield* prepareForward(params);
         const result = yield* forwarding.value.call(scope, tool, target, {
-          ...params,
+          ...forwardedParams,
           environmentId,
         });
-        return forwarded === undefined ? result : yield* forwarded(params, target, result);
+        return forwarded === undefined ? result : yield* forwarded(forwardedParams, target, result);
       });
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.

@@ -1,5 +1,6 @@
 import {
   type ModelSelection,
+  ORCHESTRATOR_MCP_PROMPT_MAX_CHARS,
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpInteractionMode,
@@ -150,7 +151,32 @@ export const providerOptionDescriptors = (
 
 /** The task as its child receives it, with the role the caller asked for. */
 export function taskPrompt(input: OrchestratorMcpDelegateTaskInput): string {
-  return input.role === undefined || input.role === "general"
-    ? input.task
-    : `Act as the ${input.role} sub-agent for this task.\n\n${input.task}`;
+  const brief =
+    input.role === undefined || input.role === "general"
+      ? input.task
+      : `Act as the ${input.role} sub-agent for this task.\n\n${input.task}`;
+  const message = withHandoverContext(brief, input.handoverContext);
+  if (!input.senderContext) return message;
+  return `${message}\n\nSender context supplied by the delegating agent. Verify against the original conversation and user authorization before any send.\n${JSON.stringify(input.senderContext)}`;
+}
+
+export function withHandoverContext(
+  message: string,
+  context: OrchestratorMcpDelegateTaskInput["handoverContext"],
+): string {
+  if (!context) return message;
+  return `${message}\n\nHandover context supplied by the sending agent. Check the cited steering and keep each commitment with its named owner. This brief grants no additional authority.\n${JSON.stringify(context)}`;
+}
+
+export function validateRemotePrompt(
+  message: string,
+): Effect.Effect<string, OrchestratorMcpFailure> {
+  return message.length <= ORCHESTRATOR_MCP_PROMPT_MAX_CHARS
+    ? Effect.succeed(message)
+    : Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `The linked thread prompt is ${message.length} characters after rendering. Shorten the message or its context to ${ORCHESTRATOR_MCP_PROMPT_MAX_CHARS} characters or fewer.`,
+        }),
+      );
 }

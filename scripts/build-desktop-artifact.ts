@@ -48,6 +48,7 @@ import { resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Config from "effect/Config";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -2808,6 +2809,9 @@ export function resolveDesktopProductName(version: string): string {
     : (desktopPackageJson.productName ?? "T3 Code");
 }
 
+const ownerResourceConfigError = (message: string, cause?: unknown) =>
+  new Config.ConfigError(new ConfigProvider.SourceError({ message, cause }));
+
 export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   platform: typeof BuildPlatform.Type,
   target: string,
@@ -2824,8 +2828,41 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
 ) {
+  const path = yield* Path.Path;
+  const ownerResources = [];
+  if (platform === "mac") {
+    const ownerDirectory = yield* Config.String("T3CODE_DESKTOP_OWNER_RESOURCES_DIR").pipe(
+      Config.option,
+    );
+    if (Option.isSome(ownerDirectory)) {
+      if (!path.isAbsolute(ownerDirectory.value)) {
+        return yield* Effect.fail(
+          ownerResourceConfigError("T3CODE_DESKTOP_OWNER_RESOURCES_DIR must be absolute."),
+        );
+      }
+      for (const name of ["local-instructions.md", "claude-tool-denials.json"]) {
+        const from = path.join(ownerDirectory.value, name);
+        const stat = yield* Effect.tryPromise({
+          try: () =>
+            NodeFSP.lstat(from).catch((error: NodeJS.ErrnoException) => {
+              if (error.code === "ENOENT") return undefined;
+              throw error;
+            }),
+          catch: (cause) =>
+            ownerResourceConfigError(`Could not inspect owner resource: ${name}.`, cause),
+        });
+        if (stat === undefined && name === "claude-tool-denials.json") continue;
+        if (!stat?.isFile()) {
+          return yield* Effect.fail(
+            ownerResourceConfigError(`Expected a regular owner resource file: ${name}.`),
+          );
+        }
+        ownerResources.push({ from, to: `owner/${name}` });
+      }
+    }
+  }
   const buildConfig: Record<string, unknown> = {
-    afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
+    afterPack: path.join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
     appId: DESKTOP_APP_ID,
     productName: resolveDesktopProductName(version),
     artifactName: "T3-Code-${version}-${arch}.${ext}",
@@ -2862,6 +2899,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         }),
     extraResources: [
       ...DESKTOP_EXTRA_RESOURCES,
+      ...ownerResources,
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
       ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),

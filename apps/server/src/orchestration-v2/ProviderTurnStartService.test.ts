@@ -7,6 +7,7 @@ import {
   CommandId,
   ContextHandoffId,
   ContextTransferId,
+  EnvironmentId,
   GitCommandError,
   MessageId,
   NodeId,
@@ -93,13 +94,16 @@ const normalize = (target: string) => {
   }
   return `/${parts.join("/")}`;
 };
-const layerWorktreeLocation = (worktreesDir = managedWorktreesDir) =>
+const layerWorktreeLocation = (
+  worktreesDir = managedWorktreesDir,
+  stateDir = "/tmp/provider-turn-start-state",
+) =>
   Layer.mergeAll(
     Path.layer,
     NodeCrypto.layer,
     Layer.mock(ServerConfig.ServerConfig)({
       worktreesDir,
-      stateDir: "/tmp/provider-turn-start-state",
+      stateDir,
     } as ServerConfig.ServerConfig["Service"]),
     ServerSettings.layerTest(),
   );
@@ -535,6 +539,7 @@ function makeLocalCommandHarness(input: {
   readonly goalDriver?: "opencode" | "antigravity";
   readonly worktreePath?: string;
   readonly worktreesDir?: string;
+  readonly stateDir?: string;
   readonly workspaceRoot?: string;
   readonly gitWorkflow?: GitWorkflow.GitWorkflowService["Service"];
   readonly fileSystem?: FileSystem.FileSystem;
@@ -1460,7 +1465,7 @@ function makeLocalCommandHarness(input: {
               };
             }),
         }),
-        layerWorktreeLocation(input.worktreesDir),
+        layerWorktreeLocation(input.worktreesDir, input.stateDir),
         layerNoTaskFolders,
         input.fileSystem === undefined
           ? FileSystem.layerNoop({ exists: () => Effect.succeed(true) })
@@ -2389,6 +2394,54 @@ effectIt.effect.each([
     expect(harness.interruptTurn).not.toHaveBeenCalled();
     expect(harness.projection().runs.at(-1)?.status).toBe("running");
   }),
+);
+
+effectIt.effect("passes owner instructions to local starts but excludes linked sender starts", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const stateDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-owner-start-" });
+    const ownerInstructions = "Fixture owner instructions";
+    yield* fileSystem.writeFileString(
+      path.join(stateDir, "local-instructions.md"),
+      ownerInstructions,
+    );
+    for (const linked of [false, true]) {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        createdBy: "agent",
+        previousTurn: { runStatus: "completed", turnStatus: "completed" },
+        fileSystem,
+        stateDir,
+      });
+      if (linked) {
+        const projection = harness.projection();
+        harness.setProjection({
+          ...projection,
+          messages: projection.messages.map((message) =>
+            message.id === projection.runs.at(-1)?.userMessageId
+              ? {
+                  ...message,
+                  linkedSender: {
+                    threadId: ThreadId.make("fixture-linked-sender"),
+                    environmentId: EnvironmentId.make("fixture-linked-environment"),
+                    title: "Fixture sender",
+                  },
+                }
+              : message,
+          ),
+        });
+      }
+      yield* harness.start;
+      expect(harness.startRootRun).toHaveBeenCalledOnce();
+      const start = harness.startRootRun.mock.calls[0]?.[0];
+      if (linked) {
+        expect(start).not.toHaveProperty("ownerInstructions");
+      } else {
+        expect(start).toHaveProperty("ownerInstructions", ownerInstructions);
+      }
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 effectIt.effect("leaves delegated children to their own runs when the parent starts a turn", () =>

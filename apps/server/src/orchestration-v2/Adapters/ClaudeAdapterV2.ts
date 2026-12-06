@@ -2679,13 +2679,15 @@ Text you write before a tool call may reach the user only as a one-line summary.
 `;
 
 // Native subagents start from their task, not this session's system prompt.
-const subagentDeviceInstructions: HookCallback = () =>
-  Promise.resolve({
-    hookSpecificOutput: {
-      hookEventName: "SubagentStart",
-      additionalContext: T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
-    },
-  });
+const subagentInstructions =
+  (additionalContext: string): HookCallback =>
+  () =>
+    Promise.resolve({
+      hookSpecificOutput: {
+        hookEventName: "SubagentStart",
+        additionalContext,
+      },
+    });
 
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
@@ -2717,6 +2719,7 @@ export function makeClaudeQueryOptions(input: {
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
+  readonly ownerInstructions?: string;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
 }): ClaudeAgentSdkQueryOptions {
@@ -2809,6 +2812,13 @@ export function makeClaudeQueryOptions(input: {
           },
         } as ClaudeSdkSettings);
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
+  const ownerInstructions = input.ownerInstructions;
+  const subagentContext = [
+    deviceInstructions ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH : undefined,
+    ownerInstructions,
+  ]
+    .filter((text) => text !== undefined)
+    .join("\n\n");
   const agentFeedback = input.mcpServers === undefined ? "off" : (input.agentFeedback ?? "off");
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
@@ -2877,13 +2887,14 @@ export function makeClaudeQueryOptions(input: {
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
                 : "")),
         ...launchAppendSystemPrompt,
+        ...(ownerInstructions === undefined ? [] : [ownerInstructions]),
       ].join("\n\n"),
     },
-    ...(deviceInstructions || input.onStop !== undefined
+    ...(subagentContext !== "" || input.onStop !== undefined
       ? {
           hooks: {
-            ...(deviceInstructions
-              ? { SubagentStart: [{ hooks: [subagentDeviceInstructions] }] }
+            ...(subagentContext !== ""
+              ? { SubagentStart: [{ hooks: [subagentInstructions(subagentContext)] }] }
               : {}),
             ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
           },
@@ -4041,6 +4052,7 @@ export interface ClaudeRuntimeQueryPolicy {
   readonly permissionMode: PermissionMode;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
+  readonly disallowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: true;
   readonly installPermissionCallback: boolean;
 }
@@ -4327,9 +4339,19 @@ function claudeRuntimeQueryPolicyKey(policy: ClaudeRuntimeQueryPolicy): string {
     permissionMode: policy.permissionMode,
     tools: policy.tools,
     allowedTools: policy.allowedTools,
+    disallowedTools: policy.disallowedTools,
     allowDangerouslySkipPermissions: policy.allowDangerouslySkipPermissions,
     installPermissionCallback: policy.installPermissionCallback,
   });
+}
+
+function claudeOwnerPolicyKey(
+  instructionsDigest: string | undefined,
+  disallowedTools: ReadonlyArray<string> | undefined,
+): string | undefined {
+  return instructionsDigest === undefined
+    ? undefined
+    : JSON.stringify([instructionsDigest, disallowedTools]);
 }
 
 // Live-query reuse must include MCP pre-approvals, which can differ for the same policy key.
@@ -4343,10 +4365,12 @@ export function claudeEffectiveQueryPolicyKey(
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"],
   nativeConfig?: string,
+  ownerInstructionsDigest?: string,
 ): string {
   return JSON.stringify({
     workspace,
     nativeConfig,
+    ownerInstructionsDigest,
     runtimePolicy: claudeRuntimeQueryPolicyKey({
       ...queryPolicy,
       ...(mcpOverrides.allowedTools === undefined
@@ -6007,6 +6031,7 @@ interface ClaudeLiveQueryContext {
   readonly query: ClaudeAgentSdkQuerySession;
   readonly queryPolicyKey: string;
   readonly queryPolicyKeyWithoutWorkspace: string;
+  readonly ownerPolicyKey: string | undefined;
   selection: CompiledClaudeModelSelection;
   // A model change made during a turn; applied when the turn settles, before a wake can start.
   pendingSelection: CompiledClaudeModelSelection | undefined;
@@ -6604,6 +6629,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   const customHome =
     adapterOptions.settings.homePath.trim().length > 0 ||
     adapterOptions.environment.CLAUDE_CONFIG_DIR !== hostEnvironment.CLAUDE_CONFIG_DIR;
+  const defaultOriginHome = yield* resolveClaudeHomePath({ homePath: "" }, hostEnvironment).pipe(
+    Effect.provideService(Path.Path, path),
+  );
+  const customOriginHome =
+    (adapterOptions.runtimeHome?.originHome ?? homePath) !== defaultOriginHome;
   const announcedBypassDowngrades = new Set<ThreadId>();
   // Native session ids, so a resumed session does not repeat its notice.
   const announcedAutoFallbacks = new Set<string>();
@@ -14731,15 +14761,41 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
+          const ownerToolDenials =
+            customOriginHome && turnInput.ownerInstructions !== undefined
+              ? turnInput.claudeCustomHomeDisallowedTools
+              : undefined;
+          const effectiveQueryPolicy = ownerToolDenials?.length
+            ? {
+                ...queryPolicy,
+                disallowedTools: [
+                  ...new Set([...(queryPolicy.disallowedTools ?? []), ...ownerToolDenials]),
+                ],
+              }
+            : queryPolicy;
+          const ownerInstructionsDigest =
+            turnInput.ownerInstructions === undefined
+              ? undefined
+              : NodeCrypto.createHash("sha256")
+                  .update(turnInput.ownerInstructions)
+                  .digest("base64url");
+          const ownerPolicyKey = claudeOwnerPolicyKey(
+            ownerInstructionsDigest,
+            effectiveQueryPolicy.disallowedTools,
+          );
           const openedQueryPolicyKey = claudeEffectiveQueryPolicyKey(
-            queryPolicy,
+            effectiveQueryPolicy,
             mcpOverrides,
             turnInput.runtimePolicy.workspace,
             nativeConfigStamp,
+            ownerInstructionsDigest,
           );
           const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
-            queryPolicy,
+            effectiveQueryPolicy,
             mcpOverrides,
+            undefined,
+            undefined,
+            ownerInstructionsDigest,
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
@@ -14749,6 +14805,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             existing !== null &&
             existing.nativeThreadId === nativeThreadId &&
             !existing.stopping &&
+            existing.ownerPolicyKey === ownerPolicyKey &&
             isClaudeProviderContinuationTurn(turnInput)
           ) {
             const continuationSelection = compileClaudeModelSelection(
@@ -14996,6 +15053,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               shouldResume,
             ),
             tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
+            ...(effectiveQueryPolicy.disallowedTools === undefined
+              ? {}
+              : { disallowedTools: effectiveQueryPolicy.disallowedTools }),
             ...(mcpOverrides.allowedTools === undefined
               ? {}
               : { allowedTools: mcpOverrides.allowedTools }),
@@ -15015,6 +15075,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             onStop,
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
+            ...(turnInput.ownerInstructions === undefined
+              ? {}
+              : { ownerInstructions: turnInput.ownerInstructions }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
           });
           if (shouldResume) {
@@ -15083,6 +15146,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             query: querySession,
             queryPolicyKey: openedQueryPolicyKey,
             queryPolicyKeyWithoutWorkspace,
+            ownerPolicyKey,
             selection: compiledSelection,
             pendingSelection: undefined,
             program,
