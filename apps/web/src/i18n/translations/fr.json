@@ -23136,5 +23136,66 @@
   "15cf1e5f6faf65ee": "Aucune voix ne correspond.",
   "466fedece1f482ae": "Modèle",
   "b04d07a7e53f477b": "Le modèle OpenRouter qui transcrit votre dictée.",
-  "e7099a2abf7a2773": "tts synthèse vocale parler lecture à voix haute voix lecture Grok OpenRouter ElevenLabs"
+  "e7099a2abf7a2773": "tts synthèse vocale parler lecture à voix haute voix lecture Grok OpenRouter ElevenLabs",
+  "0151d735ee3a010c": "Rédiger une demande de revue de code",
+  "132837b63c1b751d": "Aucune discussion principale n’est associée à ce périmètre. Configurez un coordinateur pour voir les tâches correspondantes.",
+  "19bd2a689d957956": [
+    "Fiches de discussion principale chargées : ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Encore manquantes : ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "20084d84add46148": "Ouvrir la discussion principale",
+  "28e6754afc52c7a9": "Toutes les tâches des projets",
+  "2fb953a046335bec": [
+    "Impossible de charger les données des tâches pour ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " discussions principales."
+  ],
+  "46ab5553e7c99602": "Aucune donnée sur les tâches n’est encore disponible.",
+  "4fd6d53b7ccd6f3b": "L’état des tâches est indisponible pendant la reconnexion de cet environnement.",
+  "64de67ce9c7e3d3f": "Aucune tâche pour le moment. Lancez un travail de programmation ou demandez une revue de code depuis la discussion principale.",
+  "6b5c1f386c926c49": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tâches terminées sur les ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " affichées"
+  ],
+  "7b10783ef58f7615": "Discussions principales des projets",
+  "8dab85e829063e6c": "Tâches du projet",
+  "93aa7ad85b3ff71a": "Rédiger une demande de programmation",
+  "adae883fd7189da7": "Chargement des tâches…",
+  "aef6b046f292d8fd": "La création de tâches est indisponible sur ce serveur. Utilisez la discussion principale.",
+  "cb6d2ebfbccccc7f": "Tâches terminées parmi celles affichées",
+  "e307525d5e25c255": "Certaines données des discussions principales sont encore en cours de chargement ou sont indisponibles. Les totaux tiennent compte des données de tâches chargées et des discussions secondaires visibles à tous les niveaux.",
+  "e8f3f1d84adb655b": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " terminées"
+  ],
+  "e92b4f4d94d0df3b": "Tâche sans titre",
+  "f11f4ec1dc8b3d24": "La zone de saisie de la discussion principale n’est pas encore prête. Réessayez une fois son chargement terminé."
 }

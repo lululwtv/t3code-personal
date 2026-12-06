@@ -22739,5 +22739,67 @@
   "15cf1e5f6faf65ee": "No voice matches.",
   "466fedece1f482ae": "Model",
   "b04d07a7e53f477b": "The OpenRouter model that transcribes your dictation.",
-  "e7099a2abf7a2773": "tts text to speech speak read aloud Grok OpenRouter ElevenLabs voice playback"
+  "e7099a2abf7a2773": "tts text to speech speak read aloud Grok OpenRouter ElevenLabs voice playback",
+  "0151d735ee3a010c": "Draft review request",
+  "132837b63c1b751d": "No main chat is bound to this scope. Configure a coordinator to see its tasks.",
+  "19bd2a689d957956": [
+    "Main chat records loaded: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Still missing:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "20084d84add46148": "Open main chat",
+  "28e6754afc52c7a9": "All project tasks",
+  "2fb953a046335bec": [
+    "Task records could not load for ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " main chats."
+  ],
+  "46ab5553e7c99602": "No task records are available yet.",
+  "4fd6d53b7ccd6f3b": "Task status is unavailable while this environment reconnects.",
+  "64de67ce9c7e3d3f": "No tasks yet. Start coding or request a review from the main chat.",
+  "6b5c1f386c926c49": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " shown tasks complete"
+  ],
+  "7b10783ef58f7615": "Project main chats",
+  "8dab85e829063e6c": "Project tasks",
+  "93aa7ad85b3ff71a": "Draft coding request",
+  "adae883fd7189da7": "Loading tasks…",
+  "aef6b046f292d8fd": "Task creation is not available on this server. Use the main chat.",
+  "cb6d2ebfbccccc7f": "Completed shown tasks",
+  "e307525d5e25c255": "Some main-chat records are still loading or unavailable. Counts include loaded task records and visible descendant chats.",
+  "e8f3f1d84adb655b": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " complete"
+  ],
+  "e92b4f4d94d0df3b": "Untitled task",
+  "f11f4ec1dc8b3d24": "The main chat composer is not ready. Try again when it has loaded."
 }

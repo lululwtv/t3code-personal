@@ -24666,5 +24666,67 @@
   "15cf1e5f6faf65ee": "Żaden głos nie pasuje.",
   "466fedece1f482ae": "Model",
   "b04d07a7e53f477b": "Model OpenRouter, który transkrybuje Twoje dyktowanie.",
-  "e7099a2abf7a2773": "tts text to speech synteza mowy czytanie na głos czytaj mów głos odtwarzanie Grok OpenRouter ElevenLabs"
+  "e7099a2abf7a2773": "tts text to speech synteza mowy czytanie na głos czytaj mów głos odtwarzanie Grok OpenRouter ElevenLabs",
+  "0151d735ee3a010c": "Przygotuj prośbę o przegląd kodu",
+  "132837b63c1b751d": "Z tym zakresem nie powiązano czatu głównego. Skonfiguruj koordynator, aby zobaczyć jego zadania.",
+  "19bd2a689d957956": [
+    "Wczytane wpisy z czatów głównych: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Nadal brakuje: ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "20084d84add46148": "Otwórz czat główny",
+  "28e6754afc52c7a9": "Wszystkie zadania projektów",
+  "2fb953a046335bec": [
+    "Nie udało się wczytać wpisów o zadaniach. Liczba czatów głównych, których to dotyczy: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "46ab5553e7c99602": "Nie ma jeszcze żadnych wpisów o zadaniach.",
+  "4fd6d53b7ccd6f3b": "Stan zadań jest niedostępny podczas ponownego łączenia ze środowiskiem.",
+  "64de67ce9c7e3d3f": "Nie ma jeszcze zadań. Zacznij pisać kod lub poproś o jego przegląd na czacie głównym.",
+  "6b5c1f386c926c49": [
+    "Ukończono ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " widocznych zadań"
+  ],
+  "7b10783ef58f7615": "Czaty główne projektów",
+  "8dab85e829063e6c": "Zadania projektu",
+  "93aa7ad85b3ff71a": "Przygotuj prośbę o napisanie kodu",
+  "adae883fd7189da7": "Wczytywanie zadań…",
+  "aef6b046f292d8fd": "Na tym serwerze nie można tworzyć zadań. Użyj czatu głównego.",
+  "cb6d2ebfbccccc7f": "Ukończone zadania spośród widocznych",
+  "e307525d5e25c255": "Niektóre wpisy z czatów głównych są nadal wczytywane lub niedostępne. Liczniki uwzględniają wczytane wpisy o zadaniach i widoczne czaty podrzędne na wszystkich poziomach.",
+  "e8f3f1d84adb655b": [
+    "Ukończono ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "e92b4f4d94d0df3b": "Zadanie bez nazwy",
+  "f11f4ec1dc8b3d24": "Pole wiadomości na czacie głównym nie jest jeszcze gotowe. Spróbuj ponownie po jego wczytaniu."
 }
