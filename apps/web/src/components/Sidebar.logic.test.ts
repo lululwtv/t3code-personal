@@ -19,6 +19,7 @@ import {
   resolveThreadStatusPill,
   sortInboxThreadsByReturn,
   resolveSidebarDropTarget,
+  mergeSidebarSiblingOrder,
   planSidebarThreadDrop,
   resolveSidebarReorderableThreadKeys,
   sortPinnedThreadsForSidebar,
@@ -28,6 +29,8 @@ import {
   type SidebarSection,
   resolveSidebarDropVerb,
   groupSidebarThreadsByProject,
+  groupSidebarThreadsByMain,
+  isSidebarProjectMainDelegate,
   withoutRemovedCheckout,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -592,6 +595,38 @@ describe("Working shelf (beta)", () => {
       expect(resolveSidebarDropVerb("active", "working")).toBeNull();
     });
 
+    it("reorders visible siblings while preserving the positions of collapsed chats and unrelated roots", () => {
+      const children = ["child-a", "child-b"].map((key) => ({
+        ...row(key, "active"),
+        parentKey: "main",
+      }));
+      const items = [
+        marker("pinned-header"),
+        row("pin", "pinned"),
+        marker("pinned-divider"),
+        row("other", "active"),
+        row("main", "active"),
+        ...children,
+      ];
+      expect(resolveSidebarDropTarget(items, "child-b", "child-a")?.activeOrder).toEqual([
+        "child-b",
+        "child-a",
+      ]);
+      expect(resolveSidebarDropTarget(items, "child-a", "other")).toBeNull();
+      expect(resolveSidebarDropTarget(items, "other", "child-a")).toBeNull();
+      expect(resolveSidebarDropTarget(items, "child-a", "pin")?.pinnedOrder).toEqual([
+        "child-a",
+        "pin",
+      ]);
+      expect(
+        mergeSidebarSiblingOrder(
+          ["child-a", "hidden", "other", "main", "child-b"],
+          ["child-b", "child-a"],
+          "child-b",
+        ),
+      ).toEqual(["child-b", "hidden", "other", "main", "child-a"]);
+    });
+
     describe("reordering with cached offline configuration", () => {
       const onlineEnvironmentId = EnvironmentId.make("online");
       const offlineEnvironmentId = EnvironmentId.make("offline");
@@ -757,6 +792,72 @@ describe("resolveSidebarRouteReveal", () => {
 });
 
 describe("groupSidebarThreadsByProject", () => {
+  it("groups open siblings and explicit main delegates using only their environment's bound main", () => {
+    const main = makeThread({ id: ThreadId.make("legacy-main") });
+    const task = makeThread({ id: ThreadId.make("coding") });
+    const global = makeThread({ id: ThreadId.make("global") });
+    const remote = { ...task, environmentId: EnvironmentId.make("remote") };
+    const orphan = { ...task, projectId: ProjectId.make("missing") };
+    const delegated = {
+      ...task,
+      id: ThreadId.make("review"),
+      source: { ...task.source, creationSource: "mcp" as const },
+      lineage: {
+        parentThreadId: main.id,
+        relationshipToParent: "subagent" as const,
+        rootThreadId: main.id,
+      },
+    };
+    const configs = new Map([
+      [
+        localEnvironmentId,
+        {
+          settings: {
+            globalMainThreadId: global.id,
+            projectMainThreadIds: { [main.projectId]: main.id, [orphan.projectId]: main.id },
+          },
+        },
+      ],
+    ]);
+    const keys = (thread: typeof task) =>
+      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    expect(isSidebarProjectMainDelegate(delegated, configs)).toBe(true);
+    expect(
+      isSidebarProjectMainDelegate(
+        { ...delegated, lineage: { ...delegated.lineage, sideChat: true } },
+        configs,
+      ),
+    ).toBe(false);
+    const tree = groupSidebarThreadsByMain(
+      [task, remote, main, global, orphan],
+      [delegated],
+      configs,
+    );
+    expect(tree.children.get(keys(main))?.map((thread) => thread.id)).toEqual([
+      task.id,
+      delegated.id,
+    ]);
+    expect([...tree.parent.keys()]).toEqual([keys(task), keys(delegated)]);
+    expect(
+      groupSidebarThreadsByMain([main, { ...task, pinnedAt: "2026-01-01T00:00:00Z" }], [], configs)
+        .parent.size,
+    ).toBe(0);
+    expect(groupSidebarThreadsByMain([task], [delegated], configs).parent.size).toBe(0);
+    const dualRole = new Map([
+      [
+        localEnvironmentId,
+        {
+          settings: {
+            globalMainThreadId: main.id,
+            projectMainThreadIds: { [main.projectId]: main.id },
+          },
+        },
+      ],
+    ]);
+    expect(groupSidebarThreadsByMain([main, task], [], dualRole).parent.get(keys(task))).toBe(
+      keys(main),
+    );
+  });
   it("puts each thread in its project's folder and drops empty projects unless kept", () => {
     const remoteEnvironmentId = EnvironmentId.make("environment-remote");
     const t3code = ProjectId.make("t3code");
