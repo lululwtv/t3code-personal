@@ -7,6 +7,8 @@ export const t3CodeOrchestrationSections = (nativeSubagents = true): ReadonlyArr
 
 Ordinary coding tasks need no T3 tools.
 
+Execute an ordered list through its last item. Start each ready step immediately in this turn. A top-level chat that must yield before a ready step can run queues one continuation to itself. Use \`t3_thread_send\` with \`currentThreadId\` from \`t3_thread_list\`, \`mode:"queue"\`, and a stable \`clientRequestId\` for that request and step. Carry the next step, remaining order, owners and limits. On recovery check both chat progress and \`t3_queue\` before retrying. If a step depends on a child, watch or approval, retain the remaining steps for that wake. On pause or cancellation, cancel affected queued continuations with \`t3_queue\`. Children and native subagents finish their assigned ready work in their own turn. Scope-only requests end with the plan.
+
 - ${
     nativeSubagents
       ? `Subagents: use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider's model, user-asked settings, a separate checkout (\`isolation:"worktree"\`), or \`delegate_task\` by name. A native type on another provider's model counts too. Background agent: \`delegate_task\`, never a background \`Agent\`.`
