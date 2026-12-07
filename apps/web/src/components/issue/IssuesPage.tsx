@@ -1,4 +1,5 @@
 import { useAtom, useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   applyIssueContinuations,
   groupIssues,
@@ -57,6 +58,7 @@ import {
 } from "~/components/issue/useIssueIntentPrefetch";
 import {
   issueListPreferences,
+  readIssueListPreferences,
   writeIssueListPreferences,
   type IssueListPreferences,
 } from "~/components/issue/issueListPreferences";
@@ -79,7 +81,11 @@ import { SavedViewsMenu } from "~/components/SavedViewsMenu";
 import { PullRequestCompactFilterMenu } from "../pullRequest/PullRequestCompactFilterMenu";
 import { PullRequestsUnavailableState } from "~/components/pullRequest/PullRequestsUnavailableState";
 import { RightPanelTabs, type RightPanelTabsHandle } from "~/components/RightPanelTabs";
-import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/WorkspaceBreadcrumb";
+import {
+  WorkspaceBreadcrumb,
+  WorkspaceBreadcrumbItem,
+  WorkspaceBreadcrumbSeparator,
+} from "~/components/WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "~/components/WorkspacePageContainer";
 import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
 import { PanelLayoutControls } from "~/components/chat/PanelLayoutControls";
@@ -104,6 +110,7 @@ import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { usePanelAnimationSettings, usePanelPresence } from "~/panelAnimations";
 import {
   ISSUES_PANEL_REF,
+  projectIssuesPanelRef,
   selectActiveRightPanelSurface,
   selectSelectedRightPanelSurface,
   selectThreadRightPanelState,
@@ -121,6 +128,7 @@ import { primaryServerKeybindingsAtom } from "~/state/server";
 import { TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR } from "~/components/chat/composerFocusRedirect";
 
 export interface IssuesSearch extends IssueListPreferences {
+  readonly issueProject?: readonly [EnvironmentId, ProjectId] | undefined;
   readonly selectedEnvironmentId?: EnvironmentId | undefined;
   readonly selectedProjectId?: ProjectId | undefined;
   /** Part of the panel tab's identity, so a link reopens the tab a row press opened. */
@@ -216,6 +224,12 @@ export function IssuesPage() {
   const { environments } = useEnvironments();
   const projects = useProjects();
   const issuesSupported = useIssuesSupported();
+  const issueProject = search.issueProject;
+  const scopedProject =
+    issueProject &&
+    projects.find(
+      (project) => project.environmentId === issueProject[0] && project.id === issueProject[1],
+    );
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
 
   const capableEnvironments = environments.filter(
@@ -228,7 +242,7 @@ export function IssuesPage() {
     ),
     environmentLabels,
   );
-  const hiddenProjects = issueProjectKeys(search.hideProjects);
+  const hiddenProjects = issueProjectKeys(issueProject ? undefined : search.hideProjects);
 
   const debouncedQuery = useDebouncedValue(search.q ?? "", 300);
   const listInput: IssueListInput = {
@@ -251,6 +265,7 @@ export function IssuesPage() {
         filterProjects,
         search.hideProjects,
         listInput,
+        issueProject,
       );
   const list = useIssueList(targets);
   // Refreshing a list still loading would cancel it and start over, losing the scopes already read.
@@ -356,7 +371,11 @@ export function IssuesPage() {
   const groups = groupIssues(shown, debouncedQuery, projects, search.order ?? "updated");
   const filterScopes = issueFilterScopes(
     shown,
-    projects.filter((project) => !hiddenProjects.has(pullRequestProjectKey(project))),
+    projects.filter((project) =>
+      issueProject
+        ? project === scopedProject
+        : !hiddenProjects.has(pullRequestProjectKey(project)),
+    ),
   );
 
   const hostOptions = hostOptionsFor(
@@ -370,6 +389,7 @@ export function IssuesPage() {
     const next: IssuesSearch = {
       who: merged.who ?? search.who,
       status: merged.status ?? search.status,
+      ...(issueProject ? { issueProject } : {}),
       ...(merged.hideProjects?.length ? { hideProjects: merged.hideProjects } : {}),
       ...(merged.host ? { host: merged.host } : {}),
       q: merged.q || undefined,
@@ -385,7 +405,7 @@ export function IssuesPage() {
       ...(merged.scope ? { scope: merged.scope } : {}),
       ...(merged.key ? { key: merged.key } : {}),
     };
-    writeIssueListPreferences(issueListPreferences(next));
+    if (!issueProject) writeIssueListPreferences(issueListPreferences(next));
     void navigate({ search: next });
   };
   const clearedSelection = {
@@ -397,8 +417,13 @@ export function IssuesPage() {
     key: undefined,
   } as const;
 
-  // One shared panel for the page, with a fixed sentinel ref, as the pull-request page does.
-  const rightPanelRef = capableEnvironments.length === 0 ? null : ISSUES_PANEL_REF;
+  const rightPanelRef =
+    capableEnvironments.length === 0
+      ? null
+      : issueProject
+        ? projectIssuesPanelRef(issueProject)
+        : ISSUES_PANEL_REF;
+  const listPanelId = rightPanelRef?.threadId ?? null;
   const rightPanelState = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, rightPanelRef),
   );
@@ -410,15 +435,20 @@ export function IssuesPage() {
       ? selectedSurface
       : null;
   const { active: panelAnimationsActive, durationMs } = usePanelAnimationSettings();
-  const presenceValue = { activeSurface: panelSurface, surfaces: rightPanelState.surfaces };
   const presence = usePanelPresence(
     rightPanelState.isOpen && panelSurface !== null,
-    presenceValue,
+    rightPanelState,
     panelAnimationsActive,
-    rightPanelRef?.threadId ?? null,
+    listPanelId,
     durationMs,
   );
-  const renderedSurface = presence.value?.activeSurface ?? null;
+  const retainedSurface = presence.value?.surfaces.find(
+    (surface) => surface.id === presence.value?.activeSurfaceId,
+  );
+  const renderedSurface =
+    retainedSurface?.kind === "issue" || retainedSurface?.kind === "pull-request"
+      ? retainedSurface
+      : null;
   const panelEnvironmentId =
     (renderedSurface?.environmentId as EnvironmentId | undefined) ??
     capableEnvironments[0]?.environmentId ??
@@ -477,21 +507,22 @@ export function IssuesPage() {
   };
 
   // A link into the page names an issue before any row was pressed.
-  const urlNamedIssueRef = useRef(false);
+  const urlNamedIssueRef = useRef<typeof listPanelId>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the URL-linked issue into the right panel store, hiding it when history clears the selection
   useEffect(() => {
-    const wasNamed = urlNamedIssueRef.current;
-    urlNamedIssueRef.current = false;
-    if (rightPanelRef === null) return;
+    const wasNamed = urlNamedIssueRef.current === listPanelId;
+    urlNamedIssueRef.current = null;
+    if (listPanelId === null) return;
+    const owner = scopeThreadRef(ISSUES_PANEL_REF.environmentId, listPanelId);
     if (!search.tracker || !search.scope || !search.key || !search.selectedProjectId) {
       // Back past the first selection: hide the issue, keeping its tab and any open pull request.
       const store = useRightPanelStore.getState();
-      const active = selectActiveRightPanelSurface(store.byThreadKey, rightPanelRef);
-      if (wasNamed && active?.kind === "issue") store.close(rightPanelRef);
+      const active = selectActiveRightPanelSurface(store.byThreadKey, owner);
+      if (wasNamed && active?.kind === "issue") store.close(owner);
       return;
     }
-    urlNamedIssueRef.current = true;
-    useRightPanelStore.getState().openIssue(rightPanelRef, {
+    urlNamedIssueRef.current = listPanelId;
+    useRightPanelStore.getState().openIssue(owner, {
       ...(search.selectedEnvironmentId === undefined
         ? {}
         : { environmentId: search.selectedEnvironmentId }),
@@ -502,7 +533,7 @@ export function IssuesPage() {
       key: search.key,
     });
   }, [
-    rightPanelRef,
+    listPanelId,
     search.tracker,
     search.scope,
     search.key,
@@ -726,9 +757,27 @@ export function IssuesPage() {
             className="relative bg-background"
           >
             <WorkspaceBreadcrumb ariaLabel={gt`Issues breadcrumb`}>
+              {issueProject ? (
+                <>
+                  <WorkspaceBreadcrumbItem>
+                    <button
+                      type="button"
+                      className="cursor-pointer rounded-sm hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      onClick={() => void navigate({ search: readIssueListPreferences() })}
+                    >
+                      <T context="page title, list of issues">Issues</T>
+                    </button>
+                  </WorkspaceBreadcrumbItem>
+                  <WorkspaceBreadcrumbSeparator />
+                </>
+              ) : null}
               <WorkspaceBreadcrumbItem current>
                 <h1 className="truncate">
-                  <T context="page title, list of issues">Issues</T>
+                  {issueProject ? (
+                    (scopedProject?.title ?? issueProject[1])
+                  ) : (
+                    <T context="page title, list of issues">Issues</T>
+                  )}
                 </h1>
               </WorkspaceBreadcrumbItem>
             </WorkspaceBreadcrumb>
@@ -796,27 +845,29 @@ export function IssuesPage() {
                   onLabels={(label) => updateSearch({ label })}
                   assignee={search.assignee}
                   onAssignee={(assignee) => updateSearch({ assignee })}
-                  projects={filterProjects}
+                  projects={issueProject ? [] : filterProjects}
                   hiddenProjects={hiddenProjects}
                   onHiddenProjects={(hideProjects) => updateSearch({ hideProjects })}
                 />
-                <SavedViewsMenu
-                  kind={ISSUE_SAVED_VIEWS}
-                  preferences={search}
-                  onApply={(view) =>
-                    // Explicit clears replace the old list scope; the selected issue stays open.
-                    updateSearch({
-                      who: view.who,
-                      status: view.status,
-                      hideProjects: view.hideProjects,
-                      host: view.host,
-                      q: view.q,
-                      label: view.label,
-                      assignee: view.assignee,
-                      order: view.order,
-                    })
-                  }
-                />
+                {!issueProject && (
+                  <SavedViewsMenu
+                    kind={ISSUE_SAVED_VIEWS}
+                    preferences={search}
+                    onApply={(view) =>
+                      // Explicit clears replace the old list scope; the selected issue stays open.
+                      updateSearch({
+                        who: view.who,
+                        status: view.status,
+                        hideProjects: view.hideProjects,
+                        host: view.host,
+                        q: view.q,
+                        label: view.label,
+                        assignee: view.assignee,
+                        order: view.order,
+                      })
+                    }
+                  />
+                )}
                 {hostOptions.length > 1 ? (
                   <FilterMenu
                     label={gt`Filter by tracker`}

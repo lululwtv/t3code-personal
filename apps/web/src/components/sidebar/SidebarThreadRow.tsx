@@ -35,6 +35,7 @@ import {
   type ContextMenuSource,
   type EnvironmentId,
   type EnvironmentMachineKind,
+  type ScopedProjectRef,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 
@@ -670,6 +671,7 @@ type SidebarThreadRowProps = {
   navigationParent?: string | undefined;
   nested?: boolean;
   mainExpanded?: boolean | undefined;
+  onOpenProjectIssues?: ((project: ScopedProjectRef) => void) | undefined;
   onToggleMain?: (key: string) => void;
   variantAction: SidebarSweepAction;
   settlementSupported: boolean;
@@ -1735,6 +1737,27 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     reservesWrappedTitle: titleWraps && !titleGrows,
   })}rem`;
   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
+  const issuesButton = props.onOpenProjectIssues ? (
+    <button
+      type="button"
+      data-sidebar-action-for={threadKey}
+      className={cn(
+        "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-sidebar-border px-1.5 text-xs text-sidebar-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        variant === "card" &&
+          "relative z-10 col-start-1 row-start-1 ms-(--sidebar-row-content-inset) mb-1 self-end justify-self-start",
+      )}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={() =>
+        props.onOpenProjectIssues?.({
+          environmentId: thread.environmentId,
+          projectId: thread.projectId,
+        })
+      }
+    >
+      <IssueGlyph.issue aria-hidden className="size-3" />
+      {gt({ context: "sidebar link to the list of issues" })`Issues`}
+    </button>
+  ) : null;
   const disclosure =
     props.mainExpanded === undefined ? null : (
       <button
@@ -1768,6 +1791,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {...(fileDropHandlers ?? {})}
         className={cn(
           "list-none [content-visibility:auto] [contain-intrinsic-size:auto_--spacing(9)]",
+          issuesButton && "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1",
           disclosure && "relative ps-5",
           props.nested && "ms-5 border-s border-sidebar-border ps-1",
           metaLine !== null && multiline && "[contain-intrinsic-size:auto_--spacing(13.5)]",
@@ -2007,6 +2031,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </div>
           {multiline ? metaLine : null}
         </ThreadHoverCardTrigger>
+        {issuesButton}
       </li>
     );
   }
@@ -2020,11 +2045,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
       className={cn(
         "list-none py-0.5 [content-visibility:auto]",
+        issuesButton && "grid grid-cols-[minmax(0,1fr)]",
         disclosure && "relative ps-5",
         props.nested && "ms-5 border-s border-sidebar-border ps-1",
         sortable?.isDragging && "relative z-20",
       )}
-      style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
+      style={{
+        ...sortableRootProps.style,
+        containIntrinsicSize: issuesButton
+          ? `auto calc(${cardHeight} + 1.75rem)`
+          : `auto ${cardHeight}`,
+      }}
     >
       {disclosure}
       <ThreadHoverCardTrigger
@@ -2042,7 +2073,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             aria-current={accessibility.current}
             data-testid="sidebar-row-card"
             aria-busy={isRegeneratingTitle || undefined}
-            className={rowSurfaceClassName}
+            className={cn(rowSurfaceClassName, issuesButton && "col-start-1 row-start-1 pb-7")}
             onClick={handleClick}
             onPointerEnter={intentPrefetch.onPointerEnter}
             onPointerLeave={intentPrefetch.onPointerLeave}
@@ -2200,6 +2231,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           {metaLine}
         </div>
       </ThreadHoverCardTrigger>
+      {issuesButton}
     </li>
   );
 });

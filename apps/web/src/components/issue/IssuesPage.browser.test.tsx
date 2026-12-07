@@ -29,7 +29,7 @@ const state = vi.hoisted(() => ({
     >(),
   registry: null as unknown as AtomRegistry.AtomRegistry,
   detailReads: [] as Array<string>,
-  search: null as Record<string, string> | null,
+  search: null as Record<string, unknown> | null,
 }));
 const environmentId = EnvironmentId.make("env-1");
 const answers = Atom.make<ReadonlyArray<readonly [EnvironmentId, IssueListResult]>>([]);
@@ -111,6 +111,7 @@ vi.mock(import("~/state/use-atom-command"), async (original) => {
 
 import {
   ISSUES_PANEL_REF,
+  projectIssuesPanelRef,
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "~/rightPanelStore";
@@ -173,6 +174,33 @@ function issuePage(key: string, title: string, next: string): IssueListResult {
 }
 
 describe("IssuesPage selection", () => {
+  it("hydrates a project issue once and keeps its tab when switching lists", async () => {
+    using setupState = setup();
+    const issueProject = [environmentId, ProjectId.make("project-1")] as const;
+    const owner = projectIssuesPanelRef(issueProject);
+    state.search = { ...selectedIssue, issueProject };
+    const ui = () => (
+      <RegistryContext value={setupState.registry}>
+        <IssuesPage />
+      </RegistryContext>
+    );
+    await using screen = await render(ui());
+    const before = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, owner);
+    expect(before.isOpen).toBe(true);
+    expect(before.surfaces).toHaveLength(1);
+    state.search = { ...selectedIssue, issueProject: [...issueProject] };
+    await screen.rerender(ui());
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, owner)).toBe(
+      before,
+    );
+    state.search = { who: "all", status: "open" };
+    await screen.rerender(ui());
+    expect(panelSurfaces()).toHaveLength(0);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, owner)).toBe(
+      before,
+    );
+  });
+
   it("hides the issue panel when Back clears the selection and reopens it on Forward", async () => {
     using setupState = setup();
     setupState.registry.set(answers, [[environmentId, issuePage("7", "Selected issue", "next")]]);

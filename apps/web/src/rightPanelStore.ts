@@ -1,9 +1,17 @@
 import {
+  parseScopedProjectKey,
   parseScopedThreadKey,
+  scopedProjectKey,
   scopedThreadKey,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, RunId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  RunId,
+  ThreadId,
+  type ProjectId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { msg } from "gt-react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -153,12 +161,44 @@ export const ISSUES_PANEL_REF = scopeThreadRef(
   ThreadId.make("issues-panel"),
 );
 
+/** Project lists share the Issues panel namespace; each scoped project owns its tabs. */
+export const projectIssuesPanelRef = (project: readonly [EnvironmentId, ProjectId]) =>
+  scopeThreadRef(
+    ISSUES_PANEL_REF.environmentId,
+    ThreadId.make(scopedProjectKey({ environmentId: project[0], projectId: project[1] })),
+  );
+
+/** The route scope for an Issues list panel, or null for a different panel owner. */
+export function issueListScopeForPanel(
+  ref: ScopedThreadRef,
+): { issueProject?: readonly [EnvironmentId, ProjectId] } | null {
+  if (ref.environmentId !== ISSUES_PANEL_REF.environmentId) return null;
+  if (ref.threadId === ISSUES_PANEL_REF.threadId) return {};
+  const project = parseScopedProjectKey(ref.threadId);
+  return project && { issueProject: [project.environmentId, project.projectId] };
+}
+
+export const isPullRequestsPanelRef = (ref: ScopedThreadRef) =>
+  ref.environmentId === PULL_REQUESTS_PANEL_REF.environmentId &&
+  ref.threadId === PULL_REQUESTS_PANEL_REF.threadId;
+
+/** List panels can display details from another environment. A chat's own environment is fixed. */
+export function panelContentEnvironmentId(
+  ref: ScopedThreadRef | undefined,
+  surfaceEnvironmentId: EnvironmentId | undefined,
+): EnvironmentId | undefined {
+  if (!ref || isPullRequestsPanelRef(ref)) return surfaceEnvironmentId;
+  const scope = issueListScopeForPanel(ref);
+  return scope ? (surfaceEnvironmentId ?? scope.issueProject?.[0]) : ref.environmentId;
+}
+
 /**
  * The pull-request, issues and workflows pages' shared panels are session
  * state: reopening the app should show the list, not last session's tabs and detail fetches.
  */
 const isPullRequestsPanelKey = (threadKey: string) =>
   threadKey.endsWith(":pull-requests-panel") ||
+  threadKey.startsWith(`${ISSUES_PANEL_REF.environmentId}:`) ||
   threadKey.endsWith(":issues-panel") ||
   threadKey.endsWith(":workflows-panel");
 
