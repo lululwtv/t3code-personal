@@ -113,6 +113,26 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect("drops external history consent when an instance is removed and recreated", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const instanceId = ProviderInstanceId.make("muse");
+      const instance = { driver: ProviderDriverKind.make("muse"), enabled: true };
+      const granted = yield* settings.updateProviderInstance({
+        operation: "upsert",
+        instanceId,
+        instance: { ...instance, allowExternalHistory: true },
+      });
+      assert.isTrue(granted.providerInstances[instanceId]?.allowExternalHistory);
+      yield* settings.updateProviderInstance({ operation: "remove", instanceId });
+      const recreated = yield* settings.updateProviderInstance({
+        operation: "create",
+        instanceId,
+        instance,
+      });
+      assert.isUndefined(recreated.providerInstances[instanceId]?.allowExternalHistory);
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
   it.effect("keeps the global role pinned until the bridge pairing is removed", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;

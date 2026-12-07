@@ -16,6 +16,8 @@ import {
   type ProviderInstanceConfigMap,
   type ResolvedProviderInstanceEnvironment,
   ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
   SecretProviderId,
   SettingsSecretValue,
   type SecretReference,
@@ -33,6 +35,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -843,6 +846,103 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
   );
 });
 
+it.effect(
+  "requires a current per-instance history grant before a provider receives chat content",
+  () =>
+    Effect.gen(function* () {
+      const driverKind = ProviderDriverKind.make("acpRegistry");
+      const first = ProviderInstanceId.make("external-a");
+      const second = ProviderInstanceId.make("external-b");
+      const entry: ProviderInstanceConfig = { driver: driverKind, enabled: true };
+      const configMap = { [first]: entry, [second]: entry };
+      const settings = yield* Ref.make<ProviderInstanceConfigMap>(configMap);
+      const start = vi.fn(() => Effect.void);
+      const steer = vi.fn(() => Effect.void);
+      const interrupt = vi.fn(() => Effect.void);
+      const open = vi.fn(() =>
+        Effect.succeed({
+          startTurn: start,
+          steerTurn: steer,
+          interruptTurn: interrupt,
+        }),
+      );
+      const title = vi.fn(() => Effect.succeed({ title: "fixture" }));
+      const driver: AnyProviderDriver = {
+        driverKind,
+        metadata: { displayName: "External fixture" },
+        configSchema: Schema.Unknown,
+        defaultConfig: () => ({}),
+        create: ({ instanceId }) =>
+          Effect.succeed({
+            instanceId,
+            enabled: true,
+            orchestrationAdapter: { openSession: open },
+            textGeneration: { generateThreadTitle: title },
+          } as unknown as ProviderInstance),
+      };
+      const { registry, mutator } = yield* makeProviderInstanceRegistry({
+        drivers: [driver],
+        configMap,
+        readConfigMap: Ref.get(settings),
+      }).pipe(Effect.provide(Layer.mock(SecretResolver.SecretResolver)({})));
+      const instance = (yield* registry.getInstance(first))!;
+      const sibling = (yield* registry.getInstance(second))!;
+      const launch = (provider: ProviderInstance) =>
+        provider.orchestrationAdapter.openSession({
+          threadId: ThreadId.make("fixture-thread"),
+          providerSessionId: ProviderSessionId.make("fixture-session"),
+          modelSelection: { instanceId: provider.instanceId, model: "fixture" },
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: "/fixture",
+          },
+        });
+      const generateTitle = instance.textGeneration.generateThreadTitle({
+        cwd: "/fixture",
+        message: "fixture message",
+        modelSelection: { instanceId: first, model: "fixture" },
+      });
+      expect((yield* launch(instance).pipe(Effect.flip))._tag).toBe(
+        "ProviderExternalHistoryDeniedError",
+      );
+      expect((yield* generateTitle.pipe(Effect.flip)).detail).toContain("allow external history");
+      expect(open).not.toHaveBeenCalled();
+      expect(title).not.toHaveBeenCalled();
+
+      const granted = { ...configMap, [first]: { ...entry, allowExternalHistory: true } };
+      yield* Ref.set(settings, granted);
+      const live = yield* launch(instance);
+      expect((yield* launch(sibling).pipe(Effect.flip))._tag).toBe(
+        "ProviderExternalHistoryDeniedError",
+      );
+      yield* live.startTurn({} as never);
+      yield* generateTitle;
+      expect(start).toHaveBeenCalledOnce();
+      expect(title).toHaveBeenCalledOnce();
+
+      // Settings take effect even while reconciliation is waiting on an unrelated driver.
+      yield* Ref.set(settings, configMap);
+      expect((yield* live.startTurn({} as never).pipe(Effect.flip))._tag).toBe(
+        "ProviderExternalHistoryDeniedError",
+      );
+      expect((yield* live.steerTurn({} as never).pipe(Effect.flip))._tag).toBe(
+        "ProviderExternalHistoryDeniedError",
+      );
+      expect((yield* generateTitle.pipe(Effect.flip)).detail).toContain("allow external history");
+      yield* live.interruptTurn({} as never);
+      expect(start).toHaveBeenCalledOnce();
+      expect(title).toHaveBeenCalledOnce();
+      expect(steer).not.toHaveBeenCalled();
+      expect(interrupt).toHaveBeenCalledOnce();
+      yield* mutator.reconcile({});
+      yield* Ref.set(settings, granted);
+      expect((yield* launch(instance).pipe(Effect.flip))._tag).toBe(
+        "ProviderExternalHistoryDeniedError",
+      );
+    }),
+);
+
 describe("ProviderInstanceRegistry secret environment", () => {
   const driverKind = ProviderDriverKind.make("fake");
   const instanceId = ProviderInstanceId.make("fake_main");
@@ -870,7 +970,11 @@ describe("ProviderInstanceRegistry secret environment", () => {
         Effect.sync(() => {
           created.push(input.environment);
           configs.push(input.config);
-          return { instanceId: input.instanceId, enabled: input.enabled } as ProviderInstance;
+          return {
+            instanceId: input.instanceId,
+            enabled: input.enabled,
+            textGeneration: {},
+          } as ProviderInstance;
         }),
     };
     const gate = Deferred.makeUnsafe<void>();

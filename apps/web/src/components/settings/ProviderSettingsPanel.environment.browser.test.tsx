@@ -257,10 +257,49 @@ describe("EnvironmentProviderSettings routing", () => {
     await expect.element(page.getByText(directory, { exact: true })).toBeVisible();
     await setProviders([provider()]);
     await expect
-      .element(page.getByText("This provider may also save sessions", { exact: false }))
-      .toBeVisible();
+      .element(page.getByRole("switch", { name: "Allow external chat history" }))
+      .not.toBeInTheDocument();
     await expect.element(page.getByText(directory, { exact: true })).not.toBeInTheDocument();
   });
+
+  it.each([false, true])(
+    "updates only the selected external instance (consent %s)",
+    async (allow) => {
+      await setup();
+      const driver = ProviderDriverKind.make("muse");
+      const instanceId = ProviderInstanceId.make("muse_work");
+      const instance = {
+        driver,
+        enabled: true,
+        displayName: "Work",
+        ...(allow ? { allowExternalHistory: true } : {}),
+      };
+      state.settings = {
+        ...DEFAULT_UNIFIED_SETTINGS,
+        providerInstances: {
+          [instanceId]: instance,
+          [ProviderInstanceId.make("muse_other")]: { driver, enabled: true },
+        },
+      };
+      await using _screen = await render(panel({ targetInstanceId: instanceId }));
+      await expect
+        .element(
+          page.getByText(allow ? "This instance can run chats" : "Chats are blocked", {
+            exact: false,
+          }),
+        )
+        .toBeVisible();
+      await userEvent.click(page.getByRole("switch", { name: "Allow external chat history" }));
+      expect(state.mutateProviderInstance).toHaveBeenCalledWith(
+        {
+          operation: "upsert",
+          instanceId,
+          instance: { ...instance, allowExternalHistory: !allow },
+        },
+        {},
+      );
+    },
+  );
 
   it("does not substitute another account when the requested instance was removed", async () => {
     await setup();

@@ -24737,5 +24737,7 @@
   "ad56d9081371bbc5": "Ta instancja używa konta ze skonfigurowanego katalogu domowego Codex.",
   "fabe29b4887ab471": "Lokalna historia czatu",
   "a59056a3e0bdca7f": "T3 zapisuje sesje czatu tego dostawcy w katalogu danych T3.",
-  "904afc065be25571": "T3 przechowuje historię rozmów. Ten dostawca może również zapisywać sesje we własnej pamięci."
+  "d77f4bedb1f3cffc": "Zezwalaj na zewnętrzne przechowywanie historii czatów",
+  "a3cbefabbc35d619": "Ta instancja może prowadzić czaty i zapisywać ich historię poza T3.",
+  "1b4ad6faa2e0700c": "Czaty są zablokowane, dopóki nie zezwolisz tej instancji na zapisywanie historii poza T3."
 }

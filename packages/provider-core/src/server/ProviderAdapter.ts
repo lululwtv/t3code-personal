@@ -305,6 +305,15 @@ export class ProviderAdapterResumeThreadError extends Schema.TaggedError<Provide
   }
 }
 
+export class ProviderExternalHistoryDeniedError extends Schema.TaggedError<ProviderExternalHistoryDeniedError>()(
+  "ProviderExternalHistoryDeniedError",
+  { instanceId: ProviderInstanceId },
+) {
+  override get message(): string {
+    return `This provider controls its own chat history. To use '${this.instanceId}', allow external history for this instance in Settings → Providers.`;
+  }
+}
+
 export class ProviderAdapterMissingCheckpointError extends Schema.TaggedError<ProviderAdapterMissingCheckpointError>()(
   "ProviderAdapterMissingCheckpointError",
   {
@@ -565,6 +574,7 @@ export const ProviderAdapterV2Error = Schema.Union([
   ProviderAdapterResumeThreadError,
   ProviderAdapterThreadInUseError,
   ProviderAdapterMissingCheckpointError,
+  ProviderExternalHistoryDeniedError,
   ProviderAdapterEnsureThreadError,
   ProviderAdapterReadThreadSnapshotError,
   ProviderAdapterRollbackThreadError,

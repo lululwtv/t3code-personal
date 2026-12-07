@@ -22810,5 +22810,7 @@
   "ad56d9081371bbc5": "This instance uses the account from the configured Codex home.",
   "fabe29b4887ab471": "Local chat history",
   "a59056a3e0bdca7f": "T3 stores this provider’s chat sessions in its data directory.",
-  "904afc065be25571": "T3 keeps its conversation records. This provider may also save sessions in its own storage."
+  "d77f4bedb1f3cffc": "Allow external chat history",
+  "a3cbefabbc35d619": "This instance can run chats and store history outside T3.",
+  "1b4ad6faa2e0700c": "Chats are blocked until you allow this instance to store history outside T3."
 }

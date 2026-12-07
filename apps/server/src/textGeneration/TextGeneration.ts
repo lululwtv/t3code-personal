@@ -5,6 +5,7 @@ import type { ModelSelection, ProjectId, ProviderInstanceId } from "@t3tools/con
 import {
   isProviderAvailable,
   isProviderTextGenerationCapable,
+  providerUsesT3History,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -132,9 +133,12 @@ export const make = Effect.gen(function* () {
           settings.providerInstances,
           (instanceId, driver, model) => {
             const provider = snapshots.find((candidate) => candidate.instanceId === instanceId);
+            const entry = settings.providerInstances[instanceId];
             return (
               (sameInstance ? model !== rejected.model : instanceId !== rejected.instanceId) &&
               provider?.enabled === true &&
+              (providerUsesT3History(driver, entry?.config) ||
+                entry?.allowExternalHistory === true) &&
               resolveProjectProviderInstanceEnabled(settings, projectId ?? null, instanceId) &&
               provider.installed &&
               provider.auth.status !== "unauthenticated" &&

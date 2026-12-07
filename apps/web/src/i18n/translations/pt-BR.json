@@ -23111,5 +23111,7 @@
   "ad56d9081371bbc5": "Esta instância usa a conta do diretório inicial configurado para o Codex.",
   "fabe29b4887ab471": "Histórico local de conversas",
   "a59056a3e0bdca7f": "O T3 salva as sessões de chat deste provedor no diretório de dados do T3.",
-  "904afc065be25571": "O T3 mantém o histórico de conversas. Este provedor também pode salvar sessões em seu próprio armazenamento."
+  "d77f4bedb1f3cffc": "Permitir histórico de conversas externo",
+  "a3cbefabbc35d619": "Esta instância pode executar conversas e armazenar o histórico fora do T3.",
+  "1b4ad6faa2e0700c": "As conversas ficam bloqueadas até você permitir que esta instância armazene o histórico fora do T3."
 }

@@ -23170,5 +23170,7 @@
   "ad56d9081371bbc5": "Diese Instanz verwendet das Konto aus dem konfigurierten Codex-Home-Verzeichnis.",
   "fabe29b4887ab471": "Lokaler Chatverlauf",
   "a59056a3e0bdca7f": "T3 speichert die Chatsitzungen dieses Anbieters im Datenverzeichnis von T3.",
-  "904afc065be25571": "T3 speichert den Gesprächsverlauf. Dieser Anbieter kann Sitzungen auch in seinem eigenen Speicher ablegen."
+  "d77f4bedb1f3cffc": "Externen Chatverlauf erlauben",
+  "a3cbefabbc35d619": "Diese Instanz kann Chats ausführen und deren Verlauf außerhalb von T3 speichern.",
+  "1b4ad6faa2e0700c": "Chats sind gesperrt, bis du dieser Instanz erlaubst, den Verlauf außerhalb von T3 zu speichern."
 }

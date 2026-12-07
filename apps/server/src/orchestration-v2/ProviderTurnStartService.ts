@@ -250,6 +250,7 @@ const isProviderAdapterTurnStartError = Schema.is(ProviderAdapter.ProviderAdapte
 const isProviderAdapterOpenSessionError = Schema.is(
   ProviderAdapter.ProviderAdapterOpenSessionError,
 );
+const isExternalHistoryDenied = Schema.is(ProviderAdapter.ProviderExternalHistoryDeniedError);
 
 /**
  * Claude refuses these before it reads the prompt: replacing a process running background work,
@@ -1285,7 +1286,9 @@ export const layer: Layer.Layer<
           isProviderAdapterOpenSessionError(failure.cause) &&
           failure.cause.requiresSignIn === true;
         const workspaceMissing = failure._tag === "ProviderWorkspaceMissingError";
-        if (input.willRetry === true && !requiresSignIn && !workspaceMissing) return yield* failure;
+        const historyDenied = "cause" in failure && isExternalHistoryDenied(failure.cause);
+        if (input.willRetry === true && !requiresSignIn && !workspaceMissing && !historyDenied)
+          return yield* failure;
         yield* settleStartFailure({
           signal: "provider-session-open-failure",
           title: "Provider session failed to open",
@@ -1466,6 +1469,7 @@ export const layer: Layer.Layer<
         if (
           input.willRetry === true &&
           loaded.failure._tag !== "ProviderAdapterMissingCheckpointError" &&
+          loaded.failure._tag !== "ProviderExternalHistoryDeniedError" &&
           !outcomeUnknown(loaded.failure)
         ) {
           return yield* loaded.failure;
@@ -2284,6 +2288,7 @@ export const layer: Layer.Layer<
           resumed._tag === "Failure" &&
           (resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
             resumed.failure._tag === "ProviderAdapterMissingCheckpointError" ||
+            resumed.failure._tag === "ProviderExternalHistoryDeniedError" ||
             outcomeUnknown(resumed.failure))
         ) {
           return yield* loadFromProvider(Effect.fail(resumed.failure));

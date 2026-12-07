@@ -470,12 +470,16 @@ const PREFLIGHT_PRIMARY_STATES = [
   "disabled",
   "disabled, thread default model cannot generate text",
   "disabled, fallback disabled for project",
+  "disabled, external fallback",
+  "disabled, external fallback allowed",
 ] as const;
 
 it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (primaryState) =>
   Effect.gen(function* () {
     const primary = ProviderInstanceId.make("codex");
     const fallback = ProviderInstanceId.make("claude_work");
+    const externalFallback = primaryState.startsWith("disabled, external fallback");
+    const fallbackDriver = ProviderDriverKind.make(externalFallback ? "opencode" : "claudeAgent");
     const projectId = ProjectId.make("project-a");
     const selection = {
       instanceId: primary,
@@ -489,7 +493,7 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
     };
     const calls: ModelSelection[] = [];
     const instances: ProviderInstance[] = [primary, fallback].map((instanceId) => {
-      const driver = ProviderDriverKind.make(instanceId === primary ? "codex" : "claudeAgent");
+      const driver = instanceId === primary ? ProviderDriverKind.make("codex") : fallbackDriver;
       const snapshot: ServerProvider = {
         instanceId,
         driver,
@@ -590,8 +594,15 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
           ServerSettings.layerTest({
             providerInstances: {
               [fallback]: {
-                driver: ProviderDriverKind.make("claudeAgent"),
-                config: { customModels: [threadDefault.model] },
+                driver: fallbackDriver,
+                enabled: true,
+                config: {
+                  customModels: [threadDefault.model],
+                  ...(externalFallback && { serverUrl: "https://external.example.test" }),
+                },
+                ...(primaryState === "disabled, external fallback allowed" && {
+                  allowExternalHistory: true,
+                }),
               },
             },
             defaultModelSelection: threadDefault,
@@ -623,7 +634,10 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
         projectId,
       })
       .pipe(Effect.exit);
-    if (primaryState === "disabled, fallback disabled for project") {
+    if (
+      primaryState === "disabled, fallback disabled for project" ||
+      primaryState === "disabled, external fallback"
+    ) {
       expect(Exit.isFailure(generated)).toBe(true);
       expect(calls).toEqual([]);
       return;

@@ -202,6 +202,10 @@ export const layer: Layer.Layer<
     const layerMutable = ProviderInstanceRegistry.layer({
       drivers: BUILT_IN_DRIVERS,
       configMap: initialConfigMap,
+      readConfigMap: serverSettings.getSettings.pipe(
+        Effect.map(deriveProviderInstanceConfigMap),
+        Effect.orElseSucceed(() => ({})),
+      ),
       blockedReason: (driver) =>
         ManagedProviders.disallowedDriverReason(serverSettings.managedPolicy, driver),
     }).pipe(
