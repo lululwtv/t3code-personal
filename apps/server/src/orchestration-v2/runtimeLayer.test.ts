@@ -4332,6 +4332,19 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const started = before?.pullRequests?.[0]?.watch;
       assert.isDefined(started);
       if (started === undefined || before === null) return;
+      const management = yield* ThreadManagementService.ThreadManagementService;
+      const refused = yield* management
+        .settleThread({
+          commandId: CommandId.make(`pr-watch-agent-settle-${mode}`),
+          threadId,
+          byOwnAgent: true,
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(refused, Orchestrator.OrchestratorDispatchError);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadShell(threadId))?.pullRequests,
+        before.pullRequests,
+      );
       yield* orchestrator.dispatch({
         ...(mode === "manual"
           ? { type: "thread.settle" as const }
@@ -7044,6 +7057,32 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0];
       if (run === undefined) return yield* Effect.die(new Error("Run missing."));
 
+      const pr = { host: "github.com", repository: "acme/app", number: 42 };
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("settle-after-run-watch"),
+        threadId,
+        ...pr,
+        until: "merged",
+        watching: true,
+        link: { url: "https://github.com/acme/app/pull/42", source: "agent" },
+      });
+      const refused = yield* threadManagement
+        .settleThread({
+          threadId,
+          commandId: CommandId.make("settle-after-run-watched"),
+          byOwnAgent: true,
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(refused, Orchestrator.OrchestratorDispatchError);
+      assert.include(String(refused.cause), "unwatch_pull_request");
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("settle-after-run-unwatch"),
+        threadId,
+        ...pr,
+        watching: false,
+      });
       const settled = yield* orchestrator
         .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "thread.settled" })
         .pipe(Stream.runHead, Effect.forkChild);

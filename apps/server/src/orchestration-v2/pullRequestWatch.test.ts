@@ -854,6 +854,49 @@ describe("evaluatePullRequestWatch", () => {
     assert.equal(pushed.next.wakes, 1);
   });
 
+  it("keeps a merge watch at the comment limit and resumes notices on fresh progress", () => {
+    const watching = watch({
+      until: "merged",
+      headSha: "aaaaaaaaaa",
+      wakes: PULL_REQUEST_WATCH_WAKE_LIMIT - 1,
+    });
+    const tenth = evaluatePullRequestWatch(watching, detail(), [
+      remark("reviewer", "2026-10-02T12:10:00Z"),
+    ]);
+    assert.isFalse(tenth.exhausted);
+    assert.equal(tenth.changes[0]?.kind, "remarks");
+    const notice = pullRequestWatchMessage({
+      number: 1,
+      url: "https://github.com/o/r/pull/1",
+      baseBranch: "main",
+      headSha: tenth.next.headSha,
+      report: tenth,
+    });
+    assert.include(notice.text, "Comment-only updates are muted");
+    const later = remark("reviewer", "2026-10-02T12:11:00Z");
+    const muted = evaluatePullRequestWatch(tenth.next, detail(), [later]);
+    assert.deepEqual(muted.changes, []);
+    assert.equal(muted.next.remarksThrough, later.createdAt);
+    assert.equal(muted.next.wakes, PULL_REQUEST_WATCH_WAKE_LIMIT);
+    assert.equal(muted.next.until, "merged");
+    const failed = evaluatePullRequestWatch(
+      muted.next,
+      detail({ checks: [check("test", "failure")] }),
+      [later],
+    );
+    assert.deepEqual(
+      failed.changes.map((change) => change.kind),
+      ["checks-failed"],
+    );
+    assert.equal(failed.next.wakes, 0);
+    const pushed = evaluatePullRequestWatch(muted.next, detail({ headSha: "bbbbbbbbbb" }), [
+      later,
+      remark("reviewer", "2026-10-02T12:12:00Z"),
+    ]);
+    assert.equal(pushed.changes[0]?.kind, "remarks");
+    assert.equal(pushed.next.wakes, 1);
+  });
+
   const anHourLater = (
     first: ThreadPullRequestWatch,
     read: Detail,

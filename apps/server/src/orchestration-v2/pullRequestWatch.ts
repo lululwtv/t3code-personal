@@ -285,9 +285,14 @@ export function evaluatePullRequestWatch(
 
   const commentsOnly = changes.length > 0 && changes.every((change) => change.kind === "remarks");
   const progress = headMoved || (changes.length > 0 && !commentsOnly);
-  const wakes = (progress ? 0 : watch.wakes) + (commentsOnly ? 1 : 0);
+  const muteRemarks =
+    watch.until === "merged" &&
+    commentsOnly &&
+    !headMoved &&
+    watch.wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT;
+  const wakes = (progress ? 0 : watch.wakes) + (commentsOnly && !muteRemarks ? 1 : 0);
   return {
-    changes,
+    changes: muteRemarks ? [] : changes,
     next: {
       startedAt: watch.startedAt,
       headSha,
@@ -312,7 +317,7 @@ export function evaluatePullRequestWatch(
       checksPending,
       ...(watch.until !== undefined && { until: watch.until }),
     },
-    exhausted: commentsOnly && wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT,
+    exhausted: watch.until !== "merged" && commentsOnly && wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT,
   };
 }
 
@@ -472,9 +477,9 @@ const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
 };
 
 const WATCHING_CLOSING =
-  "Look into each item and act on it as your task requires. This PR stays linked and watched, so do not link, watch, or list it again. End your turn when you are done, and T3 Code wakes you on the next change. When you hand the work back to the user, call unwatch_pull_request first so the thread returns to their inbox.";
+  "Act on this update and continue ready tasks. This PR stays linked and watched across turns. If the next task needs another change, end the turn and T3 Code will wake you. Unwatch when your work on this PR is finished or the user stops the watch.";
 const WATCHING_CLOSING_PLURAL =
-  "Look into each item and act on it as your task requires. Each PR T3 Code still watches stays linked and watched, so do not link, watch, or list them again. End your turn when you are done, and T3 Code wakes you on the next change. When you hand the work back to the user, call unwatch_pull_request for each first so the thread returns to their inbox.";
+  "Act on these updates and continue ready tasks. Each active watch stays with this thread across turns. If the next task needs another change, end the turn and T3 Code will wake you. Unwatch each PR when its work is finished or the user stops its watch.";
 
 export interface PullRequestWatchWake {
   readonly text: string;
@@ -551,6 +556,12 @@ export function pullRequestWatchMessage(input: {
     `Update on pull request #${input.number} (${input.url}), which T3 Code is watching for you:`,
     ...changes.flatMap((change) => changeLines(change, context)),
     "",
+    ...(input.report.next.until === "merged" &&
+    input.report.next.wakes === PULL_REQUEST_WATCH_WAKE_LIMIT
+      ? [
+          "Comment-only updates are muted until the head changes or there is other news. The merge watch remains active.",
+        ]
+      : []),
     exhausted
       ? `T3 Code stopped watching after ${PULL_REQUEST_WATCH_WAKE_LIMIT} comment-only updates in a row. Call watch_pull_request to watch it again.`
       : WATCHING_CLOSING,
