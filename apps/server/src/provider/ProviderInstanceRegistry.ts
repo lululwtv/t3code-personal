@@ -1,6 +1,7 @@
 import {
   PROVIDER_DISPLAY_NAMES,
   providerInstanceConfigEnabledFlag,
+  providerUsesT3History,
   ProviderInstanceId,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
@@ -30,6 +31,7 @@ import * as Stream from "effect/Stream";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 
 import { buildUnavailableProviderSnapshot } from "./unavailableProviderSnapshot.ts";
+import { withExternalHistoryPermission } from "./providerHistoryPermission.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import type { AnyProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
 
@@ -260,6 +262,7 @@ const isEntryEnabled = Effect.fn("ProviderInstanceRegistry.isEntryEnabled")(func
 });
 
 const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R>(input: {
+  readonly readConfigMap: Effect.Effect<ProviderInstanceConfigMap>;
   readonly driversById: ReadonlyMap<ProviderDriverKind, AnyProviderDriver<R>>;
   readonly blockedReason: BlockedReason;
   readonly parentScope: Scope.Scope;
@@ -417,7 +420,20 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
   // their processes are stopped.
   const retired = yield* Deferred.make<void>();
   yield* Scope.addFinalizer(childScope, Deferred.done(retired, Exit.void));
-  const created = createResult.success;
+  const created = providerUsesT3History(entry.driver, typedConfig)
+    ? createResult.success
+    : withExternalHistoryPermission(
+        createResult.success,
+        Effect.gen(function* () {
+          if (yield* Deferred.isDone(retired)) return false;
+          const current = (yield* input.readConfigMap)[instanceId];
+          return (
+            current?.allowExternalHistory === true &&
+            current.driver === entry.driver &&
+            Equal.equals(current.config, entry.config)
+          );
+        }),
+      );
   const { instance, setPresentation } = withLivePresentation(
     {
       ...created,
@@ -437,6 +453,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
 });
 
 const makeReconcile = <R>(input: {
+  readonly readConfigMap: Effect.Effect<ProviderInstanceConfigMap>;
   readonly state: RegistryState;
   readonly driversById: ReadonlyMap<ProviderDriverKind, AnyProviderDriver<R>>;
   readonly blockedReason: BlockedReason;
@@ -550,6 +567,7 @@ const makeReconcile = <R>(input: {
         }
 
         const result = yield* buildEntry({
+          readConfigMap: input.readConfigMap,
           driversById,
           blockedReason,
           parentScope,
@@ -607,6 +625,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
 )(function* <R>(input: {
   readonly drivers: ReadonlyArray<AnyProviderDriver<R>>;
   readonly configMap: ProviderInstanceConfigMap;
+  readonly readConfigMap?: Effect.Effect<ProviderInstanceConfigMap>;
   /** A reason to show instead of running a driver, such as an administrator's policy. */
   readonly blockedReason?: BlockedReason | undefined;
 }): Effect.fn.Return<
@@ -638,13 +657,14 @@ export const makeProviderInstanceRegistry = Effect.fn(
   yield* Effect.addFinalizer(() => PubSub.shutdown(changes));
 
   const state: RegistryState = { entries, unavailable, secretsUnreadable, changes };
+  const configMapRef = yield* Ref.make(input.configMap);
   const reconcileWithR = makeReconcile({
+    readConfigMap: input.readConfigMap ?? Ref.get(configMapRef),
     state,
     driversById,
     blockedReason: input.blockedReason ?? (() => undefined),
     parentScope,
   });
-  const configMapRef = yield* Ref.make(input.configMap);
   const semaphore = yield* Semaphore.make(1);
   const reconcile: ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutatorShape["reconcile"] =
     (configMap) =>
@@ -806,6 +826,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
 export const layer = <R>(input: {
   readonly drivers: ReadonlyArray<AnyProviderDriver<R>>;
   readonly configMap: ProviderInstanceConfigMap;
+  readonly readConfigMap?: Effect.Effect<ProviderInstanceConfigMap>;
   readonly blockedReason?: BlockedReason | undefined;
 }): Layer.Layer<
   ProviderInstanceRegistry | ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,

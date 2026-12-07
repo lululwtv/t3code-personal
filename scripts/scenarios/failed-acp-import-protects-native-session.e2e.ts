@@ -54,6 +54,7 @@ test(
             instanceId,
             instance: {
               driver: ProviderDriverKind.make("acpRegistry"),
+              allowExternalHistory: true,
               displayName: "Session scenario agent",
               enabled: true,
               config: {

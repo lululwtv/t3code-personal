@@ -2858,6 +2858,30 @@ effectIt.effect("fails the run without a retry when the provider needs sign-in",
   }),
 );
 
+effectIt.effect(
+  "settles a denied history request without retrying or replacing its native thread",
+  () =>
+    Effect.gen(function* () {
+      const error = new ProviderAdapter.ProviderExternalHistoryDeniedError({
+        instanceId: ProviderInstanceId.make("external"),
+      });
+      for (const failure of [{ openFailure: error }, { resumeFailure: error }]) {
+        const harness = makeLocalCommandHarness({ text: "Continue", ...failure });
+        const originalBinding = harness.projection().providerThreads.at(-1)?.nativeThreadRef;
+        yield* harness.startWithRetry;
+        expect(harness.open).toHaveBeenCalledOnce();
+        expect(harness.fallbackEnsureThread).not.toHaveBeenCalled();
+        expect(harness.startRootRun).not.toHaveBeenCalled();
+        const projection = harness.projection();
+        expect(projection.providerThreads.at(-1)?.nativeThreadRef).toEqual(originalBinding);
+        expect(projection.runs.at(-1)?.status).toBe("failed");
+        expect(projection.turnItems).toMatchObject([
+          { type: "error", failure: { message: error.message } },
+        ]);
+      }
+    }),
+);
+
 effectIt.effect("keeps the original binding when a provider checkpoint is missing", () =>
   Effect.gen(function* () {
     const error = new ProviderAdapter.ProviderAdapterMissingCheckpointError({

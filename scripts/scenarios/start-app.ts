@@ -69,16 +69,20 @@ export const prepareHome = Effect.fn("startApp.prepareHome")(function* (home: st
     path.join(home, "userdata/settings.json"),
     yield* encodeSettings({
       defaultModelSelection: REPLAY,
-      providerInstances: Object.fromEntries(
-        REAL_PROVIDERS.map((driver) => [
-          driver,
-          {
+      providerInstances: {
+        ...Object.fromEntries(
+          REAL_PROVIDERS.map((driver) => [
             driver,
-            enabled: false,
-            ...(driver === "codex" ? { config: { binaryPath: noModel } } : {}),
-          },
-        ]),
-      ),
+            {
+              driver,
+              enabled: false,
+              ...(driver === "codex" ? { config: { binaryPath: noModel } } : {}),
+            },
+          ]),
+        ),
+        // The dev server fills in its bundled replay agent's command in this fresh fixture home.
+        [REPLAY.instanceId]: { driver: "acpRegistry", allowExternalHistory: true },
+      },
     }),
   );
 });

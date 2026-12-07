@@ -23206,5 +23206,7 @@
   "ad56d9081371bbc5": "Cette instance utilise le compte du répertoire personnel configuré pour Codex.",
   "fabe29b4887ab471": "Historique local des discussions",
   "a59056a3e0bdca7f": "T3 enregistre les sessions de discussion de ce fournisseur dans le répertoire de données de T3.",
-  "904afc065be25571": "T3 conserve l’historique des conversations. Ce fournisseur peut aussi enregistrer les sessions dans son propre espace de stockage."
+  "d77f4bedb1f3cffc": "Autoriser le stockage externe de l’historique",
+  "a3cbefabbc35d619": "Cette instance peut exécuter des conversations et stocker leur historique en dehors de T3.",
+  "1b4ad6faa2e0700c": "Les conversations sont bloquées tant que vous n’autorisez pas cette instance à stocker leur historique en dehors de T3."
 }

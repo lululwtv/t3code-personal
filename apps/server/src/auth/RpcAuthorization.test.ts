@@ -497,6 +497,23 @@ describe("settings mutation authorization", () => {
             providerInstanceMutation,
           }).pipe(Effect.flip),
         ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+        const external = ProviderInstanceId.make("muse_work");
+        const grant = { driver: ProviderDriverKind.make("muse"), allowExternalHistory: true };
+        expect(
+          yield* client[WS_METHODS.serverUpdateSettings]({
+            patch: {},
+            providerInstanceMutation: {
+              operation: "upsert",
+              instanceId: external,
+              instance: grant,
+            },
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+        expect(
+          yield* client[WS_METHODS.serverUpdateSettings]({
+            patch: { providerInstances: { [external]: grant } },
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
         expect(
           yield* client[WS_METHODS.serverUpdateSettings]({
             patch: { secretProviders: { [SecretProviderId.make("personal")]: null } },

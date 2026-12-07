@@ -20,6 +20,7 @@ import { Fragment, useState, type ReactElement, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   isProviderDriverKind,
+  providerUsesT3History,
   resolveProviderInstanceEnabled,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
@@ -854,6 +855,7 @@ export function ProviderInstanceCard({
   const gt = useGT();
   const m = useMessages();
   const enabled = projectOverride?.effectiveEnabled ?? resolveProviderInstanceEnabled(instance);
+  const localHistory = providerUsesT3History(instance.driver, instance.config);
   const effectiveProvider = liveProvider && { ...liveProvider, enabled };
   const compatibility = enabled ? liveProvider?.compatibilityAdvisory : undefined;
   const statusKey = enabled ? getProviderStatusKey(effectiveProvider) : "disabled";
@@ -1448,14 +1450,25 @@ export function ProviderInstanceCard({
           }
         />
         <SettingsRow
-          title={gt`Local chat history`}
+          title={localHistory ? gt`Local chat history` : gt`Allow external chat history`}
           description={
-            liveProvider?.localSessionDirectory
+            localHistory
               ? gt`T3 stores this provider’s chat sessions in its data directory.`
-              : gt`T3 keeps its conversation records. This provider may also save sessions in its own storage.`
+              : instance.allowExternalHistory === true
+                ? gt`This instance can run chats and store history outside T3.`
+                : gt`Chats are blocked until you allow this instance to store history outside T3.`
           }
           control={
-            liveProvider?.localSessionDirectory ? (
+            !localHistory ? (
+              <Switch
+                aria-label={gt`Allow external chat history`}
+                checked={instance.allowExternalHistory === true}
+                disabled={readOnly}
+                onCheckedChange={(allowExternalHistory) =>
+                  onUpdate({ ...instance, allowExternalHistory })
+                }
+              />
+            ) : liveProvider?.localSessionDirectory ? (
               <code className="block max-w-full text-xs break-all select-all">
                 {liveProvider.localSessionDirectory}
               </code>

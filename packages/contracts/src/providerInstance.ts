@@ -82,10 +82,32 @@ export const ProviderInstanceConfig = Schema.Struct({
   accentColor: Schema.optional(TrimmedNonEmptyString),
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
+  allowExternalHistory: Schema.optionalKey(Schema.Boolean),
   usageAccess: Schema.optionalKey(ProviderUsageAccess),
   config: Schema.optionalKey(Schema.Unknown),
 });
 export type ProviderInstanceConfig = typeof ProviderInstanceConfig.Type;
+
+/** Local session stores controlled by T3. Other drivers require per-instance consent. */
+export function providerUsesT3History(driver: ProviderDriverKind, config: unknown): boolean {
+  switch (driver) {
+    case "codex":
+    case "claudeAgent":
+    case "antigravity":
+    case "pi":
+    case "cursor":
+      return true;
+    case "opencode":
+      if (config === undefined) return true;
+      if (config === null || typeof config !== "object" || Array.isArray(config)) return false;
+      return (
+        !("serverUrl" in config) ||
+        (typeof config.serverUrl === "string" && config.serverUrl.trim() === "")
+      );
+    default:
+      return false;
+  }
+}
 
 /** The user's answer recorded on an instance; a default instance with no entry gets one. */
 export const withProviderUsageAccess = (

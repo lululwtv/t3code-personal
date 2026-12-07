@@ -22944,5 +22944,7 @@
   "ad56d9081371bbc5": "Den här instansen använder kontot från den konfigurerade hemkatalogen för Codex.",
   "fabe29b4887ab471": "Lokal chatthistorik",
   "a59056a3e0bdca7f": "T3 sparar den här leverantörens chattsessioner i T3:s datakatalog.",
-  "904afc065be25571": "T3 behåller konversationshistoriken. Leverantören kan också spara sessioner i sin egen lagring."
+  "d77f4bedb1f3cffc": "Tillåt extern lagring av chatthistorik",
+  "a3cbefabbc35d619": "Den här instansen kan köra chattar och lagra historiken utanför T3.",
+  "1b4ad6faa2e0700c": "Chattar är blockerade tills du tillåter instansen att lagra historiken utanför T3."
 }

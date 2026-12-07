@@ -207,6 +207,7 @@ const startSeededApp = Effect.fn("clientMetrics.startSeededApp")(function* (
         devReplay: {
           displayName: "Replay (dev)",
           driver: "acpRegistry",
+          allowExternalHistory: true,
           config: {
             source: "local",
             commandPath: node,

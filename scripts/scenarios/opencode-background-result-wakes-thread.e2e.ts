@@ -189,6 +189,7 @@ test(
       const settings = JSON.parse(await NodeFSP.readFile(settingsPath, "utf8"));
       settings.providerInstances.opencode = {
         driver: "opencode",
+        allowExternalHistory: true,
         enabled: true,
         config: { serverUrl: `http://127.0.0.1:${port}` },
       };

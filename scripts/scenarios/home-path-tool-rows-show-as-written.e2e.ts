@@ -65,6 +65,7 @@ test(
     await NodeFSP.writeFile(script, ACP);
     settings.providerInstances["home-path-agent"] = {
       driver: "acpRegistry",
+      allowExternalHistory: true,
       displayName: "Home path agent",
       enabled: true,
       config: { source: "local", commandPath: process.execPath, commandArgs: [script] },

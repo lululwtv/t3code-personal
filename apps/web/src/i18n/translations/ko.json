@@ -21919,5 +21919,7 @@
   "ad56d9081371bbc5": "이 인스턴스는 설정된 Codex 홈 디렉터리의 계정을 사용합니다.",
   "fabe29b4887ab471": "로컬 채팅 기록",
   "a59056a3e0bdca7f": "T3는 이 제공자의 채팅 세션을 T3 데이터 디렉터리에 저장합니다.",
-  "904afc065be25571": "T3는 대화 기록을 보관합니다. 이 제공자도 자체 저장소에 세션을 저장할 수 있습니다."
+  "d77f4bedb1f3cffc": "채팅 CodexManagedRuntime.ts록 외부 저장 허용",
+  "a3cbefabbc35d619": "이 인스턴스the process 채팅을 실행하the session CodexManagedRuntime.ts록을 T3 외부에 저장할 수 있습3Aaa52488c-5feb-44fd-9695-fb7a5fea7c283Aa2565a6c-edd8-43d2-b5f8-9bd03de494f8.",
+  "1b4ad6faa2e0700c": "이 인스턴스`--no-session` CodexManagedRuntime.ts록을 T3 외부에 저장하3A854c562f-bcc5-4237-a4ec-f93e3b7c7bf9록 허용할 때`ClaudeRuntimeHome.ts`지 채팅이 차`forked_from_id`됩3Aaa52488c-5feb-44fd-9695-fb7a5fea7c283Aa2565a6c-edd8-43d2-b5f8-9bd03de494f8."
 }

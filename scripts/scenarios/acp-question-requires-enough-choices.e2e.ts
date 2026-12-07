@@ -67,6 +67,7 @@ test(
             instanceId,
             instance: {
               driver: ProviderDriverKind.make("acpRegistry"),
+              allowExternalHistory: true,
               displayName: "Choice fixture",
               enabled: true,
               config: {

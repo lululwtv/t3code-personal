@@ -85,6 +85,7 @@ test(
             instanceId,
             instance: {
               driver: ProviderDriverKind.make("acpRegistry"),
+              allowExternalHistory: true,
               displayName: "Stars fixture",
               enabled: true,
               config: {

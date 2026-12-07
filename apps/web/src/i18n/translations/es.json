@@ -23095,5 +23095,7 @@
   "ad56d9081371bbc5": "Esta instancia usa la cuenta del directorio de inicio configurado para Codex.",
   "fabe29b4887ab471": "Historial de chat local",
   "a59056a3e0bdca7f": "T3 guarda las sesiones de chat de este proveedor en el directorio de datos de T3.",
-  "904afc065be25571": "T3 conserva el historial de conversaciones. Este proveedor también puede guardar sesiones en su propio almacenamiento."
+  "d77f4bedb1f3cffc": "Permitir el historial de chat externo",
+  "a3cbefabbc35d619": "Esta instancia puede ejecutar chats y guardar el historial fuera de T3.",
+  "1b4ad6faa2e0700c": "Los chats están bloqueados hasta que permitas que esta instancia guarde el historial fuera de T3."
 }

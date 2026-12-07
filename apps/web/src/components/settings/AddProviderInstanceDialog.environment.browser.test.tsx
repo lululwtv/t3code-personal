@@ -158,6 +158,15 @@ describe("AddProviderInstanceDialog environment routing", () => {
 
   it("awaits an atomic create before closing and retains prepared ACP metadata", async () => {
     setup();
+    settingsHooks.read.mockReturnValue({
+      providerInstances: {
+        acpRegistry_work: {
+          driver: "acpRegistry",
+          config: { agentId: "kilo" },
+          allowExternalHistory: true,
+        },
+      },
+    });
     const mutation = deferred<{ readonly _tag: "Success"; readonly value: unknown }>();
     settingsHooks.mutate.mockReturnValueOnce(mutation.promise);
     await using _screen = await render(dialog());

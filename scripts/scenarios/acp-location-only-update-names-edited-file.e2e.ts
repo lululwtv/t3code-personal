@@ -52,6 +52,7 @@ test(
     await NodeFSP.writeFile(script, ACP);
     settings.providerInstances["location-agent"] = {
       driver: "acpRegistry",
+      allowExternalHistory: true,
       displayName: "Location Agent",
       enabled: true,
       config: {
