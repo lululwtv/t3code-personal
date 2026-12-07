@@ -38,6 +38,7 @@ const projectPairs = (raw: unknown): IssuesSearch["hideProjects"] => {
 // Every optional key is an own key, even when undefined: the router lays these over the parent
 // route's unvalidated search, where a key left out would keep its raw value.
 export const issuesSearchFromUrl = (raw: Record<string, unknown>): IssuesSearch => ({
+  issueProject: projectPairs([raw.issueProject])?.[0],
   who:
     raw.who === "assigned" || raw.who === "authored" || raw.who === "mentioned" ? raw.who : "all",
   status: raw.status === "closed" || raw.status === "all" ? raw.status : "open",
@@ -85,7 +86,14 @@ export function issueListTargets(
   projects: ReadonlyArray<{ readonly id: ProjectId; readonly environmentId: EnvironmentId }>,
   hidden: IssuesSearch["hideProjects"],
   input: IssueListInput,
+  issueProject?: readonly [EnvironmentId, ProjectId],
 ): ReadonlyArray<IssueListTarget> {
+  if (issueProject) {
+    const [environmentId, projectId] = issueProject;
+    return environmentIds.includes(environmentId)
+      ? [{ environmentId, input: { ...input, projectId } }]
+      : [];
+  }
   const keys = issueProjectKeys(hidden);
   return environmentIds.flatMap((environmentId) => {
     const own = projects.filter((project) => project.environmentId === environmentId);

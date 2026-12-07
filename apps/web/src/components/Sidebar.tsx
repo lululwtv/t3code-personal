@@ -1503,6 +1503,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
 
   const toggleMainStable = useStableCallback(toggleMain);
+  const openProjectIssues = useStableCallback((project: ScopedProjectRef) => {
+    if (isMobile) setOpenMobile(false);
+    void router.navigate({
+      to: "/issues",
+      search: {
+        who: "all",
+        status: "open",
+        issueProject: [project.environmentId, project.projectId],
+      },
+    });
+  });
 
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
@@ -3808,6 +3819,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       );
                       const isCard =
                         section === "active" || section === "pinned" || section === "working";
+                      const config = serverConfigs.get(thread.environmentId);
                       const rowVariant = folderRow
                         ? folderRowsMultiline
                           ? "folder-multiline"
@@ -3842,6 +3854,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               : undefined
                           }
                           onToggleMain={toggleMainStable}
+                          onOpenProjectIssues={
+                            config?.environment?.capabilities?.issues === true &&
+                            config.settings?.projectMainThreadIds?.[thread.projectId] === thread.id
+                              ? openProjectIssues
+                              : undefined
+                          }
                           variantAction={
                             section === "snoozed"
                               ? "unsnooze"

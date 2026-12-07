@@ -8,7 +8,12 @@ import { useNavigate } from "@tanstack/react-router";
 import type { MouseEvent } from "react";
 
 import { readIssueListPreferences } from "../components/issue/issueListPreferences";
-import { ISSUES_PANEL_REF, PULL_REQUESTS_PANEL_REF, useRightPanelStore } from "../rightPanelStore";
+import {
+  issueListScopeForPanel,
+  ISSUES_PANEL_REF,
+  PULL_REQUESTS_PANEL_REF,
+  useRightPanelStore,
+} from "../rightPanelStore";
 import { useProjects, useServerConfigs } from "../state/entities";
 
 /**
@@ -60,22 +65,25 @@ export function useOpenIssueLink(
     // A list page's panel is the Issues page's: the pull request list's own panel shows pull
     // requests only. Opening the tab here, not only through the URL, also brings back one that
     // is already open.
-    if (resolvedPanelRef === PULL_REQUESTS_PANEL_REF || resolvedPanelRef === ISSUES_PANEL_REF) {
-      useRightPanelStore.getState().openIssue(ISSUES_PANEL_REF, { ...surface, environmentId });
+    const listScope = issueListScopeForPanel(resolvedPanelRef);
+    if (resolvedPanelRef === PULL_REQUESTS_PANEL_REF || listScope) {
+      useRightPanelStore
+        .getState()
+        .openIssue(listScope ? resolvedPanelRef : ISSUES_PANEL_REF, { ...surface, environmentId });
       const selection = {
         selectedEnvironmentId: environmentId,
         selectedProjectId: target.ref.projectId,
-        ...(target.ref.host === undefined ? {} : { selectedHost: target.ref.host }),
+        selectedHost: target.ref.host,
         tracker: target.ref.tracker,
         scope: target.ref.scope,
         key: target.ref.key,
       };
       // Already on the Issues page, the list keeps the filters it is showing.
-      if (window.location.pathname === "/issues") {
+      if (listScope) {
         void navigate({
           from: "/issues",
           to: "/issues",
-          search: (previous) => ({ ...previous, ...selection }),
+          search: (previous) => ({ ...previous, ...listScope, ...selection }),
         });
       } else {
         void navigate({ to: "/issues", search: { ...readIssueListPreferences(), ...selection } });

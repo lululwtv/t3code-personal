@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import type { ResolvedKeybindingsConfig, ScopedThreadRef } from "@t3tools/contracts";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import {
@@ -107,7 +107,11 @@ vi.mock(import("./ui/toast"), async (original) => {
 import { useClosedViewStore } from "../closedViewStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { serverEnvironment } from "../state/server";
-import { PULL_REQUESTS_PANEL_REF, useRightPanelStore } from "../rightPanelStore";
+import {
+  projectIssuesPanelRef,
+  PULL_REQUESTS_PANEL_REF,
+  useRightPanelStore,
+} from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { writePullRequestListPreferences } from "./pullRequest/pullRequestListPreferences";
 import { ReopenClosedViewShortcut } from "./ReopenClosedViewShortcut";
@@ -198,6 +202,38 @@ function press(target: Element = document.body) {
 }
 
 describe("root reopen shortcut", () => {
+  it("restores a project issue tab and navigates back to its own Issues list", async () => {
+    setup();
+    const issueProject = [ref.environmentId, ProjectId.make("project-1")] as const;
+    const owner = projectIssuesPanelRef(issueProject);
+    const panels = useRightPanelStore.getState();
+    panels.openIssue(owner, {
+      environmentId: ref.environmentId,
+      projectId: issueProject[1],
+      tracker: "github",
+      scope: "owner/repo",
+      key: "42",
+    });
+    const panel =
+      useRightPanelStore.getState().byThreadKey[`${owner.environmentId}:${owner.threadId}`]!;
+    panels.closeSurfaces(owner, [panel.surfaces[0]!.id]);
+    await using _view = await renderShortcut();
+    await act(() => {
+      press();
+    });
+    expect(state.navigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: "/issues",
+        search: expect.objectContaining({
+          issueProject,
+          selectedProjectId: "project-1",
+          key: "42",
+        }),
+      }),
+    );
+    expect(useClosedViewStore.getState().entries).toEqual([]);
+  });
+
   it("serializes deliberate presses while a browser restore waits for RPC", async () => {
     setup();
     useClosedViewStore

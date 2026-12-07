@@ -1,17 +1,16 @@
 import { EnvironmentId, ProjectId, SourceControlProviderKind, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-const state = vi.hoisted(() => ({ openIssue: vi.fn() }));
+const state = vi.hoisted(() => ({ openIssue: vi.fn(), navigate: vi.fn() }));
 const environmentId = EnvironmentId.make("env");
 
-vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => state.navigate }));
 vi.mock("../components/issue/issueListPreferences", () => ({
   readIssueListPreferences: () => ({}),
 }));
-vi.mock("../rightPanelStore", () => ({
-  ISSUES_PANEL_REF: { environmentId: "issues", threadId: "issues" },
-  PULL_REQUESTS_PANEL_REF: { environmentId: "pulls", threadId: "pulls" },
-  useRightPanelStore: { getState: () => ({ openIssue: state.openIssue }) },
+vi.mock(import("../rightPanelStore"), async (original) => ({
+  ...(await original()),
+  useRightPanelStore: { getState: () => ({ openIssue: state.openIssue }) } as never,
 }));
 vi.mock("../state/entities", () => ({
   useProjects: () => [
@@ -32,12 +31,14 @@ vi.mock("../state/entities", () => ({
 }));
 
 const { useOpenIssueLink } = await import("./openIssueLink");
+const { projectIssuesPanelRef } = await import("../rightPanelStore");
 
 const url = "https://github.com/owner/repo/issues/1";
 const threadRef = { environmentId, threadId: ThreadId.make("thread") };
 
 function setup() {
   state.openIssue.mockReset();
+  state.navigate.mockReset();
 }
 
 function click(modifiers: { altKey?: boolean; shiftKey?: boolean } = {}) {
@@ -51,6 +52,23 @@ function click(modifiers: { altKey?: boolean; shiftKey?: boolean } = {}) {
 }
 
 describe("useOpenIssueLink", () => {
+  it("opens a detail link in its project list's tabs and URL history", () => {
+    setup();
+    const issueProject = [environmentId, ProjectId.make("project")] as const;
+    const panelRef = projectIssuesPanelRef(issueProject);
+    expect(useOpenIssueLink(undefined, panelRef)(click(), url, environmentId)).toBe(true);
+    expect(state.openIssue).toHaveBeenCalledWith(panelRef, expect.objectContaining({ key: "1" }));
+    expect(state.navigate).toHaveBeenCalledTimes(1);
+    const [destination] = state.navigate.mock.calls[0]!;
+    expect(destination.to).toBe("/issues");
+    expect(destination.search({ who: "assigned" })).toMatchObject({
+      who: "assigned",
+      issueProject,
+      selectedProjectId: "project",
+      key: "1",
+    });
+  });
+
   it("opens a plain click on a bound repository's issue beside the thread", () => {
     setup();
     const event = click();
