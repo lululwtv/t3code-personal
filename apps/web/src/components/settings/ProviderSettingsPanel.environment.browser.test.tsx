@@ -311,6 +311,45 @@ describe("EnvironmentProviderSettings routing", () => {
     expect(state.updateSettings).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    "honors provider-management access for Replay (dev), read-only %s",
+    async (readOnly) => {
+      await setup();
+      state.canManageProviders = !readOnly;
+      const targetInstanceId = ProviderInstanceId.make("devReplay");
+      const instance = {
+        driver: ProviderDriverKind.make("acpRegistry"),
+        displayName: "Replay (dev)",
+        config: {
+          source: "local",
+          commandPath: "/fixture/node",
+          commandArgs: ["/fixture/replay.js"],
+        },
+      };
+      state.settings = {
+        ...DEFAULT_UNIFIED_SETTINGS,
+        providerInstances: { [targetInstanceId]: instance },
+      };
+      await using _screen = await render(panel({ targetInstanceId, readOnly }));
+      const consent = page.getByRole("switch", { name: "Allow external chat history" });
+      await expect.element(consent).not.toBeChecked();
+      if (readOnly) {
+        await expect.element(consent).toBeDisabled();
+        expect(state.mutateProviderInstance).not.toHaveBeenCalled();
+        return;
+      }
+      await userEvent.click(consent);
+      expect(state.mutateProviderInstance).toHaveBeenCalledWith(
+        {
+          operation: "upsert",
+          instanceId: targetInstanceId,
+          instance: { ...instance, allowExternalHistory: true },
+        },
+        {},
+      );
+    },
+  );
+
   it("updates one provider instance without sending a stale whole map", async () => {
     await setup();
     state.settings = {

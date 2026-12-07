@@ -133,6 +133,7 @@ function writeScratch(baseDir: string) {
       providerInstances: {
         [EVAL_INSTANCE]: {
           driver: "fx",
+          allowExternalHistory: true,
           displayName: "Eval Bot",
           environment: [{ name: "T3_EVAL_FX_CONTROL_DIR", value: control }],
           config: { enabled: true, binaryPath: launcher },

@@ -53,6 +53,7 @@ test(
     await NodeFSP.writeFile(script, ACP);
     settings.providerInstances["compaction-agent"] = {
       driver: "acpRegistry",
+      allowExternalHistory: true,
       displayName: "Compaction Agent",
       enabled: true,
       config: { source: "local", commandPath: process.execPath, commandArgs: [script] },

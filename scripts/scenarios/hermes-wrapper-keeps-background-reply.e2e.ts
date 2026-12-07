@@ -60,6 +60,7 @@ test(
     await NodeFSP.writeFile(script, ACP);
     settings.providerInstances["hermes-wrapper"] = {
       driver: "acpRegistry",
+      allowExternalHistory: true,
       displayName: "Hermes Agent",
       enabled: true,
       config: {

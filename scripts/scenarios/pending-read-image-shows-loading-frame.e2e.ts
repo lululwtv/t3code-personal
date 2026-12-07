@@ -78,6 +78,7 @@ test(
     await NodeFSP.writeFile(script, acp(NodePath.join(project, "later.png"), signals));
     settings.providerInstances["pending-read-agent"] = {
       driver: "acpRegistry",
+      allowExternalHistory: true,
       displayName: "Pending read agent",
       enabled: true,
       config: { source: "local", commandPath: process.execPath, commandArgs: [script] },

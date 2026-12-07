@@ -49,6 +49,7 @@ test(
         const settings = yield* decodeSettings(original);
         const planAgent = {
           driver: "acpRegistry",
+          allowExternalHistory: true,
           displayName: "Plan Agent",
           enabled: true,
           config: {

@@ -75,6 +75,7 @@ test(
     await NodeFSP.writeFile(script, ACP);
     settings.providerInstances["refusing-agent"] = {
       driver: "acpRegistry",
+      allowExternalHistory: true,
       displayName: "Refusing Agent",
       enabled: true,
       config: { source: "local", commandPath: process.execPath, commandArgs: [script, onlineFlag] },

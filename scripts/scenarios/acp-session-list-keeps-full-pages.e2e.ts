@@ -58,6 +58,7 @@ test(
             instanceId,
             instance: {
               driver: ProviderDriverKind.make("acpRegistry"),
+              allowExternalHistory: true,
               displayName: "Local Session Agent",
               enabled: true,
               config: {

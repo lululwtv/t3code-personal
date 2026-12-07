@@ -63,6 +63,7 @@ test(
               instanceId,
               instance: {
                 driver: ProviderDriverKind.make("acpRegistry"),
+                allowExternalHistory: true,
                 displayName: "Local Title Agent",
                 enabled: true,
                 config: {

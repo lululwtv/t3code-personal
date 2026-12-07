@@ -46,6 +46,7 @@ test("A proposed plan omits its underlined Summary heading", WEB, async ({ t3, a
       const settings = yield* decodeSettings(original);
       const planAgent = {
         driver: "acpRegistry",
+        allowExternalHistory: true,
         displayName: "Plan Agent",
         enabled: true,
         config: {
