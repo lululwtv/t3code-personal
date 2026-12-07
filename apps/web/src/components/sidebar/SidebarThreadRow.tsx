@@ -45,6 +45,7 @@ import {
   ArrowRightLeftIcon,
   BotIcon,
   CheckIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDashedIcon,
@@ -667,6 +668,9 @@ type SidebarThreadRowProps = {
   variant: "card" | "slim" | "folder" | "folder-multiline";
   layout: SidebarRowLayout;
   navigationParent?: string | undefined;
+  nested?: boolean;
+  mainExpanded?: boolean | undefined;
+  onToggleMain?: (key: string) => void;
   variantAction: SidebarSweepAction;
   settlementSupported: boolean;
   snoozeSupported: boolean;
@@ -1731,6 +1735,28 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     reservesWrappedTitle: titleWraps && !titleGrows,
   })}rem`;
   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
+  const disclosure =
+    props.mainExpanded === undefined ? null : (
+      <button
+        type="button"
+        data-sidebar-disclosure
+        data-sidebar-action-for={threadKey}
+        aria-expanded={props.mainExpanded}
+        aria-label={
+          props.mainExpanded
+            ? gt`Collapse ${{ label: thread.title }}`
+            : gt`Expand ${{ label: thread.title }}`
+        }
+        className="absolute inset-y-0 start-0 z-20 flex w-5 cursor-pointer items-center justify-center rounded-sm text-sidebar-muted-foreground hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        onPointerDown={handleActionPointerDown}
+        onClick={() => props.onToggleMain?.(threadKey)}
+      >
+        <ChevronRightIcon
+          aria-hidden
+          className={cn("size-3.5", props.mainExpanded && "rotate-90")}
+        />
+      </button>
+    );
 
   if (variant !== "card") {
     const multiline = variant === "folder-multiline";
@@ -1742,10 +1768,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {...(fileDropHandlers ?? {})}
         className={cn(
           "list-none [content-visibility:auto] [contain-intrinsic-size:auto_--spacing(9)]",
+          disclosure && "relative ps-5",
+          props.nested && "ms-5 border-s border-sidebar-border ps-1",
           metaLine !== null && multiline && "[contain-intrinsic-size:auto_--spacing(13.5)]",
           sortable?.isDragging && "relative z-20",
         )}
       >
+        {disclosure}
         <ThreadHoverCardTrigger
           card={detailsTooltip}
           disabled={isRenaming || snoozeMenuOpen || sortable?.isDragging || props.preview}
@@ -1756,6 +1785,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               tabIndex={0}
               data-sidebar-row={threadKey}
               data-sidebar-parent={props.navigationParent}
+              aria-expanded={props.mainExpanded}
               aria-label={accessibility.label}
               aria-current={accessibility.current}
               data-testid={inFolder ? "sidebar-row-folder" : "sidebar-row-slim"}
@@ -1990,10 +2020,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
       className={cn(
         "list-none py-0.5 [content-visibility:auto]",
+        disclosure && "relative ps-5",
+        props.nested && "ms-5 border-s border-sidebar-border ps-1",
         sortable?.isDragging && "relative z-20",
       )}
       style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
     >
+      {disclosure}
       <ThreadHoverCardTrigger
         card={detailsTooltip}
         disabled={isRenaming || snoozeMenuOpen || sortable?.isDragging || props.preview}
@@ -2004,6 +2037,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             tabIndex={0}
             data-sidebar-row={threadKey}
             data-sidebar-parent={props.navigationParent}
+            aria-expanded={props.mainExpanded}
             aria-label={accessibility.label}
             aria-current={accessibility.current}
             data-testid="sidebar-row-card"

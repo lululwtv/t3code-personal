@@ -221,7 +221,12 @@ export function sidebarMarkerId(marker: SidebarListMarker): string {
 }
 
 export type SidebarListItem =
-  | { readonly kind: "thread"; readonly key: string; readonly section: SidebarSection }
+  | {
+      readonly kind: "thread";
+      readonly key: string;
+      readonly section: SidebarSection;
+      readonly parentKey?: string;
+    }
   | { readonly kind: "marker"; readonly marker: SidebarListMarker };
 
 export function sidebarListItemId(item: SidebarListItem): string {
@@ -257,8 +262,33 @@ export function resolveSidebarDropTarget(
   if (activeIndex === -1 || overIndex === -1 || items[activeIndex]?.kind !== "thread") return null;
   const moved = items.filter((_, index) => index !== activeIndex);
   moved.splice(overIndex, 0, items[activeIndex]!);
-  const section = sectionAtSidebarSlot(moved, overIndex);
+  const source = items[activeIndex]!;
+  const over = items[overIndex]!;
+  const grouped = items.some((item) => item.kind === "thread" && item.parentKey !== undefined);
+  const section =
+    grouped && over.kind === "thread" ? over.section : sectionAtSidebarSlot(moved, overIndex);
   if (section === "working" || section === "snoozed") return null;
+  if (grouped && source.kind === "thread") {
+    if (activeKey === overId) return null;
+    const parentKey =
+      over.kind === "thread"
+        ? over.parentKey
+        : section === source.section
+          ? source.parentKey
+          : undefined;
+    if (source.section === section && source.parentKey !== parentKey) return null;
+    const order = moved.flatMap((item) =>
+      item.kind === "thread" &&
+      (item.key === activeKey || (item.section === section && item.parentKey === parentKey))
+        ? [item.key]
+        : [],
+    );
+    return {
+      section,
+      pinnedOrder: section === "pinned" ? order : [],
+      activeOrder: section === "active" ? order : [],
+    };
+  }
   const pinnedOrder: string[] = [];
   const activeOrder: string[] = [];
   let currentSection: SidebarSection = "pinned";
@@ -275,6 +305,19 @@ export function resolveSidebarDropTarget(
     else activeOrder.push(item.key);
   }
   return { section, pinnedOrder, activeOrder };
+}
+
+export function mergeSidebarSiblingOrder(
+  destination: readonly string[],
+  siblings: readonly string[],
+  moved: string,
+) {
+  const slots = destination.includes(moved) ? destination : [...destination, moved];
+  const members = new Set(slots);
+  const ordered = siblings.filter((key) => members.has(key));
+  const included = new Set(ordered);
+  let next = 0;
+  return slots.map((key) => (included.has(key) ? ordered[next++]! : key));
 }
 
 type SidebarThreadDropPlan =
@@ -896,6 +939,68 @@ export function resolveWindowTitleThreadStatus(
 }
 
 export { resolveProjectFolderDot as resolveSidebarFolderDot } from "@t3tools/client-runtime/state/thread-list";
+
+type SidebarMainSettings = Pick<
+  EnvironmentServerConfig["settings"],
+  "projectMainThreadIds" | "globalMainThreadId"
+>;
+type SidebarMainConfigs = ReadonlyMap<EnvironmentId, { readonly settings: SidebarMainSettings }>;
+
+function sidebarProjectMainKey(thread: SidebarThreadSummary, configs: SidebarMainConfigs) {
+  const settings = configs.get(thread.environmentId)?.settings;
+  const mainId = settings?.projectMainThreadIds?.[thread.projectId];
+  return mainId && (mainId === thread.id || thread.id !== settings?.globalMainThreadId)
+    ? scopedThreadKey(scopeThreadRef(thread.environmentId, mainId))
+    : null;
+}
+
+export function isSidebarProjectMainDelegate(
+  thread: SidebarThreadSummary,
+  configs: SidebarMainConfigs,
+) {
+  const { parentThreadId, relationshipToParent, sideChat, workflowStep } = thread.lineage;
+  return (
+    relationshipToParent === "subagent" &&
+    parentThreadId !== null &&
+    !sideChat &&
+    !workflowStep &&
+    thread.source.creationSource !== "provider" &&
+    thread.archivedAt === null &&
+    thread.settledOverride !== "settled" &&
+    scopedThreadKey(scopeThreadRef(thread.environmentId, parentThreadId)) ===
+      sidebarProjectMainKey(thread, configs)
+  );
+}
+
+/** Only listed, unresolved mains own rows. Stale bindings and parked mains leave the list flat. */
+export function groupSidebarThreadsByMain(
+  open: readonly SidebarThreadSummary[],
+  delegates: readonly SidebarThreadSummary[],
+  configs: SidebarMainConfigs,
+) {
+  const children = new Map<string, SidebarThreadSummary[]>();
+  const projectByMain = new Map<string, string>();
+  const parent = new Map<string, string>();
+  for (const thread of open) {
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    if (sidebarProjectMainKey(thread, configs) === key) {
+      children.set(key, []);
+      projectByMain.set(key, thread.projectId);
+    }
+  }
+  for (const thread of [...open, ...delegates]) {
+    if (thread.pinnedAt != null) continue;
+    const main = sidebarProjectMainKey(thread, configs);
+    if (main === null) continue;
+    const siblings = children.get(main);
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    if (siblings === undefined || main === key || projectByMain.get(main) !== thread.projectId)
+      continue;
+    siblings.push(thread);
+    parent.set(key, main);
+  }
+  return { children, parent };
+}
 
 /**
  * Keys the old per-project sidebar saved folder open state under, most
