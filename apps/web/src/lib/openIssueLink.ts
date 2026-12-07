@@ -11,7 +11,8 @@ import { readIssueListPreferences } from "../components/issue/issueListPreferenc
 import {
   issueListScopeForPanel,
   ISSUES_PANEL_REF,
-  PULL_REQUESTS_PANEL_REF,
+  isPullRequestsPanelRef,
+  panelContentEnvironmentId,
   useRightPanelStore,
 } from "../rightPanelStore";
 import { useProjects, useServerConfigs } from "../state/entities";
@@ -43,7 +44,7 @@ export function useOpenIssueLink(
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
     const resolvedPanelRef = panelRef ?? threadRef;
     // A list page's panel ref is a placeholder, not an environment; the link names its own.
-    const environmentId = threadRef?.environmentId ?? targetEnvironmentId;
+    const environmentId = panelContentEnvironmentId(threadRef ?? panelRef, targetEnvironmentId);
     if (resolvedPanelRef === undefined || environmentId === undefined) return false;
     if (serverConfigs.get(environmentId)?.environment.capabilities.issues !== true) return false;
     const target = resolveIssueLinkTarget({
@@ -66,7 +67,7 @@ export function useOpenIssueLink(
     // requests only. Opening the tab here, not only through the URL, also brings back one that
     // is already open.
     const listScope = issueListScopeForPanel(resolvedPanelRef);
-    if (resolvedPanelRef === PULL_REQUESTS_PANEL_REF || listScope) {
+    if (isPullRequestsPanelRef(resolvedPanelRef) || listScope) {
       useRightPanelStore
         .getState()
         .openIssue(listScope ? resolvedPanelRef : ISSUES_PANEL_REF, { ...surface, environmentId });

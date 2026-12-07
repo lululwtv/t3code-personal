@@ -178,6 +178,20 @@ export function issueListScopeForPanel(
   return project && { issueProject: [project.environmentId, project.projectId] };
 }
 
+export const isPullRequestsPanelRef = (ref: ScopedThreadRef) =>
+  ref.environmentId === PULL_REQUESTS_PANEL_REF.environmentId &&
+  ref.threadId === PULL_REQUESTS_PANEL_REF.threadId;
+
+/** List panels can display details from another environment. A chat's own environment is fixed. */
+export function panelContentEnvironmentId(
+  ref: ScopedThreadRef | undefined,
+  surfaceEnvironmentId: EnvironmentId | undefined,
+): EnvironmentId | undefined {
+  if (!ref || isPullRequestsPanelRef(ref)) return surfaceEnvironmentId;
+  const scope = issueListScopeForPanel(ref);
+  return scope ? (surfaceEnvironmentId ?? scope.issueProject?.[0]) : ref.environmentId;
+}
+
 /**
  * The pull-request, issues and workflows pages' shared panels are session
  * state: reopening the app should show the list, not last session's tabs and detail fetches.
