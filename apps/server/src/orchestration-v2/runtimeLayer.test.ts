@@ -4709,6 +4709,17 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           assert.equal(Option.getOrUndefined(retry)?.request.type, "provider-runtime.continue");
           assert.equal((yield* read).thread.goalLoop?.attempts, 0);
           assert.lengthOf((yield* read).runs, count + 1);
+          // A retry may finish without admitting a turn, e.g. after switching providers.
+          // Model the durable outbox state, then let the real goal command handle it twice.
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'
+            WHERE effect_id = ${`effect:restart-continuation:${continuation.id}`}`;
+          yield* sync(continuation, "settled-start-retry");
+          yield* sync(continuation, "repeated-settled-start-retry");
+          const resumed = yield* read;
+          assert.lengthOf(resumed.runs, count + 2);
+          assert.equal(resumed.thread.goalLoop?.attempts, 1);
+          assert.isTrue(resumed.runs.at(-1)!.userMessageId.startsWith("message:goal-loop:"));
           return;
         }
         if (origin === "linked-worker") {
