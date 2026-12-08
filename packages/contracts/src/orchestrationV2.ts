@@ -513,6 +513,8 @@ export const OrchestrationV2GoalLoop = Schema.Struct({
   detail: Schema.NullOr(Schema.String),
   reportRunId: Schema.NullOr(RunId),
   evidenceSince: Schema.optional(Schema.DateTimeUtc),
+  /** The server delivery that resumed this goal's registered event wait. */
+  wakeMessageId: Schema.optional(MessageId),
   waitFor: Schema.optional(Schema.String),
   evidence: Schema.optional(Schema.String),
 });

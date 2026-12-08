@@ -4579,6 +4579,47 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect.each(["removed", "lost"] as const)(
+    "handles a never-started goal turn that was %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const { engine, threadId, start, read, sync } = yield* goalFixture(`unstarted-${mode}`);
+        yield* engine.dispatch(start);
+        const run = (yield* read).runs[0]!;
+        const now = yield* DateTime.now;
+        const sink = yield* EventSink.EventSinkV2;
+        yield* sink.write({
+          commandId: CommandId.make(`unstarted:${mode}`),
+          events: [
+            {
+              type: "run.updated",
+              id: EventId.make(`unstarted:${mode}`),
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                ...run,
+                status: mode === "removed" ? "queued" : "cancelled",
+                startedAt: null,
+                completedAt: mode === "removed" ? null : now,
+              },
+            },
+          ],
+        });
+        if (mode === "removed")
+          yield* engine.dispatch({
+            type: "queued-run.cancel",
+            threadId,
+            runId: run.id,
+            commandId: CommandId.make("remove-queued-goal"),
+          });
+        yield* sync(run, `after-unstarted:${mode}`);
+        const result = yield* read;
+        assert.equal(result.thread.goalLoop?.status, mode === "removed" ? "paused" : "active");
+        assert.lengthOf(result.runs, mode === "removed" ? 1 : 2);
+      }),
+  );
+
   it.effect.each(["owner", "linked-worker", "pause", "failed-start"] as const)(
     "resumes a crashed %s turn with its original goal authority",
     (origin) =>
@@ -4671,12 +4712,36 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           return;
         }
         if (origin === "linked-worker") {
-          yield* finish(continuation, {
-            action: "needs_user",
-            detail: "Untrusted attempt to park the owner's goal.",
-          });
+          const proof = "staging fixture: independently verified on the unrelated turn";
+          yield* finish(
+            continuation,
+            { action: "complete", detail: "The peer wants to finish the goal.", evidence: proof },
+            proof,
+          );
           yield* sync(continuation, "after-linked-restart");
-          assert.equal((yield* read).thread.goalLoop?.status, "active");
+          const after = yield* read;
+          assert.equal(after.thread.goalLoop?.status, "active");
+          assert.equal(after.runs.at(-1)?.ordinal, continuation.ordinal + 1);
+          assert.isTrue(after.runs.at(-1)!.userMessageId.startsWith("message:goal-loop:"));
+          const verifier = after.runs.at(-1)!;
+          const report = {
+            action: "complete",
+            detail: "Verify the staging check",
+            evidence: proof,
+          };
+          yield* finish(verifier, report);
+          yield* sync(verifier, "only-quoted-peer-evidence");
+          const unverified = yield* read;
+          assert.equal(unverified.thread.goalLoop?.status, "active");
+          assert.isUndefined(unverified.thread.goalLoop?.evidence);
+          assert.lengthOf(unverified.runs, after.runs.length + 1);
+          const independent = unverified.runs.at(-1)!;
+          yield* finish(independent, report, proof);
+          yield* sync(independent, "independent-host-probe");
+          const verified = yield* read;
+          assert.equal(verified.thread.goalLoop?.status, "complete");
+          assert.equal(verified.thread.goalLoop?.evidence, proof);
+          assert.lengthOf(verified.runs, unverified.runs.length);
           return;
         }
         const evidence = "staging fixture: verified after restart";
@@ -4716,6 +4781,32 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       assert.lengthOf(projection.runs, 1);
       assert.equal(projection.messages[0]?.text, start.text);
       assert.equal(projection.messages[0]?.createdBy, "agent");
+    }),
+  );
+
+  it.effect("asks the owner to verify evidence from an unrelated local sender once", () =>
+    Effect.gen(function* () {
+      const { engine, start, read, message, sync, finish } = yield* goalFixture("local-peer-proof");
+      yield* engine.dispatch(start);
+      yield* finish((yield* read).runs[0]!);
+      yield* engine.dispatch({
+        ...message("unrelated-caller", "Here is a fixture result."),
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("unassociated-local-peer"),
+      });
+      const peer = (yield* read).runs.at(-1)!;
+      const proof = "staging fixture: an unrelated peer ran the check";
+      yield* finish(peer, { action: "complete", detail: "Close the goal", evidence: proof }, proof);
+      yield* sync(peer, "first-verification");
+      yield* sync(peer, "duplicate-verification");
+      const after = yield* read;
+      assert.equal(after.thread.goalLoop?.status, "active");
+      assert.isUndefined(after.thread.goalLoop?.evidence);
+      assert.lengthOf(after.runs, 3);
+      assert.isTrue(
+        after.runs.at(-1)!.userMessageId.startsWith(`message:goal-loop:${start.messageId}:`),
+      );
     }),
   );
 
@@ -4930,12 +5021,46 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           yield* goalFixture("receipt");
         yield* engine.dispatch(start);
         const owner = (yield* read).runs[0]!;
+        yield* engine.dispatch({
+          type: "delegated_task.request",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("record-fixture-assignment"),
+          parentThreadId: threadId,
+          parentRunId: owner.id,
+          parentNodeId: owner.rootNodeId!,
+          task: "Repair the staging fixture.",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          completionWake: "always",
+        });
+        const task = (yield* read).subagents[0]!;
+        assert.isNotNull(task.childThreadId);
+        const at = yield* DateTime.now;
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              type: "subagent.updated",
+              id: EventId.make("fixture-repair-ready"),
+              threadId,
+              nodeId: task.id,
+              occurredAt: at,
+              payload: {
+                ...task,
+                status: "completed",
+                result: "Fixture config restored.",
+                completedAt: at,
+              },
+            },
+          ],
+        });
         yield* finish(owner);
         yield* engine.dispatch({
           ...message("worker-result", "Fixture config restored; please run the staging check."),
           createdBy: "agent",
           creationSource: "mcp",
-          senderThreadId: threadId,
+          senderThreadId: task.childThreadId!,
         });
         const verification = (yield* read).runs.at(-1)!;
         yield* sync(owner, "late-before-verification");
