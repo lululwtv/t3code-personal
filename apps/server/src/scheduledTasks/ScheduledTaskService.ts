@@ -1,3 +1,4 @@
+import { GoalLoopScheduleFire } from "../orchestration-v2/GoalLoop.ts";
 import {
   CommandId,
   MessageId,
@@ -1219,6 +1220,7 @@ export const layer = Layer.effect(
               creationSource: active.creationSource,
             })
             .pipe(
+              Effect.provideService(GoalLoopScheduleFire, active.id),
               Effect.catchTags({
                 ThreadManagementThreadNotFoundError: (error) =>
                   retries === 0

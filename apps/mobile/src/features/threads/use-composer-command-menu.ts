@@ -35,8 +35,10 @@ import {
   useComposerDraftSelection,
 } from "../../state/use-composer-drafts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
+import { goalLoopCommandHelp } from "@t3tools/shared/composerTriggerCopy";
 import {
   detectComposerTrigger,
+  GOAL_LOOP_COMMAND,
   replaceTextRange,
   serializeComposerFileLink,
   type ComposerTrigger,
@@ -125,6 +127,7 @@ export function buildComposerSlashCommandItems(
     /** T3's `/clear` replaces the provider's, which would clear a session T3 still treats as live. */
     readonly offersFreshSession?: boolean;
     readonly offersSideChat?: boolean;
+    readonly offersGoalLoop?: boolean;
     readonly selectedProviderStatus: Pick<ServerProvider, "driver" | "slashCommands"> | null;
   },
   resolve: MessageResolver = m,
@@ -145,6 +148,14 @@ export function buildComposerSlashCommandItems(
   // Providers expand commands only at the start of a message. T3 commands
   // change local state and do not have this restriction, except `/clear`.
   if (!input.atMessageStart) return items;
+  if (input.offersGoalLoop && GOAL_LOOP_COMMAND.command.includes(query)) {
+    items.push({
+      id: "cmd:goal-loop",
+      type: "slash-command",
+      ...GOAL_LOOP_COMMAND,
+      description: goalLoopCommandHelp(resolve),
+    });
+  }
   if (input.offersSideChat) {
     for (const [command, description] of [
       ["side", resolve(msg("Ask a side question in a new side chat"))],
@@ -171,6 +182,7 @@ export function buildComposerSlashCommandItems(
   }
   for (const command of input.selectedProviderStatus?.slashCommands ?? []) {
     if (!command.name.toLowerCase().includes(query)) continue;
+    if (command.name === GOAL_LOOP_COMMAND.command && input.offersGoalLoop) continue;
     if (command.name === "clear" && input.offersFreshSession) continue;
     if (command.name === "compact" && !input.hasCompactableConversation) continue;
     if (command.name === USAGE_LIMITS_COMMAND.name && input.offersUsageLimits && !input.hasThread) {
@@ -283,6 +295,7 @@ export function useComposerCommandMenu({
   modelProviders,
   onFreshSession,
   offersSideChat = false,
+  offersGoalLoop = false,
 }: {
   readonly draftMessage: string;
   readonly ownerKey: string | null;
@@ -311,6 +324,7 @@ export function useComposerCommandMenu({
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   readonly onFreshSession?: () => void;
   readonly offersSideChat?: boolean;
+  readonly offersGoalLoop?: boolean;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -420,6 +434,7 @@ export function useComposerCommandMenu({
           offersUsageLimits,
           offersFreshSession: onFreshSession !== undefined,
           offersSideChat,
+          offersGoalLoop,
           selectedProviderStatus: selectedProviderStatus
             ? {
                 ...selectedProviderStatus,

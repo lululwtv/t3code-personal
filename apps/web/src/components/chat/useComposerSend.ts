@@ -2,7 +2,11 @@ import * as Equal from "effect/Equal";
 import { msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
-import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
+import {
+  isClearComposerCommand,
+  parseGoalLoopCommand,
+  parseSideChatCommand,
+} from "@t3tools/shared/composerTrigger";
 import { readWorktreeBaseBranch } from "../../worktreeRepositoryChoiceStore";
 import { armFreshSession, disarmFreshSession, readFreshSessionArm } from "./freshSessionArms";
 import {
@@ -225,6 +229,7 @@ interface ComposerSendInput {
   readonly draftId: DraftId | null;
   readonly draftThread: DraftSessionState | null;
   readonly activeThread: EnvironmentThreadShell | undefined;
+  readonly offersGoalLoop: boolean;
   readonly activeThreadKey: string | null;
   readonly activeThreadBranch: string | null;
   readonly activeProject: EnvironmentProject | null;
@@ -330,6 +335,7 @@ export function useComposerSend(input: ComposerSendInput) {
     draftId,
     draftThread,
     activeThread,
+    offersGoalLoop,
     activeThreadKey,
     activeThreadBranch,
     activeProject,
@@ -1434,9 +1440,14 @@ export function useComposerSend(input: ComposerSendInput) {
         return;
       }
     }
+    const goalAction = offersGoalLoop
+      ? parseGoalLoopCommand(outgoingMessageText)?.action
+      : undefined;
+    const runlessControl =
+      goalAction === "status" || goalAction === "pause" || goalAction === "cancel";
     if (sendQueuesBehindSetup) {
       setSetupQueueSendThreadKey(activeThreadKey);
-    } else if (isCurrentRouteThread()) {
+    } else if (!runlessControl && isCurrentRouteThread()) {
       beginLocalDispatch({
         providerInstanceId: ctxSelectedModelSelection.instanceId,
         preparingWorktree: multipleModelSelections !== null || Boolean(baseBranchForWorktree),

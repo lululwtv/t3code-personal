@@ -183,6 +183,17 @@ With Codex, Claude, and OpenCode 2.2.5+, send `/goal <criteria>` (for example, `
 - On Claude, stopping ends the current turn but keeps the goal active for your next message.
 - Sending a new goal or `/goal resume` while working interrupts the current turn unless queued; `/goal clear` and `/goal pause` interrupt only when the agent is actively working on the goal.
 
+### T3 goal loops
+
+To carry ordered work across turns, send the objective and a way to verify completion in one message:
+
+```text
+/goal-loop Fix the parser, then update the CLI.
+Done when: the parser and CLI test suites both pass.
+```
+
+If you omit the `Done when:` line, the objective itself is the completion condition. Send `/goal-loop` for status, `/goal-loop pause` to hold the work, `/goal-loop resume` to continue, or `/goal-loop cancel` to end it.
+
 ## Context in your message
 
 Attached context—files, terminal excerpts, diff/file review comments, preview annotations, pull requests, and threads—appears as inline chips at your cursor. Click a chip to inspect or open its source; copy/paste and [Prompt stash](#prompt-stash) preserve chips across drafts.

@@ -24739,5 +24739,6 @@
   "a59056a3e0bdca7f": "T3 zapisuje sesje czatu tego dostawcy w katalogu danych T3.",
   "d77f4bedb1f3cffc": "Zezwalaj na zewnętrzne przechowywanie historii czatów",
   "a3cbefabbc35d619": "Ta instancja może prowadzić czaty i zapisywać ich historię poza T3.",
-  "1b4ad6faa2e0700c": "Czaty są zablokowane, dopóki nie zezwolisz tej instancji na zapisywanie historii poza T3."
+  "1b4ad6faa2e0700c": "Czaty są zablokowane, dopóki nie zezwolisz tej instancji na zapisywanie historii poza T3.",
+  "7d3b54508db7f7fd": "Wpisz cel i warunek ukończenia po Done when: albo użyj polecenia status, pause, resume lub cancel."
 }

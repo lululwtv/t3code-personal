@@ -799,6 +799,18 @@ export interface ProjectionStoreV2Shape {
   readonly findThread: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2AppThread | null, ProjectionStoreV2Error>;
+  readonly hasGoalLoopSchedule: (
+    threadId: ThreadId,
+    scheduleId: string,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  readonly getGoalLoopCandidates: (threadId?: ThreadId) => Effect.Effect<
+    ReadonlyArray<{
+      readonly threadId: ThreadId;
+      readonly runId: RunId;
+      readonly goalId: MessageId;
+    }>,
+    ProjectionStoreV2Error
+  >;
   readonly getLimitRecoveryCandidates: (options: {
     readonly now: DateTime.Utc;
     readonly autoResume: boolean;
@@ -5998,6 +6010,50 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ),
     );
 
+    const hasGoalLoopSchedule = (threadId: ThreadId, scheduleId: string) =>
+      sql`SELECT 1 FROM scheduled_tasks WHERE task_id = ${scheduleId} AND thread_id = ${threadId}
+          AND enabled = 1 AND thread_mode IN ('continue','fresh_session')
+          AND (next_run_at IS NOT NULL OR json_extract(schedule_json, '$.type') = 'webhook') LIMIT 1`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      );
+
+    // Match latestExecutedRun, including held queues that execute out of ordinal order.
+    const latestExecutedRunForThread = (includeGoalWake = false) => sql`
+      SELECT latest.run_id FROM orchestration_v2_projection_runs latest
+      WHERE latest.thread_id = t.thread_id AND latest.status <> 'queued'
+        AND (latest.status <> 'cancelled' OR json_extract(latest.payload_json, '$.startedAt') IS NOT NULL
+          ${
+            includeGoalWake
+              ? sql`OR EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_messages wake
+                  WHERE wake.message_id = json_extract(latest.payload_json, '$.userMessageId')
+                    AND wake.thread_id = t.thread_id
+                    AND json_extract(wake.payload_json, '$.createdBy') = 'agent'
+                    AND json_extract(wake.payload_json, '$.creationSource') = 'server'
+                    AND instr(wake.message_id, 'message:goal-loop:' || json_extract(t.payload_json, '$.goalLoop.id') || ':') = 1
+                )`
+              : sql``
+          })
+      ORDER BY latest.completed_at IS NULL DESC, latest.completed_at DESC, latest.ordinal DESC, latest.run_id DESC
+      LIMIT 1
+    `;
+
+    const getGoalLoopCandidates = (threadId?: ThreadId) =>
+      sql<{ readonly threadId: ThreadId; readonly runId: RunId; readonly goalId: MessageId }>`
+        SELECT t.thread_id AS threadId, r.run_id AS runId, json_extract(t.payload_json, '$.goalLoop.id') AS goalId
+        FROM orchestration_v2_projection_threads t
+        JOIN orchestration_v2_projection_runs r ON r.run_id = (${latestExecutedRunForThread(true)})
+        WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+        ${threadId === undefined ? sql`` : sql`AND t.thread_id = ${threadId}`}
+          AND json_extract(t.payload_json, '$.goalLoop.status') = 'active'
+          AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+          AND json_extract(t.payload_json, '$.goalLoop.lastHandledRunId') IS NOT r.run_id
+          AND r.status IN ('completed', 'failed', 'interrupted', 'cancelled')
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs busy
+            WHERE busy.thread_id = t.thread_id AND busy.status IN ('queued','preparing','starting','running','waiting'))
+      `.pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
+
     const getLimitRecoveryCandidates = Effect.fn("ProjectionStore.getLimitRecoveryCandidates")(
       function* (options: Parameters<ProjectionStoreV2Shape["getLimitRecoveryCandidates"]>[0]) {
         const rows = yield* sql<{
@@ -6021,19 +6077,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               LIMIT 1
             ) AS last_error
           FROM orchestration_v2_projection_threads t
-          INNER JOIN orchestration_v2_projection_runs r ON r.run_id = (
-            SELECT latest.run_id FROM orchestration_v2_projection_runs latest
-            WHERE latest.thread_id = t.thread_id
-              AND latest.status <> 'queued'
-              AND NOT (
-                latest.status = 'cancelled'
-                AND json_extract(latest.payload_json, '$.startedAt') IS NULL
-              )
-            -- latestExecutedRun: the run that ended last (runRanAfter).
-            ORDER BY latest.completed_at IS NULL DESC, latest.completed_at DESC,
-              latest.ordinal DESC, latest.run_id DESC
-            LIMIT 1
-          ) AND r.status = 'failed'
+          INNER JOIN orchestration_v2_projection_runs r ON r.run_id = (${latestExecutedRunForThread()})
+            AND r.status = 'failed'
           INNER JOIN orchestration_v2_projection_turn_items item ON item.turn_item_id = (
             SELECT error.turn_item_id FROM orchestration_v2_projection_turn_items error
             WHERE error.thread_id = t.thread_id AND error.run_id = r.run_id
@@ -10962,6 +11007,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               AND json_extract(t.payload_json, '$.archivedAt') IS NULL
               AND json_extract(t.payload_json, '$.settledOverride') IS NULL
               AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
+              AND COALESCE(json_extract(t.payload_json, '$.goalLoop.status'), '') NOT IN ('active','waiting','needs_user')
               AND json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL
               AND (
                 json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
@@ -12204,6 +12250,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPlan: readOnReader(getPlan),
       getProviderControlContext: readOnReader(getProviderControlContext),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
+      getGoalLoopCandidates: readOnReader(getGoalLoopCandidates),
+      hasGoalLoopSchedule: readOnReader(hasGoalLoopSchedule),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
       getUnreadableThreadIds: readOnReader(getUnreadableThreadIds),

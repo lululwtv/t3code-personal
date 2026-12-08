@@ -27,6 +27,7 @@ import {
   IssueTrackerKind,
   MessageId,
   NodeId,
+  OrchestrationV2RpcSchemas,
   RuntimeRequestId,
   TurnItemId,
   type ModelSelection,
@@ -61,6 +62,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -131,6 +133,7 @@ const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
   prefix: "t3-orchestration-v2-runtime-layer-",
 });
 
+const isClientDispatchCommand = Schema.is(OrchestrationV2RpcSchemas.dispatchCommand.input);
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
   model: "gpt-5.4",
@@ -373,14 +376,14 @@ const layerTest = Layer.mergeAll(
 ).pipe(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
   Layer.provide(ServerSettings.layerTest()),
   Layer.provide(layerTestProviderInstanceRegistry),
   Layer.provide(layerGitWorkflowTest),
   Layer.provide(layerProjectServiceTest),
-  Layer.provide(layerPlatformTest),
+  Layer.provideMerge(layerPlatformTest),
 );
 
 const layerLegacyImportTest = Layer.merge(RuntimeLayer.layer, layerProjectionReplayTest).pipe(
@@ -4228,6 +4231,887 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       });
       assert.isTrue((yield* watchOf)?.checksPending);
     }),
+  );
+
+  const goalFixture = Effect.fnUntraced(function* (name: string) {
+    const engine = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const threadId = ThreadId.make(`goal-loop-${name}`);
+    yield* seedProject({
+      projectId: ProjectId.make("goal-loop-project"),
+      title: "Goal fixture",
+      workspaceRoot: "/tmp/goal-loop-fixture",
+      defaultModelSelection: modelSelection,
+      createdAt: "2026-01-01T00:00:00Z",
+    });
+    yield* engine.dispatch({
+      type: "thread.create",
+      threadId,
+      projectId: ProjectId.make("goal-loop-project"),
+      commandId: CommandId.make(`create-goal-loop:${name}`),
+      createdBy: "user",
+      creationSource: "web",
+      title: "Synthetic staging configuration",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+    const message = (id: string, text: string) => ({
+      type: "message.dispatch" as const,
+      threadId,
+      commandId: CommandId.make(`${name}:${id}`),
+      messageId: MessageId.make(`${name}:${id}`),
+      text,
+      attachments: [],
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+      dispatchMode: { type: "start_immediately" as const },
+    });
+    const start = message(
+      "goal-start",
+      "/goal-loop Restore the fixture config\nDone when: The staging check passes.",
+    );
+    const sync = (run: OrchestrationV2Run, suffix: string) =>
+      engine.dispatch({
+        type: "thread.goal-loop.sync",
+        commandId: CommandId.make(`goal-sync-${suffix}`),
+        threadId,
+        goalId: start.messageId,
+        runId: run.id,
+      });
+    const finish = (run: OrchestrationV2Run, report?: object, output?: string) =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const runId = run.id;
+        const rootNodeId = run.rootNodeId ?? NodeId.make(`root:${runId}`);
+        const nodeId = NodeId.make(`reply:${runId}`);
+        const base = { threadId, runId, occurredAt: now };
+        const item = {
+          threadId,
+          runId,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          status: "completed" as const,
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        };
+        const events: OrchestrationV2DomainEvent[] = [];
+        if (output !== undefined) {
+          events.push({
+            ...base,
+            id: EventId.make(`proof:${runId}`),
+            type: "turn-item.updated",
+            payload: {
+              ...item,
+              id: TurnItemId.make(`proof:${runId}`),
+              ordinal: 1,
+              type: "command_execution",
+              input: "fixture-check",
+              output,
+              exitCode: 0,
+            },
+          });
+        }
+        if (report) {
+          const text = [
+            "```t3-goal",
+            JSON.stringify({ goalId: start.messageId, ...report }),
+            "```",
+          ].join("\n");
+          events.push(
+            {
+              ...base,
+              id: EventId.make(`reply-node:${runId}`),
+              type: "node.updated",
+              nodeId,
+              payload: {
+                id: nodeId,
+                threadId,
+                runId,
+                parentNodeId: rootNodeId,
+                rootNodeId,
+                kind: "assistant_message",
+                status: "completed",
+                countsForRun: false,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+            {
+              ...base,
+              id: EventId.make(`reply-item:${runId}`),
+              type: "turn-item.updated",
+              payload: {
+                ...item,
+                id: TurnItemId.make(`reply:${runId}`),
+                ordinal: 2,
+                type: "assistant_message",
+                messageId: MessageId.make(`reply:${runId}`),
+                streaming: false,
+                text,
+                phase: "final_answer",
+              },
+            },
+          );
+        }
+        events.push({
+          ...base,
+          id: EventId.make(`finish:${runId}`),
+          type: "run.updated",
+          payload: { ...run, rootNodeId, status: "completed", completedAt: now },
+        });
+        yield* sink.write({ commandId: CommandId.make(`finish:${runId}`), events });
+      });
+    const read = engine.getThreadProjection(threadId);
+    return { engine, threadId, message, start, sync, finish, read };
+  });
+
+  it.effect(
+    "shows a runless goal query and its answer once in a fresh or active chat timeline",
+    () =>
+      Effect.gen(function* () {
+        const { engine, message, start, read } = yield* goalFixture("timeline");
+        const status = message("first-status", "/goal-loop status");
+        yield* engine.dispatch(status);
+        yield* engine.dispatch(status);
+        const empty = yield* read;
+        assert.lengthOf(empty.runs, 0);
+        assert.deepEqual(
+          empty.turnItems.map((item) => [item.type, item.runId]),
+          [
+            ["user_message", null],
+            ["notification", null],
+          ],
+        );
+        assert.equal(empty.turnItems[1]!.ordinal, empty.turnItems[0]!.ordinal + 1);
+        assert.isTrue(
+          empty.turnItems[1]?.type === "notification" &&
+            empty.turnItems[1].summary.includes("no goal"),
+        );
+        yield* engine.dispatch(start);
+        const active = yield* read;
+        assert.lengthOf(
+          active.turnItems.filter(
+            (item) => item.type === "user_message" && item.messageId === start.messageId,
+          ),
+          1,
+        );
+        yield* engine.dispatch(message("active-status", "/goal-loop status"));
+        const updated = yield* read;
+        assert.lengthOf(updated.runs, 1);
+        const reply = updated.turnItems.find(
+          (item) =>
+            item.type === "notification" && item.summary.includes("The staging check passes."),
+        );
+        assert.isDefined(reply);
+        assert.equal(reply?.ordinal, Math.max(...updated.turnItems.map((item) => item.ordinal)));
+        assert.equal(
+          new Set(updated.turnItems.map((item) => item.ordinal)).size,
+          updated.turnItems.length,
+        );
+      }),
+  );
+
+  it.effect(
+    "recovers a local owner's unfinished goal once and honors a subsequent cancellation",
+    () =>
+      Effect.gen(function* () {
+        const { engine, threadId, message, start, finish } = yield* goalFixture("cancel");
+        yield* engine.dispatch(start);
+        const first = yield* engine.getThreadProjection(threadId);
+        assert.equal(first.thread.goalLoop?.condition, "The staging check passes.");
+        assert.equal(first.messages.find((row) => row.id === start.messageId)?.text, start.text);
+        const owner = first.runs[0]!;
+        const sync = {
+          type: "thread.goal-loop.sync" as const,
+          threadId,
+          goalId: start.messageId,
+          runId: owner.id,
+        };
+        const native = yield* engine
+          .dispatch(message("another-goal", "/goal Start a second loop"))
+          .pipe(Effect.flip);
+        assert.instanceOf(native, Orchestrator.OrchestratorDispatchError);
+        assert.isFalse(
+          isClientDispatchCommand({
+            ...sync,
+            commandId: CommandId.make("external-goal-sync"),
+          }),
+        );
+        yield* finish(owner);
+        yield* engine.dispatch({ ...sync, commandId: CommandId.make("goal-evaluate") });
+        yield* engine.dispatch({ ...sync, commandId: CommandId.make("goal-evaluate-again") });
+        const recovered = yield* engine.getThreadProjection(threadId);
+        assert.deepEqual(
+          recovered.runs.map((row) => row.ordinal),
+          [1, 2],
+        );
+        assert.equal(recovered.thread.goalLoop?.lastHandledRunId, owner.id);
+        yield* engine.dispatch(message("cancel-goal", "/goal-loop cancel"));
+        const cancelled = yield* engine.getThreadProjection(threadId);
+        assert.equal(cancelled.thread.goalLoop?.status, "cancelled");
+        yield* engine.dispatch({ ...sync, commandId: CommandId.make("late-goal-evaluate") });
+        assert.lengthOf((yield* engine.getThreadProjection(threadId)).runs, 2);
+      }),
+  );
+
+  it.effect("keeps a goal parked until its named PR watch sends a wake", () =>
+    Effect.gen(function* () {
+      const { engine, threadId, start, finish, sync, read } = yield* goalFixture("wait");
+      yield* engine.dispatch(start);
+      const owner = (yield* read).runs[0]!;
+      const repo = { host: "github.com", repository: "fixture/staging" };
+      const url = (number: number) => `https://github.com/fixture/staging/pull/${number}`;
+      for (const number of [1, 2]) {
+        yield* engine.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`watch:${number}`),
+          threadId,
+          ...repo,
+          number,
+          watching: true,
+          link: { url: url(number), source: "agent" },
+        });
+      }
+      yield* finish(owner, {
+        action: "wait",
+        detail: "Waiting on fixture checks",
+        waitFor: url(2),
+      });
+      yield* sync(owner, "wait");
+      assert.equal((yield* read).thread.goalLoop?.status, "waiting");
+      for (const number of [1, 2]) {
+        const watch = (yield* read).thread.pullRequests!.find(
+          (link) => link.number === number,
+        )!.watch!;
+        yield* engine.dispatch({
+          type: "thread.pull-request-watch.sync",
+          commandId: CommandId.make(`wake:${number}`),
+          threadId,
+          ...repo,
+          number,
+          startedAt: watch.startedAt,
+          watch: { ...watch, wakes: watch.wakes + 1 },
+          wake: {
+            messageId: MessageId.make(`wake:${number}`),
+            text: "Fixture checks changed",
+            notification: {
+              source: { kind: "monitor" },
+              outcome: "updated",
+              summary: "Fixture checks changed",
+            },
+          },
+        });
+        assert.equal((yield* read).thread.goalLoop?.status, number === 1 ? "waiting" : "active");
+      }
+    }),
+  );
+
+  it.effect.each(["stop", "interrupt"] as const)(
+    "pauses the active goal on an explicit %s",
+    (kind) =>
+      Effect.gen(function* () {
+        const { engine, start, threadId, read, sync } = yield* goalFixture(`explicit-${kind}`);
+        yield* engine.dispatch(start);
+        const run = (yield* read).runs[0]!;
+        const commandId = CommandId.make(`stop-goal-${kind}`);
+        if (kind === "stop") yield* engine.dispatch({ type: "thread.stop", commandId, threadId });
+        else {
+          const service = yield* ThreadManagementService.ThreadManagementService;
+          yield* service.interruptThread({
+            projectId: ProjectId.make("goal-loop-project"),
+            threadId,
+            runId: run.id,
+            commandId,
+          });
+        }
+        yield* sync(run, `after-${kind}`);
+        const after = yield* read;
+        assert.equal(after.thread.goalLoop?.status, "paused");
+        if (kind === "interrupt") {
+          assert.include(after.thread.goalLoop?.detail, "/goal-loop resume");
+          assert.isTrue(
+            after.turnItems.some(
+              (item) => item.type === "notification" && item.summary.includes("/goal-loop resume"),
+            ),
+          );
+        }
+        assert.lengthOf(after.runs, 1);
+      }),
+  );
+
+  it.effect("keeps a removed queued message from hiding a finished goal run", () =>
+    Effect.gen(function* () {
+      const { engine, start, threadId, message, read, sync, finish } =
+        yield* goalFixture("removed-queue");
+      yield* engine.dispatch(start);
+      const owner = (yield* read).runs[0]!;
+      yield* engine.dispatch({
+        ...message("unrelated-queue", "Follow-up for later"),
+        dispatchMode: { type: "queue_after_active" },
+      });
+      const removed = (yield* read).runs.at(-1)!;
+      yield* engine.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make("remove-unrelated"),
+        threadId,
+        runId: removed.id,
+      });
+      yield* finish(owner);
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      assert.deepEqual(yield* store.getGoalLoopCandidates(threadId), [
+        { threadId, runId: owner.id, goalId: start.messageId },
+      ]);
+      yield* sync(owner, "after-removed-queue");
+      assert.equal((yield* read).thread.goalLoop?.lastHandledRunId, owner.id);
+    }),
+  );
+
+  it.effect.each(["removed", "lost"] as const)(
+    "handles a never-started goal turn that was %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const { engine, threadId, start, read, sync } = yield* goalFixture(`unstarted-${mode}`);
+        yield* engine.dispatch(start);
+        const run = (yield* read).runs[0]!;
+        const now = yield* DateTime.now;
+        const sink = yield* EventSink.EventSinkV2;
+        yield* sink.write({
+          commandId: CommandId.make(`unstarted:${mode}`),
+          events: [
+            {
+              type: "run.updated",
+              id: EventId.make(`unstarted:${mode}`),
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                ...run,
+                status: mode === "removed" ? "queued" : "cancelled",
+                startedAt: null,
+                completedAt: mode === "removed" ? null : now,
+              },
+            },
+          ],
+        });
+        if (mode === "removed")
+          yield* engine.dispatch({
+            type: "queued-run.cancel",
+            threadId,
+            runId: run.id,
+            commandId: CommandId.make("remove-queued-goal"),
+          });
+        yield* sync(run, `after-unstarted:${mode}`);
+        const result = yield* read;
+        assert.equal(result.thread.goalLoop?.status, mode === "removed" ? "paused" : "active");
+        assert.lengthOf(result.runs, mode === "removed" ? 1 : 2);
+      }),
+  );
+
+  it.effect.each(["owner", "linked-worker", "pause", "failed-start"] as const)(
+    "resumes a crashed %s turn with its original goal authority",
+    (origin) =>
+      Effect.gen(function* () {
+        const { engine, start, threadId, read, sync, finish, message } = yield* goalFixture(
+          `crash-recovery-${origin}`,
+        );
+        yield* engine.dispatch(start);
+        if (origin === "linked-worker") {
+          yield* finish((yield* read).runs[0]!);
+          yield* engine.dispatch({
+            ...message("linked-worker-report", "Read this worker report."),
+            createdBy: "agent",
+            creationSource: "mcp",
+            linkedSender: {
+              environmentId: EnvironmentId.make("worker-env"),
+              threadId: ThreadId.make("worker-thread"),
+              title: "Fixture worker",
+            },
+          });
+        }
+        const before = yield* read;
+        const count = before.runs.length;
+        const owner = before.runs.at(-1)!;
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const crash = CommandId.make(`synthetic-server-restart:${origin}`);
+        yield* sink.writeWithEffects({
+          commandId: crash,
+          events: [
+            {
+              type: "run.updated",
+              id: EventId.make(`crash-cancel:${origin}`),
+              threadId,
+              runId: owner.id,
+              occurredAt: now,
+              payload: { ...owner, startedAt: now, status: "cancelled", completedAt: now },
+            },
+          ],
+          effects: [
+            {
+              id: `effect:restart-continuation:${owner.id}`,
+              commandId: crash,
+              threadId,
+              request: { type: "provider-runtime.continue", sourceRunId: owner.id },
+            },
+          ],
+        });
+        yield* sync(owner, `after-crash-before-native-recovery:${origin}`);
+        assert.lengthOf((yield* read).runs, count);
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        if (origin === "pause") {
+          yield* engine.dispatch(message("pause-recovery", "/goal-loop pause"));
+          yield* worker.drain();
+          const paused = yield* read;
+          assert.equal(paused.thread.goalLoop?.status, "paused");
+          assert.lengthOf(paused.runs, count);
+          return;
+        }
+        // Stop after the real restart delivery; the test supplies the resumed provider's result.
+        for (let attempt = 0; attempt < 16 && (yield* read).runs.length === count; attempt++) {
+          if (!(yield* worker.runOnce())) break;
+        }
+        const restored = yield* read;
+        const continuation = restored.runs.at(-1)!;
+        assert.equal(continuation.restartContinuationOfRunId, owner.id);
+        assert.lengthOf(restored.runs, count + 1);
+        const prompt = restored.messages.find((row) => row.id === continuation.userMessageId)?.text;
+        assert.equal(prompt?.includes("The staging check passes."), origin !== "linked-worker");
+        if (origin === "failed-start") {
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          yield* sink.write({
+            commandId: CommandId.make("simulate-start-failure"),
+            events: [
+              {
+                type: "run.updated",
+                id: EventId.make("goal-continuation-failed"),
+                threadId,
+                runId: continuation.id,
+                occurredAt: now,
+                payload: { ...continuation, status: "failed", completedAt: now },
+              },
+            ],
+          });
+          yield* sync(continuation, "delayed-start");
+          const retry = yield* outbox.get(`effect:restart-continuation:${continuation.id}`);
+          assert.equal(Option.getOrUndefined(retry)?.request.type, "provider-runtime.continue");
+          assert.equal((yield* read).thread.goalLoop?.attempts, 0);
+          assert.lengthOf((yield* read).runs, count + 1);
+          // A retry may finish without admitting a turn, e.g. after switching providers.
+          // Model the durable outbox state, then let the real goal command handle it twice.
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'
+            WHERE effect_id = ${`effect:restart-continuation:${continuation.id}`}`;
+          yield* sync(continuation, "settled-start-retry");
+          yield* sync(continuation, "repeated-settled-start-retry");
+          const resumed = yield* read;
+          assert.lengthOf(resumed.runs, count + 2);
+          assert.equal(resumed.thread.goalLoop?.attempts, 1);
+          assert.isTrue(resumed.runs.at(-1)!.userMessageId.startsWith("message:goal-loop:"));
+          return;
+        }
+        if (origin === "linked-worker") {
+          const proof = "staging fixture: independently verified on the unrelated turn";
+          yield* finish(
+            continuation,
+            { action: "complete", detail: "The peer wants to finish the goal.", evidence: proof },
+            proof,
+          );
+          yield* sync(continuation, "after-linked-restart");
+          const after = yield* read;
+          assert.equal(after.thread.goalLoop?.status, "active");
+          assert.equal(after.runs.at(-1)?.ordinal, continuation.ordinal + 1);
+          assert.isTrue(after.runs.at(-1)!.userMessageId.startsWith("message:goal-loop:"));
+          const verifier = after.runs.at(-1)!;
+          const report = {
+            action: "complete",
+            detail: "Verify the staging check",
+            evidence: proof,
+          };
+          yield* finish(verifier, report);
+          yield* sync(verifier, "only-quoted-peer-evidence");
+          const unverified = yield* read;
+          assert.equal(unverified.thread.goalLoop?.status, "active");
+          assert.isUndefined(unverified.thread.goalLoop?.evidence);
+          assert.lengthOf(unverified.runs, after.runs.length + 1);
+          const independent = unverified.runs.at(-1)!;
+          yield* finish(independent, report, proof);
+          yield* sync(independent, "independent-host-probe");
+          const verified = yield* read;
+          assert.equal(verified.thread.goalLoop?.status, "complete");
+          assert.equal(verified.thread.goalLoop?.evidence, proof);
+          assert.lengthOf(verified.runs, unverified.runs.length);
+          return;
+        }
+        const evidence = "staging fixture: verified after restart";
+        yield* finish(
+          continuation,
+          { action: "complete", detail: "The staging check passes.", evidence },
+          evidence,
+        );
+        yield* sync(continuation, "after-restarted-run");
+        const done = yield* read;
+        assert.equal(done.thread.goalLoop?.status, "complete");
+        assert.lengthOf(done.runs, 2);
+      }),
+  );
+
+  it.effect("delivers a slash-looking first task message as ordinary agent input", () =>
+    Effect.gen(function* () {
+      const { engine, start } = yield* goalFixture("agent-start");
+      const threadId = ThreadId.make("agent-start-literal");
+      yield* engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-with-agent-literal"),
+        threadId,
+        projectId: ProjectId.make("goal-loop-project"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        title: "Agent fixture",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        initialMessage: { messageId: start.messageId, text: start.text, attachments: [] },
+      });
+      const projection = yield* engine.getThreadProjection(threadId);
+      assert.isUndefined(projection.thread.goalLoop);
+      assert.lengthOf(projection.runs, 1);
+      assert.equal(projection.messages[0]?.text, start.text);
+      assert.equal(projection.messages[0]?.createdBy, "agent");
+    }),
+  );
+
+  it.effect("asks the owner to verify evidence from an unrelated local sender once", () =>
+    Effect.gen(function* () {
+      const { engine, start, read, message, sync, finish } = yield* goalFixture("local-peer-proof");
+      yield* engine.dispatch(start);
+      yield* finish((yield* read).runs[0]!);
+      yield* engine.dispatch({
+        ...message("unrelated-caller", "Here is a fixture result."),
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("unassociated-local-peer"),
+      });
+      const peer = (yield* read).runs.at(-1)!;
+      const proof = "staging fixture: an unrelated peer ran the check";
+      yield* finish(peer, { action: "complete", detail: "Close the goal", evidence: proof }, proof);
+      yield* sync(peer, "first-verification");
+      yield* sync(peer, "duplicate-verification");
+      const after = yield* read;
+      assert.equal(after.thread.goalLoop?.status, "active");
+      assert.isUndefined(after.thread.goalLoop?.evidence);
+      assert.lengthOf(after.runs, 3);
+      assert.isTrue(
+        after.runs.at(-1)!.userMessageId.startsWith(`message:goal-loop:${start.messageId}:`),
+      );
+    }),
+  );
+
+  it.effect("asks the owner to remove attachments before accepting goal commands", () =>
+    Effect.gen(function* () {
+      const { engine, threadId, start, read } = yield* goalFixture("attached-control");
+      const image = {
+        type: "image" as const,
+        id: createAttachmentId(threadId)!,
+        name: "fixture.png",
+        mimeType: "image/png",
+        sizeBytes: 3,
+      };
+      const refused = yield* engine.dispatch({ ...start, attachments: [image] }).pipe(Effect.flip);
+      assert.include(String(refused.cause), "Remove attachments");
+      assert.isUndefined((yield* read).thread.goalLoop);
+      assert.lengthOf((yield* read).runs, 0);
+    }),
+  );
+
+  it.effect("uses only the actual bound schedule fire to release a goal", () =>
+    Effect.gen(function* () {
+      const { engine, threadId, message, start, finish, sync, read } =
+        yield* goalFixture("schedule");
+      const tasks = yield* ScheduledTaskService.ScheduledTaskService;
+      const id = ScheduledTaskId.make("fixture-staging-probe");
+      yield* tasks.upsert({
+        id,
+        threadMode: "continue",
+        title: "Staging probe",
+        prompt: "Check staging after reset",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId: ProjectId.make("goal-loop-project"),
+        threadId,
+        workspaceStrategy: { type: "root" },
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      yield* engine.dispatch(start);
+      const owner = (yield* read).runs[0]!;
+      yield* finish(owner, {
+        action: "wait",
+        waitFor: id,
+        detail: "Check after the scheduled reset",
+      });
+      yield* sync(owner, "scheduled");
+      assert.equal((yield* read).thread.goalLoop?.status, "waiting");
+      yield* engine.dispatch({
+        ...message("invented-delivery", "Scheduled reset"),
+        scheduledTaskId: id,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const pending = yield* read;
+      assert.equal(pending.thread.goalLoop?.status, "waiting");
+      yield* finish(pending.runs.at(-1)!);
+      yield* tasks.runNow({ id });
+      const fired = yield* read;
+      assert.equal(fired.thread.goalLoop?.status, "active");
+      assert.equal(fired.runs.length, 3);
+    }).pipe(
+      Effect.provide(
+        ScheduledTaskService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              ManagedPolicy.layerTest(),
+              Scheduler.layer,
+              Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+              Layer.mock(SecretRequests.SecretRequests)({}),
+              Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                namedProjectsRoot: "/tmp/fixture-projects",
+              }),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("starts a goal in the first owner message of a newly created chat", () =>
+    Effect.gen(function* () {
+      const { engine, start } = yield* goalFixture("first-message");
+      const threadId = ThreadId.make("atomic-goal-chat");
+      yield* engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("atomic-goal-start"),
+        threadId,
+        projectId: ProjectId.make("goal-loop-project"),
+        createdBy: "user",
+        creationSource: "mobile",
+        title: "Fixture setup",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        initialMessage: { messageId: start.messageId, text: start.text, attachments: [] },
+      });
+      const { thread, messages, runs } = yield* engine.getThreadProjection(threadId);
+      assert.equal(thread.goalLoop?.id, start.messageId);
+      assert.lengthOf(runs, 1);
+      assert.equal(
+        messages.find((entry) => entry.id === start.messageId)?.creationSource,
+        "mobile",
+      );
+      assert.equal(
+        messages.find((entry) => entry.id === runs[0]?.userMessageId)?.createdBy,
+        "agent",
+      );
+    }),
+  );
+
+  it.effect("keeps a user-only decision until the owner explicitly resumes the goal", () =>
+    Effect.gen(function* () {
+      const { engine, message, start, finish, sync, read } = yield* goalFixture("decision");
+      yield* engine.dispatch(start);
+      const owner = (yield* read).runs[0]!;
+      const detail = "Choose which fixture environment to use before continuing";
+      yield* finish(owner, { action: "needs_user", detail });
+      yield* sync(owner, "decision");
+      yield* engine.dispatch(
+        message("unrelated-user-input", "What is the current fixture status?"),
+      );
+      const held = yield* read;
+      assert.equal(held.thread.goalLoop?.status, "needs_user");
+      const summaryRun = held.runs.at(-1)!;
+      yield* finish(summaryRun);
+      yield* sync(summaryRun, "late-decision");
+      assert.lengthOf((yield* read).runs, 2);
+      const selfResume = {
+        ...message("self-resume", "/goal-loop resume"),
+        createdBy: "agent" as const,
+        creationSource: "mcp" as const,
+        senderThreadId: held.thread.id,
+      };
+      yield* engine.dispatch(selfResume);
+      const ordinary = yield* read;
+      const sent = ordinary.messages.find((entry) => entry.id === selfResume.messageId);
+      assert.equal(sent?.text, "/goal-loop resume");
+      assert.equal(sent?.senderThreadId, held.thread.id);
+      assert.equal(sent?.createdBy, "agent");
+      assert.equal(ordinary.thread.goalLoop?.status, "needs_user");
+      yield* finish(ordinary.runs.at(-1)!);
+      yield* engine.dispatch(message("owner-resume", "/goal-loop resume"));
+      const resumed = yield* read;
+      assert.equal(resumed.thread.goalLoop?.status, "active");
+      assert.include(
+        resumed.messages.find((entry) => entry.id === resumed.runs.at(-1)?.userMessageId)?.text,
+        detail,
+      );
+    }),
+  );
+
+  it.effect("requires fresh evidence after the owner settles, reopens and resumes a goal", () =>
+    Effect.gen(function* () {
+      const { engine, threadId, message, start, sync, finish, read } =
+        yield* goalFixture("resume-proof");
+      yield* engine.dispatch(start);
+      const first = (yield* read).runs[0]!;
+      const evidence = "staging fixture: verified against environment alpha";
+      yield* finish(first, undefined, evidence);
+      const guarded = {
+        type: "thread.settle" as const,
+        threadId,
+        commandId: CommandId.make("self-settle-open-goal"),
+        onlyIfUnwatched: true,
+      };
+      assert.instanceOf(
+        yield* engine.dispatch(guarded).pipe(Effect.flip),
+        Orchestrator.OrchestratorDispatchError,
+      );
+      assert.equal((yield* read).thread.goalLoop?.status, "active");
+      yield* engine.dispatch({
+        type: "thread.settle",
+        threadId,
+        commandId: CommandId.make("owner-settle-goal"),
+      });
+      yield* engine.dispatch({
+        type: "thread.unsettle",
+        threadId,
+        commandId: CommandId.make("owner-unsettle-goal"),
+        reason: "user",
+      });
+      yield* sync(first, "settled-proof");
+      const reopened = yield* read;
+      assert.equal(reopened.thread.goalLoop?.status, "paused");
+      assert.lengthOf(reopened.runs, 1);
+      yield* TestClock.adjust("1 second");
+      yield* engine.dispatch(message("resume-with-fresh-evidence", "/goal-loop resume"));
+      const resumed = (yield* read).runs.at(-1)!;
+      yield* finish(resumed, {
+        action: "complete",
+        detail: "Attempt to reuse an older proof",
+        evidence,
+      });
+      yield* sync(resumed, "stale-evidence");
+      const recovery = yield* read;
+      assert.equal(recovery.thread.goalLoop?.status, "active");
+      assert.lengthOf(recovery.runs, 3);
+    }),
+  );
+
+  it.effect(
+    "accepts a verified coordinator result after worker input and keeps the receipt on restore",
+    () =>
+      Effect.gen(function* () {
+        const { engine, threadId, message, start, finish, sync, read } =
+          yield* goalFixture("receipt");
+        yield* engine.dispatch(start);
+        const owner = (yield* read).runs[0]!;
+        yield* engine.dispatch({
+          type: "delegated_task.request",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("record-fixture-assignment"),
+          parentThreadId: threadId,
+          parentRunId: owner.id,
+          parentNodeId: owner.rootNodeId!,
+          task: "Repair the staging fixture.",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          completionWake: "always",
+        });
+        const task = (yield* read).subagents[0]!;
+        assert.isNotNull(task.childThreadId);
+        const at = yield* DateTime.now;
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              type: "subagent.updated",
+              id: EventId.make("fixture-repair-ready"),
+              threadId,
+              nodeId: task.id,
+              occurredAt: at,
+              payload: {
+                ...task,
+                status: "completed",
+                result: "Fixture config restored.",
+                completedAt: at,
+              },
+            },
+          ],
+        });
+        yield* finish(owner);
+        yield* engine.dispatch({
+          ...message("worker-result", "Fixture config restored; please run the staging check."),
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: task.childThreadId!,
+        });
+        const verification = (yield* read).runs.at(-1)!;
+        yield* sync(owner, "late-before-verification");
+        const evidence = "staging fixture: all checks passed";
+        yield* finish(
+          verification,
+          { action: "complete", detail: "Verified in staging.", evidence },
+          evidence,
+        );
+        yield* sync(verification, "verified");
+        const complete = yield* read;
+        assert.equal(complete.thread.goalLoop?.status, "complete");
+        assert.equal(complete.thread.goalLoop?.evidence, evidence);
+        assert.lengthOf(complete.runs, 2);
+        yield* engine.dispatch({
+          type: "thread.archive",
+          threadId,
+          commandId: CommandId.make("archive-goal"),
+        });
+        yield* engine.dispatch({
+          type: "thread.unarchive",
+          threadId,
+          commandId: CommandId.make("restore-goal"),
+        });
+        const status = message("restored-status", "/goal-loop status");
+        yield* engine.dispatch(status);
+        assert.include(
+          (yield* read).messages.find(
+            (entry) => entry.id === `message:goal-loop-status:${status.messageId}`,
+          )?.text,
+          evidence,
+        );
+        const next = message("new-generation", "/goal-loop Verify a different fixture");
+        yield* engine.dispatch(next);
+        yield* sync(verification, "obsolete-generation");
+        const current = yield* read;
+        assert.equal(current.thread.goalLoop?.id, next.messageId);
+        assert.equal(current.thread.goalLoop?.status, "active");
+        assert.lengthOf(current.runs, 3);
+      }),
   );
 
   it.effect("keeps how long a watch holds across reads until the agent changes it", () =>

@@ -26,6 +26,8 @@ import {
   withLinkedComposerPullRequestsFirst,
 } from "@t3tools/shared/composerPullRequestMatches";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
+import { GOAL_LOOP_COMMAND } from "@t3tools/shared/composerTrigger";
+import { goalLoopCommandHelp } from "@t3tools/shared/composerTriggerCopy";
 
 import type { ComposerTrigger } from "../../composer-logic";
 import type { DraftId } from "../../composerDraftStore";
@@ -74,6 +76,7 @@ export function useComposerMenuItems({
   pullRequestRepository,
   threadPullRequests,
   sideChatAvailable,
+  offersGoalLoop,
   sideChatDisabledReason,
   freshSessionAvailable,
   compactSlashCommandAvailable,
@@ -94,6 +97,7 @@ export function useComposerMenuItems({
   readonly pullRequestRepository: string | null;
   readonly threadPullRequests: ReadonlyArray<ThreadPullRequestLink> | undefined;
   readonly sideChatAvailable: boolean;
+  readonly offersGoalLoop: boolean;
   readonly sideChatDisabledReason: string | null;
   readonly freshSessionAvailable: boolean;
   readonly compactSlashCommandAvailable: boolean;
@@ -273,6 +277,16 @@ export function useComposerMenuItems({
           label: "/model",
           description: gt`Switch response model for this thread`,
         },
+        ...(offersGoalLoop
+          ? [
+              {
+                id: "slash:goal-loop",
+                type: "slash-command",
+                ...GOAL_LOOP_COMMAND,
+                description: goalLoopCommandHelp(messages),
+              } as const,
+            ]
+          : []),
         ...(sideChatAvailable
           ? ([
               {
@@ -333,6 +347,7 @@ export function useComposerMenuItems({
       // T3's `/clear` replaces the provider's, which would clear a session T3 still treats as live.
       const visibleProviderSlashCommandItems = providerSlashCommandItems.filter(
         (item) =>
+          (!offersGoalLoop || item.command.name !== GOAL_LOOP_COMMAND.command) &&
           (item.command.name !== "compact" || compactSlashCommandAvailable) &&
           (item.command.name !== "clear" || !freshSessionAvailable),
       );

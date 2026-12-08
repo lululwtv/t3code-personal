@@ -14755,5 +14755,6 @@
     ]
   ],
   "172bd168010e1783": "Żaden model mowy nie pasuje.",
-  "15cf1e5f6faf65ee": "Żaden głos nie pasuje."
+  "15cf1e5f6faf65ee": "Żaden głos nie pasuje.",
+  "7d3b54508db7f7fd": "Wpisz cel i warunek ukończenia po Done when: albo użyj polecenia status, pause, resume lub cancel."
 }

@@ -1312,6 +1312,8 @@ const make = Effect.gen(function* () {
           Stream.runHead,
         );
       if (Option.isSome(unsettled)) return true;
+      const goal = records.thread.goalLoop;
+      if (goal && ["active", "waiting", "needs_user"].includes(goal.status)) return true;
       if (threadPullRequestsOf(records.thread).some((link) => link.watch !== undefined))
         return true;
       const later = records.runs.filter((candidate) => candidate.ordinal > run.ordinal);
@@ -1407,9 +1409,13 @@ const make = Effect.gen(function* () {
     "orchestrationV2.threadManagement.settleThread",
   )(function* (input) {
     const shell = input.byOwnAgent ? yield* orchestrator.getThreadShell(input.threadId) : null;
+    const goal = shell?.activeRunId
+      ? (yield* orchestrator.getThreadRecords(input.threadId, [])).thread.goalLoop
+      : undefined;
     if (
       shell != null &&
       shell.activeRunId !== null &&
+      !(goal && ["active", "waiting", "needs_user"].includes(goal.status)) &&
       !threadPullRequestsOf(shell).some((link) => link.watch !== undefined)
     ) {
       yield* settleAfterRun({

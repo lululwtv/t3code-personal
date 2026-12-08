@@ -23208,5 +23208,6 @@
   "a59056a3e0bdca7f": "T3 enregistre les sessions de discussion de ce fournisseur dans le répertoire de données de T3.",
   "d77f4bedb1f3cffc": "Autoriser le stockage externe de l’historique",
   "a3cbefabbc35d619": "Cette instance peut exécuter des conversations et stocker leur historique en dehors de T3.",
-  "1b4ad6faa2e0700c": "Les conversations sont bloquées tant que vous n’autorisez pas cette instance à stocker leur historique en dehors de T3."
+  "1b4ad6faa2e0700c": "Les conversations sont bloquées tant que vous n’autorisez pas cette instance à stocker leur historique en dehors de T3.",
+  "7d3b54508db7f7fd": "Saisissez un objectif et une condition après Done when:, ou utilisez status, pause, resume ou cancel."
 }

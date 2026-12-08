@@ -22088,5 +22088,6 @@
   "a59056a3e0bdca7f": "このプロバイダーのチャットセッションは T3 のデータディレクトリに保存されます。",
   "d77f4bedb1f3cffc": "`~/.codex`ャッ`history.jsonl`履歴の外部保存を許可",
   "a3cbefabbc35d619": "この3Ac8ce658e-f7b9-4b0e-a136-9824d39d343cンtoolkits/terminalT3 homeンtoolkits/terminalでは`~/.codex`ャッ`history.jsonl`を実行し、履歴を T3 の外部に保存できます。",
-  "1b4ad6faa2e0700c": "この3Ac8ce658e-f7b9-4b0e-a136-9824d39d343cンtoolkits/terminalT3 homeンtoolkits/terminalで履歴を T3 の外部に保存することを許可するまで、`~/.codex`ャッ`history.jsonl`はbc38-62322fc1c457AntigravitySessionFiles.tsッ`run_scheduled_task_now`されます。"
+  "1b4ad6faa2e0700c": "この3Ac8ce658e-f7b9-4b0e-a136-9824d39d343cンtoolkits/terminalT3 homeンtoolkits/terminalで履歴を T3 の外部に保存することを許可するまで、`~/.codex`ャッ`history.jsonl`はbc38-62322fc1c457AntigravitySessionFiles.tsッ`run_scheduled_task_now`されます。",
+  "7d3b54508db7f7fd": "目標と完了条件（Done when:）を入力するか、status、pause、resume、cancel を使用します。"
 }

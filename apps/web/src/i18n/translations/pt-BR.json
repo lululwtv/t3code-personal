@@ -23113,5 +23113,6 @@
   "a59056a3e0bdca7f": "O T3 salva as sessões de chat deste provedor no diretório de dados do T3.",
   "d77f4bedb1f3cffc": "Permitir histórico de conversas externo",
   "a3cbefabbc35d619": "Esta instância pode executar conversas e armazenar o histórico fora do T3.",
-  "1b4ad6faa2e0700c": "As conversas ficam bloqueadas até você permitir que esta instância armazene o histórico fora do T3."
+  "1b4ad6faa2e0700c": "As conversas ficam bloqueadas até você permitir que esta instância armazene o histórico fora do T3.",
+  "7d3b54508db7f7fd": "Digite um objetivo e uma condição após Done when: ou use status, pause, resume ou cancel."
 }
