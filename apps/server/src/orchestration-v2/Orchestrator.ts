@@ -4964,6 +4964,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       );
       if (
+        command.onlyIfUnwatched &&
+        threadPullRequestsOf(projection.thread).some((link) => link.watch !== undefined)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            "This thread is watching a pull request. When the requested PR work is complete or cancelled, call unwatch_pull_request for that PR and retry settlement. If work remains, keep watching and retry after the final wake.",
+        });
+      }
+      if (
         command.expectedLatestRunId !== undefined &&
         projection.runs.reduce<OrchestrationV2Run | undefined>(
           (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),

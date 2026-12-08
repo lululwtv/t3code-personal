@@ -1312,14 +1312,7 @@ const make = Effect.gen(function* () {
           Stream.runHead,
         );
       if (Option.isSome(unsettled)) return true;
-      // Settling ends every watch; one the agent started after asking to settle must outlive it.
-      if (
-        threadPullRequestsOf(records.thread).some(
-          (link) =>
-            link.watch !== undefined &&
-            !DateTime.isLessThan(DateTime.makeUnsafe(link.watch.startedAt), requestedAt),
-        )
-      )
+      if (threadPullRequestsOf(records.thread).some((link) => link.watch !== undefined))
         return true;
       const later = records.runs.filter((candidate) => candidate.ordinal > run.ordinal);
       const cancelledMessageIds = later
@@ -1384,6 +1377,7 @@ const make = Effect.gen(function* () {
         commandId: CommandId.make(`server:settle-after-run:${input.runId}:${sequence}`),
         threadId: input.threadId,
         expectedLatestRunId: latest.id,
+        onlyIfUnwatched: true,
       }).pipe(
         Effect.as(true),
         // A notification can start between the projection read and the guarded dispatch.
@@ -1413,7 +1407,11 @@ const make = Effect.gen(function* () {
     "orchestrationV2.threadManagement.settleThread",
   )(function* (input) {
     const shell = input.byOwnAgent ? yield* orchestrator.getThreadShell(input.threadId) : null;
-    if (shell != null && shell.activeRunId !== null) {
+    if (
+      shell != null &&
+      shell.activeRunId !== null &&
+      !threadPullRequestsOf(shell).some((link) => link.watch !== undefined)
+    ) {
       yield* settleAfterRun({
         projectId: shell.projectId,
         threadId: shell.id,
@@ -1425,6 +1423,7 @@ const make = Effect.gen(function* () {
       type: "thread.settle",
       commandId: input.commandId,
       threadId: input.threadId,
+      ...(input.byOwnAgent && { onlyIfUnwatched: true }),
     });
     return { sequence: result.sequence };
   });
