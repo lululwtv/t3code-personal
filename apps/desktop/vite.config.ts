@@ -1,5 +1,7 @@
 import "vite-plus/test/config";
 import * as NodeOS from "node:os";
+import * as NodeURL from "node:url";
+import { persistenceDigest } from "./src/backend/DesktopBackendArtifact.ts";
 
 import { defaultInclude, defineConfig } from "vite-plus";
 import { Rolldown } from "vite-plus/pack";
@@ -22,6 +24,9 @@ const devElectronCommand =
     ? "node scripts/dev-electron.mjs"
     : "exec node scripts/dev-electron.mjs";
 const publicConfigDefine = {
+  __T3CODE_DESKTOP_PERSISTENCE_SHA256__: JSON.stringify(
+    persistenceDigest(NodeURL.fileURLToPath(new URL("../server/src/persistence", import.meta.url))),
+  ),
   __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(
     repoEnv.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() ?? "",
   ),
