@@ -23209,5 +23209,17 @@
   "d77f4bedb1f3cffc": "Autoriser le stockage externe de l’historique",
   "a3cbefabbc35d619": "Cette instance peut exécuter des conversations et stocker leur historique en dehors de T3.",
   "1b4ad6faa2e0700c": "Les conversations sont bloquées tant que vous n’autorisez pas cette instance à stocker leur historique en dehors de T3.",
-  "7d3b54508db7f7fd": "Saisissez un objectif et une condition après Done when:, ou utilisez status, pause, resume ou cancel."
+  "7d3b54508db7f7fd": "Saisissez un objectif et une condition après Done when:, ou utilisez status, pause, resume ou cancel.",
+  "ec795f9446b8207b": "Overnight schedule cadence",
+  "bc819aa5874784a6": [
+    "Singapore time on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Applies to automatic intervals shorter than one hour. Set matching times to turn it off."
+  ],
+  "7a4e5e17bc86fd03": "Start",
+  "e72a5d4b2081c99a": "End",
+  "7f0cd023422532e2": "Minimum minutes between runs"
 }

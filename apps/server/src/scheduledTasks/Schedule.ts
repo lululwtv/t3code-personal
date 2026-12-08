@@ -1,4 +1,9 @@
-import { MIN_SCHEDULED_TASK_INTERVAL_MS, type ScheduledTaskSchedule } from "@t3tools/contracts";
+import {
+  MIN_SCHEDULED_TASK_INTERVAL_MS,
+  type ScheduledTask,
+  type ScheduledTaskSchedule,
+  type ServerSettings,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
@@ -12,6 +17,43 @@ export function parseTimeOfDay(value: string): { hour: number; minute: number } 
 
 function effectiveIntervalMs(everyMs: number): number {
   return Math.max(everyMs, MIN_SCHEDULED_TASK_INTERVAL_MS);
+}
+
+/** Defer only a due automatic interval; retain its cadence on either side of the window. */
+export function overnightScheduleDeferral(
+  task: Pick<ScheduledTask, "schedule" | "lastRunAt" | "nextRunAt">,
+  now: DateTime.DateTime,
+  policy: ServerSettings["overnightSchedule"],
+): DateTime.DateTime | null {
+  if (task.schedule.type !== "interval" || !task.lastRunAt || !task.nextRunAt) return null;
+  const intervalMs = effectiveIntervalMs(task.schedule.everyMs);
+  const capMs = policy.minutes * MINUTE_MS;
+  if (intervalMs >= 60 * MINUTE_MS || policy.start === policy.end) return null;
+
+  const local = DateTime.makeZonedUnsafe(DateTime.toEpochMillis(now), {
+    timeZone: "Asia/Singapore",
+  });
+  const parts = DateTime.toParts(local);
+  const minute = parts.hour * 60 + parts.minute;
+  const start = parseTimeOfDay(policy.start);
+  const end = parseTimeOfDay(policy.end);
+  if (!start || !end) return null;
+  const startMinute = start.hour * 60 + start.minute;
+  const endMinute = end.hour * 60 + end.minute;
+  const inWindow =
+    startMinute < endMinute
+      ? minute >= startMinute && minute < endMinute
+      : minute >= startMinute || minute < endMinute;
+  if (!inWindow) return null;
+
+  const limit = Date.parse(task.lastRunAt) + capMs;
+  const nowMs = DateTime.toEpochMillis(now);
+  if (limit <= nowMs) return null;
+  const endMs =
+    nowMs -
+    (parts.second * 1000 + parts.millisecond) +
+    ((endMinute - minute + 1440) % 1440) * MINUTE_MS;
+  return DateTime.makeUnsafe(Math.min(limit, endMs));
 }
 
 export function nextScheduledRunAt(

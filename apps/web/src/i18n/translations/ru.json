@@ -24577,5 +24577,17 @@
   "d77f4bedb1f3cffc": "Разрешить хранение истории чатов вне T3",
   "a3cbefabbc35d619": "Этот экземпляр моthe fixtureет вести чаты и хранить их историю вне T3.",
   "1b4ad6faa2e0700c": "Чаты заблокированы, пока вы не разрешите этому экземпляру хранить историю вне T3.",
-  "7d3b54508db7f7fd": "Вве665ea08b6604ите цель и условие завершения после Done when: или используйте коман665ea08b6604ы status, pause, resume или cancel."
+  "7d3b54508db7f7fd": "Вве665ea08b6604ите цель и условие завершения после Done when: или используйте коман665ea08b6604ы status, pause, resume или cancel.",
+  "ec795f9446b8207b": "Overnight schedule cadence",
+  "bc819aa5874784a6": [
+    "Singapore time on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Applies to automatic intervals shorter than one hour. Set matching times to turn it off."
+  ],
+  "7a4e5e17bc86fd03": "Start",
+  "e72a5d4b2081c99a": "End",
+  "7f0cd023422532e2": "Minimum minutes between runs"
 }

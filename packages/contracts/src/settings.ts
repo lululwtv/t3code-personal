@@ -1443,7 +1443,20 @@ export const CloudSpeechCredentials = Schema.Struct({
   elevenlabs: CloudSpeechCredential,
 });
 
+export const OvernightScheduleTime = Schema.String.check(
+  Schema.isPattern(/^([01]\d|2[0-3]):[0-5]\d$/),
+);
+const OvernightSchedule = Schema.Struct({
+  start: OvernightScheduleTime,
+  end: OvernightScheduleTime,
+  minutes: Schema.Int.check(Schema.isBetween({ minimum: 60, maximum: 720 })),
+});
+export const DEFAULT_OVERNIGHT_SCHEDULE = { start: "22:00", end: "08:00", minutes: 60 } as const;
+
 export const ServerSettings = Schema.Struct({
+  overnightSchedule: OvernightSchedule.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_OVERNIGHT_SCHEDULE)),
+  ),
   globalMainThreadId: Schema.NullOr(ThreadId).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2165,6 +2178,7 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  overnightSchedule: Schema.optionalKey(OvernightSchedule),
   retireCoordinatorThread: Schema.optionalKey(ThreadId),
   discoverProjectMain: Schema.optionalKey(
     Schema.Struct({ projectId: ProjectId, threadId: ThreadId }),

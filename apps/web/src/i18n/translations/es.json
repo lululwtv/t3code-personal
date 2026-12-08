@@ -23098,5 +23098,17 @@
   "d77f4bedb1f3cffc": "Permitir el historial de chat externo",
   "a3cbefabbc35d619": "Esta instancia puede ejecutar chats y guardar el historial fuera de T3.",
   "1b4ad6faa2e0700c": "Los chats están bloqueados hasta que permitas que esta instancia guarde el historial fuera de T3.",
-  "7d3b54508db7f7fd": "Escribe un objetivo y una condición con Done when:, o usa status, pause, resume o cancel."
+  "7d3b54508db7f7fd": "Escribe un objetivo y una condición con Done when:, o usa status, pause, resume o cancel.",
+  "ec795f9446b8207b": "Overnight schedule cadence",
+  "bc819aa5874784a6": [
+    "Singapore time on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Applies to automatic intervals shorter than one hour. Set matching times to turn it off."
+  ],
+  "7a4e5e17bc86fd03": "Start",
+  "e72a5d4b2081c99a": "End",
+  "7f0cd023422532e2": "Minimum minutes between runs"
 }

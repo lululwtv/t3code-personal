@@ -23114,5 +23114,17 @@
   "d77f4bedb1f3cffc": "Permitir histórico de conversas externo",
   "a3cbefabbc35d619": "Esta instância pode executar conversas e armazenar o histórico fora do T3.",
   "1b4ad6faa2e0700c": "As conversas ficam bloqueadas até você permitir que esta instância armazene o histórico fora do T3.",
-  "7d3b54508db7f7fd": "Digite um objetivo e uma condição após Done when: ou use status, pause, resume ou cancel."
+  "7d3b54508db7f7fd": "Digite um objetivo e uma condição após Done when: ou use status, pause, resume ou cancel.",
+  "ec795f9446b8207b": "Overnight schedule cadence",
+  "bc819aa5874784a6": [
+    "Singapore time on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Applies to automatic intervals shorter than one hour. Set matching times to turn it off."
+  ],
+  "7a4e5e17bc86fd03": "Start",
+  "e72a5d4b2081c99a": "End",
+  "7f0cd023422532e2": "Minimum minutes between runs"
 }

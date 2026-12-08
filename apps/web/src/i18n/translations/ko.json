@@ -21922,5 +21922,17 @@
   "d77f4bedb1f3cffc": "채팅 CodexManagedRuntime.ts록 외부 저장 허용",
   "a3cbefabbc35d619": "이 인스턴스the process 채팅을 실행하the session CodexManagedRuntime.ts록을 T3 외부에 저장할 수 있습3Aaa52488c-5feb-44fd-9695-fb7a5fea7c283Aa2565a6c-edd8-43d2-b5f8-9bd03de494f8.",
   "1b4ad6faa2e0700c": "이 인스턴스`--no-session` CodexManagedRuntime.ts록을 T3 외부에 저장하3A854c562f-bcc5-4237-a4ec-f93e3b7c7bf9록 허용할 때`ClaudeRuntimeHome.ts`지 채팅이 차`forked_from_id`됩3Aaa52488c-5feb-44fd-9695-fb7a5fea7c283Aa2565a6c-edd8-43d2-b5f8-9bd03de494f8.",
-  "7d3b54508db7f7fd": "목표를 입력하고 Done when: 뒤에 완료 조건을 적으세요. 또는 status, pause, resume, cancel을 사용하세요."
+  "7d3b54508db7f7fd": "목표를 입력하고 Done when: 뒤에 완료 조건을 적으세요. 또는 status, pause, resume, cancel을 사용하세요.",
+  "ec795f9446b8207b": "Overnight schedule cadence",
+  "bc819aa5874784a6": [
+    "Singapore time on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Applies to automatic intervals shorter than one hour. Set matching times to turn it off."
+  ],
+  "7a4e5e17bc86fd03": "Start",
+  "e72a5d4b2081c99a": "End",
+  "7f0cd023422532e2": "Minimum minutes between runs"
 }

@@ -24740,5 +24740,17 @@
   "d77f4bedb1f3cffc": "Zezwalaj na zewnętrzne przechowywanie historii czatów",
   "a3cbefabbc35d619": "Ta instancja może prowadzić czaty i zapisywać ich historię poza T3.",
   "1b4ad6faa2e0700c": "Czaty są zablokowane, dopóki nie zezwolisz tej instancji na zapisywanie historii poza T3.",
-  "7d3b54508db7f7fd": "Wpisz cel i warunek ukończenia po Done when: albo użyj polecenia status, pause, resume lub cancel."
+  "7d3b54508db7f7fd": "Wpisz cel i warunek ukończenia po Done when: albo użyj polecenia status, pause, resume lub cancel.",
+  "ec795f9446b8207b": "Overnight schedule cadence",
+  "bc819aa5874784a6": [
+    "Singapore time on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Applies to automatic intervals shorter than one hour. Set matching times to turn it off."
+  ],
+  "7a4e5e17bc86fd03": "Start",
+  "e72a5d4b2081c99a": "End",
+  "7f0cd023422532e2": "Minimum minutes between runs"
 }
