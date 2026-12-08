@@ -638,20 +638,63 @@ function nextRunOrdinal(projection: Pick<OrchestrationV2ThreadProjection, "runs"
 }
 
 /** Restart continuations keep a host run's ownership through each process recovery. */
+function originalGoalRun(
+  source: OrchestrationV2Run,
+  runs: readonly OrchestrationV2Run[],
+): OrchestrationV2Run | undefined {
+  let run = source;
+  for (let depth = 0; depth <= runs.length; depth++) {
+    if (run.restartContinuationOfRunId === undefined) return run;
+    const parent = runs.find((candidate) => candidate.id === run.restartContinuationOfRunId);
+    if (!parent) return undefined;
+    run = parent;
+  }
+  return undefined;
+}
+
 function isGoalLoopRun(
   goalId: MessageId,
   source: OrchestrationV2Run,
   runs: readonly OrchestrationV2Run[],
 ) {
-  let run = source;
-  for (let depth = 0; depth <= runs.length; depth++) {
-    if (run.userMessageId.startsWith(`message:goal-loop:${goalId}:`)) return true;
-    if (run.restartContinuationOfRunId === undefined) return false;
-    const parent = runs.find((candidate) => candidate.id === run.restartContinuationOfRunId);
-    if (!parent) return false;
-    run = parent;
+  return (
+    originalGoalRun(source, runs)?.userMessageId.startsWith(`message:goal-loop:${goalId}:`) === true
+  );
+}
+
+function canReportGoal(
+  goalId: MessageId,
+  source: OrchestrationV2Run,
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs">,
+) {
+  const origin = originalGoalRun(source, projection.runs);
+  const message =
+    origin && projection.messages.find((candidate) => candidate.id === origin.userMessageId);
+  if (
+    !message ||
+    message.role !== "user" ||
+    message.senderThreadId != null ||
+    message.linkedSender != null ||
+    message.context?.guest != null
+  )
+    return false;
+  if (message.createdBy === "user") {
+    return (
+      (message.creationSource === "web" ||
+        message.creationSource === "mobile" ||
+        message.creationSource === "server") &&
+      !message.scheduledTaskId &&
+      !message.delegatedCompletion &&
+      !message.notification
+    );
   }
-  return false;
+  return (
+    message.createdBy === "agent" &&
+    message.creationSource === "server" &&
+    (message.id.startsWith(`message:goal-loop:${goalId}:`) ||
+      message.delegatedCompletion != null ||
+      message.notification?.source.kind === "monitor")
+  );
 }
 
 /**
@@ -3680,9 +3723,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const retryContinuationStart = Effect.fn("Orchestrator.retryContinuationStart")(function* (
     threadId: ThreadId,
     runId: RunId,
+    owed?: { run: OrchestrationV2Run; delayMs: number },
   ) {
     if (yield* projectionStore.hasRunInterruptRequest(threadId, runId)) return;
-    const retry = yield* readContinuationStartRetry(threadId, runId);
+    const retry = owed ?? (yield* readContinuationStartRetry(threadId, runId));
     if (retry === undefined) return;
     const { run, delayMs } = retry;
     const commandId = CommandId.make(`command:restart-continuation-retry:${run.id}`);
@@ -8072,6 +8116,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         goal?.status === "active" &&
         canControlThreadGoalLoop(projection.thread) &&
+        canReportGoal(goal.id, source, projection) &&
         command.createdBy === "agent" &&
         command.creationSource === "server"
       ) {
@@ -15170,6 +15215,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: RunInterruptCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    fromGoalControl = false,
   ) {
     const { turnItems } = yield* loadProjectionForCommand(command, ["turnItems"], {
       turnItemTypes: [
@@ -15261,6 +15307,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : Effect.gen(function* () {
             const goal = projection.thread.goalLoop;
             if (goal?.status === "active" && isActiveRun(run)) {
+              const detail = "The run was interrupted. Use /goal-loop resume to continue.";
               yield* emit(
                 events,
                 command,
@@ -15271,9 +15318,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 payload: {
                   ...projection.thread,
                   updatedAt: now,
-                  goalLoop: { ...goal, status: "paused" },
+                  goalLoop: {
+                    ...goal,
+                    status: "paused",
+                    detail: [goal.detail, detail].filter(Boolean).join("\n"),
+                  },
                 },
               });
+              if (!fromGoalControl)
+                yield* goalNote(
+                  command,
+                  events,
+                  now,
+                  MessageId.make(`message:goal-loop-interrupted:${command.commandId}`),
+                  detail,
+                  run.id,
+                );
             }
             for (const parentRunId of new Set([completionCohortRunId, run.id])) {
               yield* disposeStoppedCompletionCohort({
@@ -17314,7 +17374,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: { ...thread, goalLoop, updatedAt: now },
     });
   const goalNote = Effect.fnUntraced(function* (
-    command: GoalMessage | GoalSync,
+    command: GoalMessage | GoalSync | RunInterruptCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     now: DateTime.Utc,
     id: MessageId,
@@ -17403,6 +17463,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     created?: OrchestrationV2ThreadProjection,
   ) {
+    if (command.attachments.length)
+      return yield* refuseGoal(command, "Remove attachments before sending a goal-loop command.");
     const now = yield* DateTime.now;
     const prior = thread.goalLoop;
     let goal = prior;
@@ -17474,6 +17536,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
           events,
           effects,
+          true,
         );
       }
       goal = { ...prior, status: control.action === "pause" ? "paused" : "cancelled" };
@@ -17575,6 +17638,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const stopped = yield* stopReachedRun(command, thread.id, run.id);
     const restart = yield* getRestartContinuation(run).pipe(mapDispatchError(command));
     if (!stopped && Option.exists(restart, isPendingRestartContinuation)) return;
+    if (
+      !stopped &&
+      Option.isNone(restart) &&
+      run.status === "failed" &&
+      run.restartContinuationOfRunId
+    ) {
+      const owed = yield* readContinuationStartRetry(thread.id, run.id).pipe(
+        mapDispatchError(command),
+      );
+      if (owed) {
+        // The failure reactor may still be waiting for this lock, or have stopped before writing.
+        // Idempotently arm its own delayed retry; never race it with a second goal prompt.
+        yield* retryContinuationStart(thread.id, run.id, owed).pipe(mapDispatchError(command));
+        return;
+      }
+    }
     let hold: string | undefined;
     if (stopped || run.status === "interrupted") hold = "The run was interrupted.";
     else if (run.status === "cancelled") {
@@ -17609,21 +17688,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       return;
     }
-    const source = projection.messages.find((message) => message.id === run.userMessageId);
-    const localOwner =
-      source?.createdBy === "user" &&
-      source.senderThreadId == null &&
-      source.linkedSender == null &&
-      source.context?.guest == null;
-    const controlled =
-      localOwner ||
-      (source?.creationSource === "server" &&
-        source.linkedSender == null &&
-        (source.id.startsWith(`message:goal-loop:${goal.id}:`) ||
-          run.restartContinuationOfRunId != null ||
-          source.delegatedCompletion != null ||
-          source.scheduledTaskId != null ||
-          source.notification?.source.kind === "monitor"));
+    const controlled = canReportGoal(goal.id, run, projection);
     // A worker's message may start the coordinator turn that verifies the result. Only the
     // coordinator's final answer and independently recorded evidence can complete the goal.
     const rootReport = GoalLoop.goalLoopFinalReport(goal, run, projection);
@@ -17719,9 +17784,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const initialMessage = threadCreateInitialMessage(command);
         if (initialMessage !== undefined) {
           const control =
-            goalUserInput(initialMessage) &&
-            !initialMessage.attachments.length &&
-            GoalLoop.parseGoalLoopCommand(initialMessage.text);
+            goalUserInput(initialMessage) && GoalLoop.parseGoalLoopCommand(initialMessage.text);
           if (control) {
             const projection = yield* getProjectionWithPendingEvents(command.threadId, events);
             if (canControlThreadGoalLoop(projection.thread)) {
@@ -17977,7 +18040,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const control =
           canControlThreadGoalLoop(thread) &&
           goalUserInput(command) &&
-          !command.attachments.length &&
           GoalLoop.parseGoalLoopCommand(command.text);
         if (control) {
           yield* dispatchGoalControl(command, control, thread, events, effects);

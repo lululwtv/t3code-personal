@@ -4540,6 +4540,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* sync(run, `after-${kind}`);
         const after = yield* read;
         assert.equal(after.thread.goalLoop?.status, "paused");
+        if (kind === "interrupt") {
+          assert.include(after.thread.goalLoop?.detail, "/goal-loop resume");
+          assert.isTrue(
+            after.turnItems.some(
+              (item) => item.type === "notification" && item.summary.includes("/goal-loop resume"),
+            ),
+          );
+        }
         assert.lengthOf(after.runs, 1);
       }),
   );
@@ -4571,23 +4579,39 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
-  it.effect(
-    "uses one pending restart continuation for a crashed goal and verifies its receipt",
-    () =>
+  it.effect.each(["owner", "linked-worker", "pause", "failed-start"] as const)(
+    "resumes a crashed %s turn with its original goal authority",
+    (origin) =>
       Effect.gen(function* () {
-        const { engine, start, threadId, read, sync, finish } =
-          yield* goalFixture("crash-recovery");
+        const { engine, start, threadId, read, sync, finish, message } = yield* goalFixture(
+          `crash-recovery-${origin}`,
+        );
         yield* engine.dispatch(start);
-        const owner = (yield* read).runs[0]!;
+        if (origin === "linked-worker") {
+          yield* finish((yield* read).runs[0]!);
+          yield* engine.dispatch({
+            ...message("linked-worker-report", "Read this worker report."),
+            createdBy: "agent",
+            creationSource: "mcp",
+            linkedSender: {
+              environmentId: EnvironmentId.make("worker-env"),
+              threadId: ThreadId.make("worker-thread"),
+              title: "Fixture worker",
+            },
+          });
+        }
+        const before = yield* read;
+        const count = before.runs.length;
+        const owner = before.runs.at(-1)!;
         const sink = yield* EventSink.EventSinkV2;
         const now = yield* DateTime.now;
-        const crash = CommandId.make("synthetic-server-restart");
+        const crash = CommandId.make(`synthetic-server-restart:${origin}`);
         yield* sink.writeWithEffects({
           commandId: crash,
           events: [
             {
               type: "run.updated",
-              id: EventId.make("crash-cancel"),
+              id: EventId.make(`crash-cancel:${origin}`),
               threadId,
               runId: owner.id,
               occurredAt: now,
@@ -4603,21 +4627,58 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             },
           ],
         });
-        yield* sync(owner, "after-crash-before-native-recovery");
-        assert.lengthOf((yield* read).runs, 1);
+        yield* sync(owner, `after-crash-before-native-recovery:${origin}`);
+        assert.lengthOf((yield* read).runs, count);
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        if (origin === "pause") {
+          yield* engine.dispatch(message("pause-recovery", "/goal-loop pause"));
+          yield* worker.drain();
+          const paused = yield* read;
+          assert.equal(paused.thread.goalLoop?.status, "paused");
+          assert.lengthOf(paused.runs, count);
+          return;
+        }
         // Stop after the real restart delivery; the test supplies the resumed provider's result.
-        for (let attempt = 0; attempt < 16 && (yield* read).runs.length === 1; attempt++) {
+        for (let attempt = 0; attempt < 16 && (yield* read).runs.length === count; attempt++) {
           if (!(yield* worker.runOnce())) break;
         }
         const restored = yield* read;
         const continuation = restored.runs.at(-1)!;
         assert.equal(continuation.restartContinuationOfRunId, owner.id);
-        assert.lengthOf(restored.runs, 2);
-        assert.include(
-          restored.messages.find((row) => row.id === continuation.userMessageId)?.text,
-          "The staging check passes.",
-        );
+        assert.lengthOf(restored.runs, count + 1);
+        const prompt = restored.messages.find((row) => row.id === continuation.userMessageId)?.text;
+        assert.equal(prompt?.includes("The staging check passes."), origin !== "linked-worker");
+        if (origin === "failed-start") {
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          yield* sink.write({
+            commandId: CommandId.make("simulate-start-failure"),
+            events: [
+              {
+                type: "run.updated",
+                id: EventId.make("goal-continuation-failed"),
+                threadId,
+                runId: continuation.id,
+                occurredAt: now,
+                payload: { ...continuation, status: "failed", completedAt: now },
+              },
+            ],
+          });
+          yield* sync(continuation, "delayed-start");
+          const retry = yield* outbox.get(`effect:restart-continuation:${continuation.id}`);
+          assert.equal(Option.getOrUndefined(retry)?.request.type, "provider-runtime.continue");
+          assert.equal((yield* read).thread.goalLoop?.attempts, 0);
+          assert.lengthOf((yield* read).runs, count + 1);
+          return;
+        }
+        if (origin === "linked-worker") {
+          yield* finish(continuation, {
+            action: "needs_user",
+            detail: "Untrusted attempt to park the owner's goal.",
+          });
+          yield* sync(continuation, "after-linked-restart");
+          assert.equal((yield* read).thread.goalLoop?.status, "active");
+          return;
+        }
         const evidence = "staging fixture: verified after restart";
         yield* finish(
           continuation,
@@ -4655,6 +4716,23 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       assert.lengthOf(projection.runs, 1);
       assert.equal(projection.messages[0]?.text, start.text);
       assert.equal(projection.messages[0]?.createdBy, "agent");
+    }),
+  );
+
+  it.effect("asks the owner to remove attachments before accepting goal commands", () =>
+    Effect.gen(function* () {
+      const { engine, threadId, start, read } = yield* goalFixture("attached-control");
+      const image = {
+        type: "image" as const,
+        id: createAttachmentId(threadId)!,
+        name: "fixture.png",
+        mimeType: "image/png",
+        sizeBytes: 3,
+      };
+      const refused = yield* engine.dispatch({ ...start, attachments: [image] }).pipe(Effect.flip);
+      assert.include(String(refused.cause), "Remove attachments");
+      assert.isUndefined((yield* read).thread.goalLoop);
+      assert.lengthOf((yield* read).runs, 0);
     }),
   );
 
