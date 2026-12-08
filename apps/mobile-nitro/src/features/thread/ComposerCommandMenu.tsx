@@ -53,6 +53,7 @@ import {
   serializeComposerFileLink,
 } from "@t3tools/shared/composerTrigger";
 import { sanitizeComposerContextLabel } from "@t3tools/shared/composerContextReferences";
+import { goalLoopCommandHelp } from "@t3tools/shared/composerTriggerCopy";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import {
   insertRankedSearchResult,
@@ -285,8 +286,8 @@ function slashItems(input: {
     }
   };
   // Providers expand commands only at the start of a message, and T3's own run only there too.
-  if (input.trigger.rangeStart === 0) {
-    local(GOAL_LOOP_COMMAND.command, GOAL_LOOP_COMMAND.description);
+  if (input.trigger.rangeStart === 0 && input.local.offersGoalLoop) {
+    local(GOAL_LOOP_COMMAND.command, goalLoopCommandHelp(resolve));
   }
   if (input.trigger.rangeStart === 0 && input.local.sideChatUnavailableReason === null) {
     local("side", resolve(msg("Ask a side question in a new side chat")));
@@ -302,7 +303,7 @@ function slashItems(input: {
     );
     for (const command of commands) {
       if (!command.name.toLowerCase().includes(query)) continue;
-      if (command.name === GOAL_LOOP_COMMAND.command) continue;
+      if (command.name === GOAL_LOOP_COMMAND.command && input.local.offersGoalLoop) continue;
       if (command.name === "clear" && input.local.offersFreshSession) continue;
       // Opens the Usage tab; sent as text, the provider would not know it.
       if (command.name === USAGE_LIMITS_COMMAND.name) {

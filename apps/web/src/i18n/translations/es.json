@@ -23097,5 +23097,6 @@
   "a59056a3e0bdca7f": "T3 guarda las sesiones de chat de este proveedor en el directorio de datos de T3.",
   "d77f4bedb1f3cffc": "Permitir el historial de chat externo",
   "a3cbefabbc35d619": "Esta instancia puede ejecutar chats y guardar el historial fuera de T3.",
-  "1b4ad6faa2e0700c": "Los chats están bloqueados hasta que permitas que esta instancia guarde el historial fuera de T3."
+  "1b4ad6faa2e0700c": "Los chats están bloqueados hasta que permitas que esta instancia guarde el historial fuera de T3.",
+  "7d3b54508db7f7fd": "Escribe un objetivo y una condición con Done when:, o usa status, pause, resume o cancel."
 }

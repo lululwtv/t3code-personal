@@ -192,7 +192,7 @@ To carry ordered work across turns, send the objective and a way to verify compl
 Done when: the parser and CLI test suites both pass.
 ```
 
-Send `/goal-loop` for status, `/goal-loop pause` to hold the work, `/goal-loop resume` to continue, or `/goal-loop cancel` to end it.
+If you omit the `Done when:` line, the objective itself is the completion condition. Send `/goal-loop` for status, `/goal-loop pause` to hold the work, `/goal-loop resume` to continue, or `/goal-loop cancel` to end it.
 
 ## Context in your message
 

@@ -14,6 +14,8 @@ it("treats goal controls as exact commands and keeps a separate completion condi
   expect(parseGoalLoopCommand("quoted: /goal-loop cancel")).toBeNull();
   expect(parseGoalLoopCommand("/goal-loop")).toEqual({ action: "status" });
   expect(parseGoalLoopCommand("/goal-loop resume")).toEqual({ action: "resume" });
+  expect(parseGoalLoopCommand("/goal-loop Status?")).toEqual({ action: "status" });
+  expect(parseGoalLoopCommand("/GOAL-LOOP Cancel.")).toEqual({ action: "cancel" });
   expect(
     parseGoalLoopCommand("/goal-loop Repair staging\nDone when: Fixture probe passes"),
   ).toEqual({

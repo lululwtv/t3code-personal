@@ -229,6 +229,7 @@ interface ComposerSendInput {
   readonly draftId: DraftId | null;
   readonly draftThread: DraftSessionState | null;
   readonly activeThread: EnvironmentThreadShell | undefined;
+  readonly offersGoalLoop: boolean;
   readonly activeThreadKey: string | null;
   readonly activeThreadBranch: string | null;
   readonly activeProject: EnvironmentProject | null;
@@ -334,6 +335,7 @@ export function useComposerSend(input: ComposerSendInput) {
     draftId,
     draftThread,
     activeThread,
+    offersGoalLoop,
     activeThreadKey,
     activeThreadBranch,
     activeProject,
@@ -1438,7 +1440,9 @@ export function useComposerSend(input: ComposerSendInput) {
         return;
       }
     }
-    const goalAction = parseGoalLoopCommand(outgoingMessageText)?.action;
+    const goalAction = offersGoalLoop
+      ? parseGoalLoopCommand(outgoingMessageText)?.action
+      : undefined;
     const runlessControl =
       goalAction === "status" || goalAction === "pause" || goalAction === "cancel";
     if (sendQueuesBehindSetup) {

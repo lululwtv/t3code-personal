@@ -332,6 +332,10 @@
       "types": "./src/composerTrigger.ts",
       "import": "./src/composerTrigger.ts"
     },
+    "./composerTriggerCopy": {
+      "types": "./src/composerTriggerCopy.ts",
+      "import": "./src/composerTriggerCopy.ts"
+    },
     "./triagePrompt": {
       "types": "./src/triagePrompt.ts",
       "import": "./src/triagePrompt.ts"

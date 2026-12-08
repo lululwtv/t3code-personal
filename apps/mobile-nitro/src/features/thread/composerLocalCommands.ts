@@ -15,6 +15,8 @@ import {
 } from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
 import {
   type ChatAttachment,
+  AuthOrchestrationOperateScope,
+  canControlThreadGoalLoop,
   CommandId,
   MessageId,
   type ModelSelection,
@@ -29,6 +31,7 @@ import { Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
 
 import { useThreadPicks } from "../modelPicker/ModelPicker.tsx";
+import { useEnvironmentScope } from "../../state/server.ts";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { randomUUID, t3Platform } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -62,6 +65,11 @@ export function useComposerLocalCommands(threadRef: ScopedThreadRef, hasThread: 
         : false,
   );
   const config = picks.config;
+  const ownsGoal = useAtomValue(
+    hasThread ? environmentThreadDetails.threadAtom(threadRef) : NO_SHELL,
+    (thread) => thread != null && canControlThreadGoalLoop(thread.projection.thread),
+  );
+  const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
   const provider =
     config?.providers.find((candidate) => candidate.instanceId === picks.selection?.instanceId) ??
     null;
@@ -84,6 +92,7 @@ export function useComposerLocalCommands(threadRef: ScopedThreadRef, hasThread: 
     modelSelection: picks.selection,
     runtimeMode: picks.runtimeMode,
     sideChatUnavailableReason,
+    offersGoalLoop: canOperate && (!hasThread || ownsGoal),
     offersFreshSession:
       hasThread &&
       shell?.latestRun != null &&

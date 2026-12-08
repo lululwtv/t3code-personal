@@ -42,10 +42,11 @@ describe("detectComposerMenuTrigger", () => {
 
 describe("mobile slash commands", () => {
   it("inserts the T3 loop as editable text and keeps the provider's native goal separate", () => {
-    const items = (atMessageStart: boolean) =>
+    const items = (atMessageStart: boolean, offersGoalLoop = true) =>
       buildComposerSlashCommandItems({
         query: "goal",
         atMessageStart,
+        offersGoalLoop,
         hasThread: true,
         selectedProviderStatus: {
           driver: ProviderDriverKind.make("codex"),
@@ -57,6 +58,7 @@ describe("mobile slash commands", () => {
     expect(loop).toMatchObject({ id: "cmd:goal-loop" });
     expect(items(true)).toHaveLength(2);
     expect(items(false)).toEqual([]);
+    expect(items(true, false).map((item) => item.id)).toEqual(["pcmd:goal", "pcmd:goal-loop"]);
     if (!loop) throw new Error("Expected T3's goal loop");
     expect(
       resolveComposerCommandSelection({

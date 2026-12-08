@@ -4,11 +4,12 @@ export type ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "s
 export type ComposerSlashCommand = "model" | "plan" | "default";
 
 export function parseGoalLoopCommand(text: string) {
-  const match = /^\/goal-loop(?:\s+([\s\S]*))?$/.exec(text.trim());
+  const match = /^\/goal-loop(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (!match) return null;
   const body = match[1]?.trim() || "status";
-  if (body === "status" || body === "pause" || body === "cancel" || body === "resume") {
-    return { action: body } as const;
+  const control = body.toLowerCase().replace(/[.!?]$/, "");
+  if (control === "status" || control === "pause" || control === "cancel" || control === "resume") {
+    return { action: control } as const;
   }
   const parts = /^([\s\S]+?)\r?\nDone when:[ \t]*([\s\S]+)$/i.exec(body);
   return {
@@ -22,7 +23,6 @@ export function parseGoalLoopCommand(text: string) {
 export const GOAL_LOOP_COMMAND = {
   command: "goal-loop",
   label: "/goal-loop",
-  description: "<objective> ↵ Done when: <condition> · status | pause | resume | cancel",
 } as const;
 
 export interface ComposerTrigger {

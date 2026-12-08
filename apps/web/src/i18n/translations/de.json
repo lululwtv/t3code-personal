@@ -23172,5 +23172,6 @@
   "a59056a3e0bdca7f": "T3 speichert die Chatsitzungen dieses Anbieters im Datenverzeichnis von T3.",
   "d77f4bedb1f3cffc": "Externen Chatverlauf erlauben",
   "a3cbefabbc35d619": "Diese Instanz kann Chats ausführen und deren Verlauf außerhalb von T3 speichern.",
-  "1b4ad6faa2e0700c": "Chats sind gesperrt, bis du dieser Instanz erlaubst, den Verlauf außerhalb von T3 zu speichern."
+  "1b4ad6faa2e0700c": "Chats sind gesperrt, bis du dieser Instanz erlaubst, den Verlauf außerhalb von T3 zu speichern.",
+  "7d3b54508db7f7fd": "Ziel und Abschlussbedingung mit Done when: eingeben oder status, pause, resume oder cancel verwenden."
 }

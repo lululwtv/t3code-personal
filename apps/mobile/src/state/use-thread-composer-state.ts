@@ -2,7 +2,7 @@ import { useComposerAttachmentActions } from "./use-composer-attachment-actions"
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Effect from "effect/Effect";
 import * as Dialog from "../components/ui/Dialog";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, canControlThreadGoalLoop } from "@t3tools/contracts";
 import { readEnvironmentScope } from "./session";
 import { useAtomValue } from "@effect/atom-react";
 import { compactBeforeSendTokens } from "@t3tools/client-runtime/state/context-window";
@@ -1058,6 +1058,9 @@ export function useThreadComposerState(input: {
 
   return {
     feedbackSubmissions,
+    offersGoalLoop:
+      selectedThreadProjection != null &&
+      canControlThreadGoalLoop(selectedThreadProjection.projection.thread),
     dismissFeedback,
     selectedThreadFeed,
     selectedThreadActivityRun,

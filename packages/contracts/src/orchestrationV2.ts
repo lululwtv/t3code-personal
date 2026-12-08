@@ -700,6 +700,20 @@ export function applyOrchestrationV2ThreadVisit<Thread extends OrchestrationV2Ap
   };
 }
 
+export const canControlThreadGoalLoop = (
+  thread: Pick<
+    OrchestrationV2AppThread,
+    "lineage" | "linkOrigin" | "guestShare" | "delegatedFrom" | "handoff"
+  >,
+): boolean =>
+  thread.lineage.parentThreadId === null &&
+  !thread.lineage.workflowStep &&
+  !thread.lineage.sideChat &&
+  thread.linkOrigin == null &&
+  thread.guestShare == null &&
+  thread.delegatedFrom == null &&
+  thread.handoff == null;
+
 /** A thread another agent drives: a local subagent or a task delegated from a linked environment. */
 export const isDelegatedAppThread = (
   thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom">,

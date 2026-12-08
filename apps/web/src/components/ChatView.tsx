@@ -99,6 +99,7 @@ import {
   type ScopedThreadRef,
   type ThreadId,
   ProviderInteractionMode,
+  canControlThreadGoalLoop,
   resolveIdleCompaction,
   RuntimeMode,
 } from "@t3tools/contracts";
@@ -3222,6 +3223,11 @@ export default function ChatView(props: ChatViewProps) {
   ]);
 
   usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);
+  const offersGoalLoop =
+    !embedded &&
+    canOperateThread &&
+    (isLocalDraftThread ||
+      (serverProjection !== null && canControlThreadGoalLoop(serverProjection.thread)));
   // A delegated task is a remote thread's subagent.
   const isSubagentThread =
     activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
@@ -3344,6 +3350,7 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
   });
   const { onSend, captureDetachedSend } = useComposerSend({
+    offersGoalLoop,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,
@@ -4188,6 +4195,7 @@ export default function ChatView(props: ChatViewProps) {
                                 draftId={draftId}
                                 activeThreadId={activeThreadId}
                                 activeThread={activeThread}
+                                offersGoalLoop={offersGoalLoop}
                                 activeThreadRuns={serverProjection?.runs ?? EMPTY_RUNS}
                                 readPromptHistory={readPromptHistory}
                                 forceExpandedOnMobile={

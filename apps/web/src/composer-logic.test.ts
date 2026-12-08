@@ -7,6 +7,7 @@ import {
 } from "@t3tools/shared/keybindings";
 import { describe, expect, it } from "vite-plus/test";
 import { GOAL_LOOP_COMMAND } from "@t3tools/shared/composerTrigger";
+import { goalLoopCommandHelp } from "@t3tools/shared/composerTriggerCopy";
 import {
   searchSlashCommandItems,
   slashCommandItemsForPromptPosition,
@@ -22,7 +23,12 @@ import {
 } from "./composer-logic";
 
 it("finds the T3 goal-loop command only at the start of a composer message", () => {
-  const loop = { id: "slash:goal-loop", type: "slash-command", ...GOAL_LOOP_COMMAND } as const;
+  const loop = {
+    id: "slash:goal-loop",
+    type: "slash-command",
+    ...GOAL_LOOP_COMMAND,
+    description: goalLoopCommandHelp(),
+  } as const;
   expect(searchSlashCommandItems(slashCommandItemsForPromptPosition([loop], true), "goal")).toEqual(
     [loop],
   );

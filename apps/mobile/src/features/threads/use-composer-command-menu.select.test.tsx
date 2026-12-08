@@ -39,6 +39,7 @@ it.each([
       projectCwd: null,
       selectedProviderStatus: null,
       hasThread: true,
+      offersGoalLoop: true,
       hasCompactableConversation: false,
       onChangeDraftMessage,
       onOpenModelPicker,

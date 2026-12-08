@@ -22812,5 +22812,6 @@
   "a59056a3e0bdca7f": "T3 stores this provider’s chat sessions in its data directory.",
   "d77f4bedb1f3cffc": "Allow external chat history",
   "a3cbefabbc35d619": "This instance can run chats and store history outside T3.",
-  "1b4ad6faa2e0700c": "Chats are blocked until you allow this instance to store history outside T3."
+  "1b4ad6faa2e0700c": "Chats are blocked until you allow this instance to store history outside T3.",
+  "7d3b54508db7f7fd": "Enter an objective and a Done when: condition, or use status, pause, resume, or cancel."
 }

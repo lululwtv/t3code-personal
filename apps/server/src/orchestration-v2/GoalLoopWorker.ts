@@ -1,5 +1,7 @@
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { CommandId, type ThreadId } from "@t3tools/contracts";
+import type * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -14,8 +16,9 @@ export const layer = Layer.effectDiscard(
     const random = yield* SecureRandom.SecureRandom;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const scheduler = yield* Scheduler.Scheduler;
-    const changed = new Set<ThreadId>();
-    let startup = true;
+    // The unscoped initial sweep recovers outcomes committed before the restart.
+    const changed = new Set<ThreadId | undefined>([undefined]);
+    const retries = new Map<ThreadId | undefined, { at: number; delay: number }>();
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) =>
         Effect.sync(() => {
@@ -37,32 +40,35 @@ export const layer = Layer.effectDiscard(
     yield* scheduler.register(
       "goal-loop",
       Effect.gen(function* () {
-        // The first pass catches terminal outcomes committed before a server restart.
-        const ids = startup ? [undefined] : [...changed];
-        changed.clear();
-        let retryStartup = false;
+        if (changed.size === 0) return;
+        const now = yield* Clock.currentTimeMillis;
+        const ids = [...changed].filter((id) => (retries.get(id)?.at ?? 0) <= now);
+        for (const id of ids) changed.delete(id);
+        const retry = (id: ThreadId | undefined, cause: Cause.Cause<unknown>) => {
+          const delay = Math.min((retries.get(id)?.delay ?? 5_000) * 2, 300_000);
+          retries.set(id, { at: now + delay, delay });
+          changed.add(id);
+          return Effect.logWarning("Goal recovery reconciliation failed", { threadId: id, cause });
+        };
         for (const id of ids) {
           const reconcile = Effect.gen(function* () {
             for (const candidate of yield* projections.getGoalLoopCandidates(id)) {
-              yield* engine.dispatch({
+              const dispatch = engine.dispatch({
                 type: "thread.goal-loop.sync",
                 commandId: CommandId.make(`server:goal-loop:${yield* random.uuidV4()}`),
                 ...candidate,
               });
+              // One thread's failure must not prevent recovery of the others at startup.
+              yield* id === undefined
+                ? dispatch.pipe(Effect.catchCause((cause) => retry(candidate.threadId, cause)))
+                : dispatch;
             }
           });
           yield* reconcile.pipe(
-            Effect.catchCause((cause) => {
-              if (id === undefined) retryStartup = true;
-              else changed.add(id);
-              return Effect.logWarning("Goal recovery reconciliation failed", {
-                threadId: id,
-                cause,
-              });
-            }),
+            Effect.tap(() => Effect.sync(() => retries.delete(id))),
+            Effect.catchCause((cause) => retry(id, cause)),
           );
         }
-        startup = retryStartup;
       }),
     );
   }),

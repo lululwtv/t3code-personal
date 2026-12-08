@@ -4429,15 +4429,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     () =>
       Effect.gen(function* () {
         const { engine, threadId, message, start, finish } = yield* goalFixture("cancel");
-        const forged = yield* engine
-          .dispatch({
-            ...start,
-            commandId: CommandId.make("agent-goal"),
-            createdBy: "agent",
-            creationSource: "mcp",
-          })
-          .pipe(Effect.flip);
-        assert.instanceOf(forged, Orchestrator.OrchestratorDispatchError);
         yield* engine.dispatch(start);
         const first = yield* engine.getThreadProjection(threadId);
         assert.equal(first.thread.goalLoop?.condition, "The staging check passes.");
@@ -4525,6 +4516,145 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
         assert.equal((yield* read).thread.goalLoop?.status, number === 1 ? "waiting" : "active");
       }
+    }),
+  );
+
+  it.effect.each(["stop", "interrupt"] as const)(
+    "pauses the active goal on an explicit %s",
+    (kind) =>
+      Effect.gen(function* () {
+        const { engine, start, threadId, read, sync } = yield* goalFixture(`explicit-${kind}`);
+        yield* engine.dispatch(start);
+        const run = (yield* read).runs[0]!;
+        const commandId = CommandId.make(`stop-goal-${kind}`);
+        if (kind === "stop") yield* engine.dispatch({ type: "thread.stop", commandId, threadId });
+        else {
+          const service = yield* ThreadManagementService.ThreadManagementService;
+          yield* service.interruptThread({
+            projectId: ProjectId.make("goal-loop-project"),
+            threadId,
+            runId: run.id,
+            commandId,
+          });
+        }
+        yield* sync(run, `after-${kind}`);
+        const after = yield* read;
+        assert.equal(after.thread.goalLoop?.status, "paused");
+        assert.lengthOf(after.runs, 1);
+      }),
+  );
+
+  it.effect("keeps a removed queued message from hiding a finished goal run", () =>
+    Effect.gen(function* () {
+      const { engine, start, threadId, message, read, sync, finish } =
+        yield* goalFixture("removed-queue");
+      yield* engine.dispatch(start);
+      const owner = (yield* read).runs[0]!;
+      yield* engine.dispatch({
+        ...message("unrelated-queue", "Follow-up for later"),
+        dispatchMode: { type: "queue_after_active" },
+      });
+      const removed = (yield* read).runs.at(-1)!;
+      yield* engine.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make("remove-unrelated"),
+        threadId,
+        runId: removed.id,
+      });
+      yield* finish(owner);
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      assert.deepEqual(yield* store.getGoalLoopCandidates(threadId), [
+        { threadId, runId: owner.id, goalId: start.messageId },
+      ]);
+      yield* sync(owner, "after-removed-queue");
+      assert.equal((yield* read).thread.goalLoop?.lastHandledRunId, owner.id);
+    }),
+  );
+
+  it.effect(
+    "uses one pending restart continuation for a crashed goal and verifies its receipt",
+    () =>
+      Effect.gen(function* () {
+        const { engine, start, threadId, read, sync, finish } =
+          yield* goalFixture("crash-recovery");
+        yield* engine.dispatch(start);
+        const owner = (yield* read).runs[0]!;
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const crash = CommandId.make("synthetic-server-restart");
+        yield* sink.writeWithEffects({
+          commandId: crash,
+          events: [
+            {
+              type: "run.updated",
+              id: EventId.make("crash-cancel"),
+              threadId,
+              runId: owner.id,
+              occurredAt: now,
+              payload: { ...owner, startedAt: now, status: "cancelled", completedAt: now },
+            },
+          ],
+          effects: [
+            {
+              id: `effect:restart-continuation:${owner.id}`,
+              commandId: crash,
+              threadId,
+              request: { type: "provider-runtime.continue", sourceRunId: owner.id },
+            },
+          ],
+        });
+        yield* sync(owner, "after-crash-before-native-recovery");
+        assert.lengthOf((yield* read).runs, 1);
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        // Stop after the real restart delivery; the test supplies the resumed provider's result.
+        for (let attempt = 0; attempt < 16 && (yield* read).runs.length === 1; attempt++) {
+          if (!(yield* worker.runOnce())) break;
+        }
+        const restored = yield* read;
+        const continuation = restored.runs.at(-1)!;
+        assert.equal(continuation.restartContinuationOfRunId, owner.id);
+        assert.lengthOf(restored.runs, 2);
+        assert.include(
+          restored.messages.find((row) => row.id === continuation.userMessageId)?.text,
+          "The staging check passes.",
+        );
+        const evidence = "staging fixture: verified after restart";
+        yield* finish(
+          continuation,
+          { action: "complete", detail: "The staging check passes.", evidence },
+          evidence,
+        );
+        yield* sync(continuation, "after-restarted-run");
+        const done = yield* read;
+        assert.equal(done.thread.goalLoop?.status, "complete");
+        assert.lengthOf(done.runs, 2);
+      }),
+  );
+
+  it.effect("delivers a slash-looking first task message as ordinary agent input", () =>
+    Effect.gen(function* () {
+      const { engine, start } = yield* goalFixture("agent-start");
+      const threadId = ThreadId.make("agent-start-literal");
+      yield* engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-with-agent-literal"),
+        threadId,
+        projectId: ProjectId.make("goal-loop-project"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        title: "Agent fixture",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        initialMessage: { messageId: start.messageId, text: start.text, attachments: [] },
+      });
+      const projection = yield* engine.getThreadProjection(threadId);
+      assert.isUndefined(projection.thread.goalLoop);
+      assert.lengthOf(projection.runs, 1);
+      assert.equal(projection.messages[0]?.text, start.text);
+      assert.equal(projection.messages[0]?.createdBy, "agent");
     }),
   );
 
@@ -4647,10 +4777,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         creationSource: "mcp" as const,
         senderThreadId: held.thread.id,
       };
-      assert.instanceOf(
-        yield* engine.dispatch(selfResume).pipe(Effect.flip),
-        Orchestrator.OrchestratorDispatchError,
-      );
+      yield* engine.dispatch(selfResume);
+      const ordinary = yield* read;
+      const sent = ordinary.messages.find((entry) => entry.id === selfResume.messageId);
+      assert.equal(sent?.text, "/goal-loop resume");
+      assert.equal(sent?.senderThreadId, held.thread.id);
+      assert.equal(sent?.createdBy, "agent");
+      assert.equal(ordinary.thread.goalLoop?.status, "needs_user");
+      yield* finish(ordinary.runs.at(-1)!);
       yield* engine.dispatch(message("owner-resume", "/goal-loop resume"));
       const resumed = yield* read;
       assert.equal(resumed.thread.goalLoop?.status, "active");

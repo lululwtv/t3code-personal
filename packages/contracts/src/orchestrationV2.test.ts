@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 
 import {
   EnvironmentId,
+  GuestShareId,
   MessageId,
   NodeId,
   PlanId,
@@ -16,6 +17,7 @@ import {
 } from "./index.ts";
 import {
   latestProviderTurnForAttempt,
+  canControlThreadGoalLoop,
   repositoryRewindCheckpoint,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
@@ -28,6 +30,37 @@ import {
   OrchestrationV2TurnItemJson,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
+
+it("offers a goal loop only to an owning local root chat", () => {
+  const rootThreadId = ThreadId.make("local-root");
+  const lineage = { rootThreadId, parentThreadId: null, relationshipToParent: null };
+  const environmentId = EnvironmentId.make("fixture-peer");
+  expect(canControlThreadGoalLoop({ lineage })).toBe(true);
+  const excluded: Parameters<typeof canControlThreadGoalLoop>[0][] = [
+    { lineage: { ...lineage, parentThreadId: rootThreadId, relationshipToParent: "subagent" } },
+    { lineage: { ...lineage, parentThreadId: rootThreadId, relationshipToParent: "fork" } },
+    { lineage: { ...lineage, workflowStep: true } },
+    { lineage: { ...lineage, sideChat: true } },
+    { lineage, linkOrigin: { sessionId: "fixture-link", label: "Fixture peer", adopted: true } },
+    { lineage, delegatedFrom: { threadId: rootThreadId, environmentId, title: "Fixture task" } },
+    {
+      lineage,
+      handoff: { state: "pending", handoffId: "fixture", environmentId, label: "Fixture" },
+    },
+    {
+      lineage,
+      guestShare: {
+        id: GuestShareId.make("fixture"),
+        host: "fixture.invalid",
+        createdAt: "2026-01-01T00:00:00Z",
+        expiresAt: "2026-01-02T00:00:00Z",
+        guestName: null,
+        messages: [],
+      },
+    },
+  ];
+  for (const thread of excluded) expect(canControlThreadGoalLoop(thread)).toBe(false);
+});
 
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 
