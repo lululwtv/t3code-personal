@@ -1952,6 +1952,15 @@ export function createServerEnvironmentAtoms<R, E>(
 
   return {
     configValueAtom,
+    harnessPrompt: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:harness-prompt",
+      tag: WS_METHODS.serverHarnessPrompt,
+    }),
+    updateHarnessPrompt: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:update-harness-prompt",
+      tag: WS_METHODS.serverHarnessPrompt,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     runStorageCleanup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:run-storage-cleanup",
       tag: WS_METHODS.serverRunStorageCleanup,

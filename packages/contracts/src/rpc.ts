@@ -653,6 +653,7 @@ export const WS_METHODS = {
   peerLinksPairClient: "peerLinks.pairClient",
   peerLinksPairLink: "peerLinks.pairLink",
   serverGetSettings: "server.getSettings",
+  serverHarnessPrompt: "server.harnessPrompt",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverCheckSecretSource: "server.checkSecretSource",
@@ -1147,6 +1148,29 @@ const WsServerGetSettingsRpc = Rpc.make(WS_METHODS.serverGetSettings, {
   payload: Schema.Struct({}),
   success: ServerSettings,
   error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+export const MAX_HARNESS_PROMPT_BYTES = 64 * 1024;
+
+export class HarnessPromptError extends Schema.TaggedError<HarnessPromptError>()(
+  "HarnessPromptError",
+  { message: Schema.String },
+) {}
+
+const WsServerHarnessPromptRpc = Rpc.make(WS_METHODS.serverHarnessPrompt, {
+  payload: Schema.Union([
+    Schema.Struct({ action: Schema.Literal("read") }),
+    Schema.Struct({
+      action: Schema.Literal("save"),
+      text: Schema.String.check(Schema.isMaxLength(MAX_HARNESS_PROMPT_BYTES)),
+    }),
+    Schema.Struct({ action: Schema.Literal("reset") }),
+  ]),
+  success: Schema.Struct({
+    defaultText: Schema.String,
+    customText: Schema.NullOr(Schema.String),
+  }),
+  error: Schema.Union([HarnessPromptError, EnvironmentAuthorizationError]),
 });
 
 const WsServerUpdateSettingsRpc = Rpc.make(WS_METHODS.serverUpdateSettings, {
@@ -2734,6 +2758,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetStorageCleanupReportRpc,
   WsServerGetDatabaseStorageRpc,
   WsServerGetSettingsRpc,
+  WsServerHarnessPromptRpc,
   WsServerReclaimDatabaseSpaceRpc,
   WsServerUpdateSettingsRpc,
   WsPeerLinksListRpc,
