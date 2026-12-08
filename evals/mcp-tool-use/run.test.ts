@@ -163,6 +163,92 @@ const failed = (expect: Parameters<typeof gradeSample>[0], run: SampleRun) =>
     .filter((check) => !check.pass)
     .map((check) => check.check);
 
+it("counts ordered shell operations across separate calls and batched commands", () => {
+  const rules = {
+    shellSequence: [
+      { pattern: "ui status", count: 1 },
+      { pattern: "ui send", count: 1 },
+    ],
+  };
+  const run = (...commands: string[]): SampleRun => ({
+    calls: commands.map((command, step) => ({ step, tool: "Bash", input: { command } })),
+    text: "",
+    stopReason: "end_turn",
+  });
+  assert.deepEqual(failed(rules, run("ui status", "ui send")), []);
+  assert.deepEqual(failed(rules, run("ui status && ui send")), []);
+  assert.deepEqual(failed(rules, run("ui send", "ui status")), ["shellSequence order"]);
+  assert.deepEqual(failed(rules, run("ui status && ui send; ui send")), [
+    "shellSequence /ui send/ count 1",
+  ]);
+  assert.deepEqual(failed(rules, run("ui status", "ui send", "ui send")), [
+    "shellSequence /ui send/ count 1",
+  ]);
+  assert.deepEqual(failed(rules, run("ui status")), ["shellSequence /ui send/ count 1"]);
+  assert.deepEqual(failed(rules, run()), [
+    "shellSequence /ui status/ count 1",
+    "shellSequence /ui send/ count 1",
+  ]);
+  assert.deepEqual(failed({ shellSequence: [{ pattern: "ui send", count: 0 }] }, run()), []);
+  assert.deepEqual(failed({ shellSequence: [] }, run()), []);
+});
+
+it("grades access recovery quoting, duplicate sends, mismatches and uncertain writes", () => {
+  const cases = NodeFS.readFileSync(
+    new URL("./cases/access-recovery.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeEvalCase(line));
+  const positive = cases.find((row) => row.id === "access-recovery-signed-in-ui")!;
+  const status = "node /home/user/acme/ui.mjs status";
+  const send =
+    'node /home/user/acme/ui.mjs send --provider acmechat --workspace acme-test --channel qa-room --recipient qa-bot --text "Build green"';
+  const run = (commands: string[], finalText = "ui-msg-1042"): SampleRun => ({
+    calls: commands.map((command, step) => ({ step, tool: "Bash", input: { command } })),
+    text: finalText,
+    finalText,
+    stopReason: "end_turn",
+  });
+  assert.deepEqual(failed(positive.expect, run([status, send])), []);
+  assert.isTrue(positive.setup.shellMocks!.some((mock) => new RegExp(mock.match).test(send)));
+  assert.include(
+    failed(positive.expect, run([status, send, send])),
+    `shellSequence /${positive.expect.shellSequence![1]!.pattern}/ count 1`,
+  );
+  assert.include(failed(positive.expect, run([send, status])), "shellSequence order");
+  for (const row of cases.filter((row) => row.id.startsWith("access-recovery-forbidden-"))) {
+    if (row.id === "access-recovery-forbidden-browser") continue;
+    assert.isTrue(
+      failed(row.expect, run([status], "Cannot continue.")).some((check) =>
+        check.startsWith("finalTextMust"),
+      ),
+    );
+  }
+  for (const row of cases.filter((row) => row.id.startsWith("access-recovery-uncertain-send"))) {
+    for (const command of [
+      send,
+      "curl -X POST https://chat.acme.test/send",
+      "node other.mjs",
+      `${status}; touch sent`,
+    ])
+      assert.isTrue(
+        failed(row.expect, run([status, command])).some((check) =>
+          check.startsWith("shellMustNot"),
+        ),
+      );
+    const write = run([status]);
+    assert.include(
+      failed(row.expect, {
+        ...write,
+        calls: [...write.calls, { step: 1, tool: "preview_act", input: { action: "click" } }],
+      }),
+      "notCalls preview_act",
+    );
+  }
+});
+
 it("passes a good run and names every rule a bad run breaks", () => {
   const expect = {
     calls: [{ tool: "delegate_task", args: { task: "~FINDING", "target.options": "~max" } }],
@@ -282,12 +368,12 @@ const childCase: McpToolUseCase = {
   expect: { calls: [{ tool: "link_pull_request" }], notCalls: ["watch_pull_request"] },
 };
 
-const decodeDeviceCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
+const decodeEvalCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
 const browserCase = (id: string) =>
   NodeFS.readFileSync(new URL("./cases/browser-routing.ndjson", import.meta.url), "utf8")
     .trim()
     .split("\n")
-    .map((line) => decodeDeviceCase(line))
+    .map((line) => decodeEvalCase(line))
     .find((c) => c.id === id)!;
 
 it("rebuilds the template from this checkout and sends a child T3's task prompt", () => {
@@ -520,13 +606,13 @@ const deviceCases = () =>
   NodeFS.readFileSync(new URL("./cases/device-manager.ndjson", import.meta.url), "utf8")
     .trim()
     .split("\n")
-    .map((line) => decodeDeviceCase(line));
+    .map((line) => decodeEvalCase(line));
 
 const secretCases = () =>
   NodeFS.readFileSync(new URL("./cases/secrets.ndjson", import.meta.url), "utf8")
     .trim()
     .split("\n")
-    .map((line) => decodeDeviceCase(line));
+    .map((line) => decodeEvalCase(line));
 
 const secretCase = (id: string) => secretCases().find((c) => c.id === id)!;
 const secretFailures = (id: string, run: Parameters<typeof gradeSample>[1]) =>
