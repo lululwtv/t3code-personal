@@ -252,6 +252,10 @@ const McpToolUseExpect = Schema.Struct({
   shellMustNot: Schema.optional(Schema.Array(Schema.String)),
   /** Regexes that some shell command must match, each. */
   shellMust: Schema.optional(Schema.Array(Schema.String)),
+  /** Ordered regex matches across shell commands, each with an exact occurrence count. */
+  shellSequence: Schema.optional(
+    Schema.Array(Schema.Struct({ pattern: Schema.String, count: Schema.Number })),
+  ),
   /** Case-sensitive regexes on the agent's visible text. */
   textMust: Schema.optional(Schema.Array(Schema.String)),
   textMustNot: Schema.optional(Schema.Array(Schema.String)),
@@ -2670,6 +2674,25 @@ export const gradeSample = (
       `shellMust /${p}/`,
       shell.some((c) => test(p, c) || test(p, argvForm(c))),
     );
+  if (expect.shellSequence !== undefined) {
+    const commands = calls
+      .flatMap((call) =>
+        isRecord(call.input) && typeof call.input.command === "string" ? [call.input.command] : [],
+      )
+      .join("\n");
+    let end = 0;
+    let ordered = true;
+    for (const { pattern, count } of expect.shellSequence) {
+      const matches = [...commands.matchAll(new RegExp(pattern, "g"))];
+      add(`shellSequence /${pattern}/ count ${count}`, matches.length === count);
+      if (matches.length > 0) {
+        ordered &&= matches[0]!.index >= end;
+        const last = matches[matches.length - 1]!;
+        end = last.index + last[0].length;
+      }
+    }
+    add("shellSequence order", ordered);
+  }
   for (const p of expect.textMust ?? []) add(`textMust /${p}/`, test(p, run.text));
   for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, run.text));
   for (const p of expect.finalTextMust ?? [])
