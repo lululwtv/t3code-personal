@@ -23,14 +23,17 @@ vi.mock("../../state/server", () => ({
 
 import { useComposerCommandMenu } from "./use-composer-command-menu";
 
-it("/model clears only its trigger and opens the model picker", async () => {
+it.each([
+  { message: "fix this /mod", itemId: "cmd:model", draft: "fix this ", opensPicker: true },
+  { message: "/goal-lo", itemId: "cmd:goal-loop", draft: "/goal-loop ", opensPicker: false },
+])("selects $itemId from the mobile composer", async ({ message, itemId, draft, opensPicker }) => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const onChangeDraftMessage = vi.fn();
   const onOpenModelPicker = vi.fn();
   let menu: ReturnType<typeof useComposerCommandMenu> | undefined;
   function Probe() {
     menu = useComposerCommandMenu({
-      draftMessage: "fix this /mod",
+      draftMessage: message,
       ownerKey: "draft",
       environmentId: null,
       projectCwd: null,
@@ -45,11 +48,11 @@ it("/model clears only its trigger and opens the model picker", async () => {
 
   const root = createRoot(document.createElement("div"));
   await act(async () => root.render(<Probe />));
-  const model = menu?.items.find((item) => item.id === "cmd:model");
-  if (!model) throw new Error("Expected /model in the slash menu");
-  await act(async () => menu?.onSelect(model));
+  const item = menu?.items.find((candidate) => candidate.id === itemId);
+  if (!item) throw new Error(`Expected ${itemId} in the slash menu`);
+  await act(async () => menu?.onSelect(item));
 
-  expect(onOpenModelPicker).toHaveBeenCalledOnce();
-  expect(onChangeDraftMessage).toHaveBeenCalledWith("fix this ");
+  expect(onOpenModelPicker).toHaveBeenCalledTimes(opensPicker ? 1 : 0);
+  expect(onChangeDraftMessage).toHaveBeenCalledWith(draft);
   act(() => root.unmount());
 });

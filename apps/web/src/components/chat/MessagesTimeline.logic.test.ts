@@ -37,6 +37,87 @@ import {
 } from "./MessagesTimeline.logic";
 
 describe("deriveMessagesTimelineRows", () => {
+  it.each([false, true])(
+    "shows runless goal controls and replies with prior history=%s",
+    (withHistory) => {
+      const fixture = makeStreamingTimelineFixture();
+      const history = withHistory ? fixture.visibleTurnItems.slice(0, 2) : [];
+      const prompt = fixture.visibleTurnItems[0]!.item;
+      if (prompt.type !== "user_message") throw new Error("Expected a stored user prompt");
+      const at = DateTime.makeUnsafe(fixture.time(10));
+      const base = {
+        ...prompt,
+        runId: withHistory ? prompt.runId : null,
+        ordinal: 10,
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+      };
+      const text = "/goal-loop status";
+      const summary = "This chat has no goal loop.";
+      const promptId = MessageId.make("goal-status-command");
+      const resultId = TurnItemId.make(
+        "turn-item:goal-note:message:goal-loop-status:goal-status-command",
+      );
+      const items: OrchestrationV2TurnItem[] = [
+        {
+          ...base,
+          id: TurnItemId.make("turn-item:message:goal-status-command"),
+          type: "user_message",
+          messageId: promptId,
+          text,
+          attachments: [],
+          inputIntent: "turn_start",
+          createdBy: "user",
+          creationSource: "web",
+        },
+        {
+          ...base,
+          id: resultId,
+          ordinal: 11,
+          type: "notification",
+          source: { kind: "system" },
+          outcome: "updated",
+          summary,
+        },
+      ];
+      const entries = deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          ...history,
+          ...items.map((item, index) => ({
+            position: history.length + index,
+            visibility: "local" as const,
+            sourceThreadId: fixture.threadId,
+            sourceItemId: item.id,
+            item,
+          })),
+        ],
+        optimisticMessages: [],
+      });
+      const rows = deriveMessagesTimelineRows({
+        timelineEntries: entries,
+        isWorking: false,
+        latestRun: null,
+        activeTurnStartedAt: null,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      });
+      expect(rows).toContainEqual(
+        expect.objectContaining({
+          kind: "message",
+          message: expect.objectContaining({ id: promptId, text }),
+        }),
+      );
+      expect(rows).toContainEqual(
+        expect.objectContaining({
+          kind: "work",
+          groupedEntries: [expect.objectContaining({ id: resultId, label: summary })],
+        }),
+      );
+      expect(rows.some((row) => row.kind === "working")).toBe(false);
+    },
+  );
+
   it.each(["waiting"] as const)(
     "groups approval and user-input requests with commands without expanding them when %s",
     (status) => {

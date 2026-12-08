@@ -49,6 +49,7 @@ import {
 import {
   type ComposerTrigger,
   type ComposerTriggerKind,
+  GOAL_LOOP_COMMAND,
   serializeComposerFileLink,
 } from "@t3tools/shared/composerTrigger";
 import { sanitizeComposerContextLabel } from "@t3tools/shared/composerContextReferences";
@@ -107,9 +108,9 @@ type CommandItem =
     }
   | {
       readonly id: string;
-      /** T3's own commands, which the composer runs rather than sends. */
+      /** T3's own commands, including text inserted for the user to send. */
       readonly type: "command";
-      readonly command: "side" | "btw" | "clear" | "usage";
+      readonly command: "side" | "btw" | "clear" | "usage" | "goal-loop";
       readonly label: string;
       readonly description: string;
     }
@@ -269,7 +270,10 @@ function slashItems(input: {
     : [];
   const skills = input.provider ? resolveProviderSkillsForCwd(input.provider, input.cwd) : [];
   const visibleSkills = getProviderSkillsForSlashMenu(skills, true);
-  const local = (command: "side" | "btw" | "clear" | "usage", description: string) => {
+  const local = (
+    command: Extract<CommandItem, { type: "command" }>["command"],
+    description: string,
+  ) => {
     if (command.includes(query)) {
       items.push({
         id: `cmd:${command}`,
@@ -281,6 +285,9 @@ function slashItems(input: {
     }
   };
   // Providers expand commands only at the start of a message, and T3's own run only there too.
+  if (input.trigger.rangeStart === 0) {
+    local(GOAL_LOOP_COMMAND.command, GOAL_LOOP_COMMAND.description);
+  }
   if (input.trigger.rangeStart === 0 && input.local.sideChatUnavailableReason === null) {
     local("side", resolve(msg("Ask a side question in a new side chat")));
     local("btw", resolve(msg("Same as /side")));
@@ -295,6 +302,7 @@ function slashItems(input: {
     );
     for (const command of commands) {
       if (!command.name.toLowerCase().includes(query)) continue;
+      if (command.name === GOAL_LOOP_COMMAND.command) continue;
       if (command.name === "clear" && input.local.offersFreshSession) continue;
       // Opens the Usage tab; sent as text, the provider would not know it.
       if (command.name === USAGE_LIMITS_COMMAND.name) {
@@ -427,7 +435,7 @@ function modelItems(
 function replacementFor(item: CommandItem): string {
   switch (item.type) {
     case "command":
-      return item.command === "side" || item.command === "btw" ? `/${item.command} ` : "";
+      return item.command === "usage" || item.command === "clear" ? "" : `/${item.command} `;
     case "thread":
     case "environment":
     case "pull-request":

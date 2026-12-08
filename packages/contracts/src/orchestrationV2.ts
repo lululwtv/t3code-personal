@@ -493,6 +493,31 @@ export const OrchestrationV2ProviderCapabilities = Schema.Struct({
 });
 export type OrchestrationV2ProviderCapabilities = typeof OrchestrationV2ProviderCapabilities.Type;
 
+export const OrchestrationV2GoalLoopReport = Schema.Struct({
+  action: Schema.Literals(["progress", "wait", "needs_user", "complete"]),
+  detail: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
+  waitFor: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1_024))),
+  evidence: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_000))),
+});
+export type OrchestrationV2GoalLoopReport = typeof OrchestrationV2GoalLoopReport.Type;
+
+export const OrchestrationV2GoalLoop = Schema.Struct({
+  id: MessageId,
+  objective: TrimmedNonEmptyString,
+  condition: TrimmedNonEmptyString,
+  status: Schema.Literals(["active", "waiting", "needs_user", "paused", "cancelled", "complete"]),
+  attempts: NonNegativeInt,
+  repeated: NonNegativeInt,
+  lastOutcome: Schema.NullOr(Schema.String),
+  lastHandledRunId: Schema.NullOr(RunId),
+  detail: Schema.NullOr(Schema.String),
+  reportRunId: Schema.NullOr(RunId),
+  evidenceSince: Schema.optional(Schema.DateTimeUtc),
+  waitFor: Schema.optional(Schema.String),
+  evidence: Schema.optional(Schema.String),
+});
+export type OrchestrationV2GoalLoop = typeof OrchestrationV2GoalLoop.Type;
+
 export const OrchestrationV2LimitRecovery = Schema.Struct({
   requestId: Schema.optional(CommandId),
   runId: RunId,
@@ -610,6 +635,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
+  goalLoop: Schema.optional(OrchestrationV2GoalLoop),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2948,6 +2974,12 @@ export type OrchestrationV2StoredEvent = typeof OrchestrationV2StoredEvent.Type;
 
 export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((fields) => ({
   ...fields,
+  goalLoop: Schema.optional(
+    OrchestrationV2GoalLoop.mapFields((goal) => ({
+      ...goal,
+      evidenceSince: Schema.optional(Schema.DateTimeUtcFromString),
+    })),
+  ),
   createdAt: Schema.DateTimeUtcFromString,
   updatedAt: Schema.DateTimeUtcFromString,
   archivedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -4176,6 +4208,13 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("thread.goal-loop.sync"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    goalId: MessageId,
+    runId: RunId,
+  }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),

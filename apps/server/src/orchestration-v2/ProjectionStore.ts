@@ -799,6 +799,18 @@ export interface ProjectionStoreV2Shape {
   readonly findThread: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2AppThread | null, ProjectionStoreV2Error>;
+  readonly hasGoalLoopSchedule: (
+    threadId: ThreadId,
+    scheduleId: string,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  readonly getGoalLoopCandidates: (threadId?: ThreadId) => Effect.Effect<
+    ReadonlyArray<{
+      readonly threadId: ThreadId;
+      readonly runId: RunId;
+      readonly goalId: MessageId;
+    }>,
+    ProjectionStoreV2Error
+  >;
   readonly getLimitRecoveryCandidates: (options: {
     readonly now: DateTime.Utc;
     readonly autoResume: boolean;
@@ -5998,6 +6010,32 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ),
     );
 
+    const hasGoalLoopSchedule = (threadId: ThreadId, scheduleId: string) =>
+      sql`SELECT 1 FROM scheduled_tasks WHERE task_id = ${scheduleId} AND thread_id = ${threadId}
+          AND enabled = 1 AND thread_mode IN ('continue','fresh_session')
+          AND (next_run_at IS NOT NULL OR json_extract(schedule_json, '$.type') = 'webhook') LIMIT 1`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      );
+
+    const getGoalLoopCandidates = (threadId?: ThreadId) =>
+      sql<{ readonly threadId: ThreadId; readonly runId: RunId; readonly goalId: MessageId }>`
+        SELECT t.thread_id AS threadId, r.run_id AS runId, json_extract(t.payload_json, '$.goalLoop.id') AS goalId
+        FROM orchestration_v2_projection_threads t
+        JOIN orchestration_v2_projection_runs r ON r.run_id = (
+          SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id = t.thread_id
+          ORDER BY ordinal DESC LIMIT 1
+        )
+        WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+        ${threadId === undefined ? sql`` : sql`AND t.thread_id = ${threadId}`}
+          AND json_extract(t.payload_json, '$.goalLoop.status') = 'active'
+          AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+          AND json_extract(t.payload_json, '$.goalLoop.lastHandledRunId') IS NOT r.run_id
+          AND r.status IN ('completed', 'failed')
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs busy
+            WHERE busy.thread_id = t.thread_id AND busy.status IN ('queued','preparing','starting','running','waiting'))
+      `.pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
+
     const getLimitRecoveryCandidates = Effect.fn("ProjectionStore.getLimitRecoveryCandidates")(
       function* (options: Parameters<ProjectionStoreV2Shape["getLimitRecoveryCandidates"]>[0]) {
         const rows = yield* sql<{
@@ -10962,6 +11000,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               AND json_extract(t.payload_json, '$.archivedAt') IS NULL
               AND json_extract(t.payload_json, '$.settledOverride') IS NULL
               AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
+              AND COALESCE(json_extract(t.payload_json, '$.goalLoop.status'), '') NOT IN ('active','waiting','needs_user')
               AND json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL
               AND (
                 json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
@@ -12204,6 +12243,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPlan: readOnReader(getPlan),
       getProviderControlContext: readOnReader(getProviderControlContext),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
+      getGoalLoopCandidates: readOnReader(getGoalLoopCandidates),
+      hasGoalLoopSchedule: readOnReader(hasGoalLoopSchedule),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
       getUnreadableThreadIds: readOnReader(getUnreadableThreadIds),

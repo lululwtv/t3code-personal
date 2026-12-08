@@ -150,6 +150,7 @@ import {
   resolveMessageDispatchIntent,
 } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
+import * as GoalLoop from "./GoalLoop.ts";
 import {
   ContextHandoffServiceV2,
   readForkHistoryItems,
@@ -723,6 +724,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.visit":
     case "thread.mark-unread":
     case "thread.metadata.update":
+    case "thread.goal-loop.sync":
     case "thread.pull-request.link":
     case "thread.pull-request.unlink":
     case "thread.pull-request-link.sync":
@@ -4963,6 +4965,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           turnItemStatuses: ["pending", "running", "waiting"],
         },
       );
+      const goal = projection.thread.goalLoop;
+      if (
+        command.onlyIfUnwatched &&
+        goal &&
+        ["active", "waiting", "needs_user"].includes(goal.status)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            "The owning chat has an unfinished goal. Record completion, or let the user pause or cancel it before settlement.",
+        });
+      }
       if (
         command.onlyIfUnwatched &&
         threadPullRequestsOf(projection.thread).some((link) => link.watch !== undefined)
@@ -5416,6 +5431,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.archive":
           return {
             ...thread,
+            ...(thread.goalLoop &&
+              ["active", "waiting", "needs_user"].includes(thread.goalLoop.status) && {
+                goalLoop: { ...thread.goalLoop, status: "paused" as const },
+              }),
             archivedAt: now,
             titleRegeneration: null,
             guestShare: null,
@@ -5430,6 +5449,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             thread.settledOverride === "settled" && thread.settledAt !== null && !wasPinned;
           return {
             ...thread,
+            ...(thread.goalLoop &&
+              ["active", "waiting", "needs_user"].includes(thread.goalLoop.status) && {
+                goalLoop: { ...thread.goalLoop, status: "paused" as const },
+              }),
             settledOverride: "settled",
             settledAt: alreadySettled ? thread.settledAt : (command.settledAt ?? now),
             // Settled threads refuse recovery, so an armed resume would stay hidden until un-settled.
@@ -7873,6 +7896,49 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       return;
     }
+    const waitingGoal = projection.thread.goalLoop;
+    if (
+      waitingGoal?.status === "waiting" &&
+      waitingGoal.waitFor &&
+      goalThreadIsLocal(projection.thread)
+    ) {
+      const source = command.notification?.source;
+      const reference = waitingGoal.waitFor;
+      const serverWake =
+        command.createdBy === "agent" &&
+        command.creationSource === "server" &&
+        command.linkedSender == null;
+      const matchingPr =
+        source?.kind === "monitor" &&
+        [source.pullRequest, ...(source.otherPullRequests ?? [])].some(
+          (stamp) =>
+            stamp &&
+            threadPullRequestsOf(projection.thread).some(
+              (link) =>
+                link.host === stamp.host &&
+                link.repository === stamp.repository &&
+                link.number === stamp.number &&
+                link.url === reference,
+            ),
+        );
+      const matchingChild =
+        command.delegatedCompletion?.taskIds.some((id) => id === reference) ||
+        (source?.kind === "delegated_task" && source.taskIds.some((id) => id === reference));
+      if (
+        (serverWake && (matchingPr || matchingChild)) ||
+        (command.scheduledTaskId === reference &&
+          (yield* GoalLoop.GoalLoopScheduleFire) === reference)
+      ) {
+        const updated = yield* writeGoal(
+          command,
+          events,
+          projection.thread,
+          { ...waitingGoal, status: "active", waitFor: undefined },
+          yield* DateTime.now,
+        );
+        projection = applyToProjection(projection, updated);
+      }
+    }
     const activeProviderInstanceId = projection.providerThreads.find(
       (candidate) => candidate.id === projection.thread.activeProviderThreadId,
     )?.providerInstanceId;
@@ -8152,6 +8218,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let modelSelection = command.modelSelection ?? projection.thread.modelSelection;
     // Native goal commands must not steer an existing turn.
     const parsedGoalCommand = parseGoalCommand(command);
+    const appGoal = projection.thread.goalLoop;
+    if (
+      appGoal &&
+      appGoal.status !== "complete" &&
+      appGoal.status !== "cancelled" &&
+      (parsedGoalCommand?.type === "set" || parsedGoalCommand?.type === "resume")
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Cancel the app goal loop before starting a provider goal.",
+      });
+    }
     const goalCommand =
       parsedGoalCommand === null ||
       (yield* goalDriverFor(command, modelSelection.instanceId)) === undefined
@@ -14591,6 +14670,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const { runs, subagents } = input.projection;
     let { thread } = input.projection;
     let recovery = thread.limitRecovery;
+    if (thread.goalLoop && ["active", "waiting", "needs_user"].includes(thread.goalLoop.status)) {
+      thread = {
+        ...thread,
+        goalLoop: { ...thread.goalLoop, status: "paused" },
+        updatedAt: input.now,
+      };
+      yield* emitEvent({
+        type: "thread.metadata-updated",
+        threadId: thread.id,
+        occurredAt: input.now,
+        payload: thread,
+      });
+    }
     const latest = latestExecutedRun(runs);
     if (latest?.status === "failed") {
       const { turnItems } = yield* projectionStore
@@ -14644,8 +14736,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 (cause) => new OrchestratorProjectionError({ threadId: thread.id, cause }),
               ),
             )).messages;
-    const bufferedMessageIds = new Set(
-      queuedMessages.filter(isBufferedProviderNotification).map((message) => message.id),
+    const discardedMessageIds = new Set(
+      queuedMessages
+        .filter(
+          (message) =>
+            isBufferedProviderNotification(message) ||
+            (thread.goalLoop &&
+              message.createdBy === "agent" &&
+              message.creationSource === "server" &&
+              message.id.startsWith(`message:goal-loop:${thread.goalLoop.id}:`)),
+        )
+        .map((message) => message.id),
     );
     for (const run of runs) {
       // A resumed queue can have a lower ordinal than a pending continuation source.
@@ -14658,7 +14759,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* markStoppedRun({ ...input, thread, run });
       }
       if (run.status !== "queued") continue;
-      if (bufferedMessageIds.has(run.userMessageId)) {
+      if (discardedMessageIds.has(run.userMessageId)) {
         yield* dispatchQueuedRunCancel(
           {
             type: "queued-run.cancel",
@@ -17130,6 +17231,373 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return parentRunId;
   });
 
+  type GoalMessage = Extract<OrchestrationV2Command, { type: "message.dispatch" }>;
+  type GoalSync = Extract<OrchestrationV2InternalCommand, { type: "thread.goal-loop.sync" }>;
+  type Goal = NonNullable<OrchestrationV2AppThread["goalLoop"]>;
+  const goalThreadIsLocal = (thread: OrchestrationV2AppThread) =>
+    thread.lineage.parentThreadId === null &&
+    !thread.lineage.workflowStep &&
+    !thread.lineage.sideChat &&
+    thread.linkOrigin == null &&
+    thread.guestShare == null &&
+    thread.delegatedFrom == null &&
+    thread.handoff == null;
+  const goalUserInput = (command: GoalMessage) =>
+    command.createdBy === "user" &&
+    command.senderThreadId === undefined &&
+    command.linkedSender === undefined &&
+    command.guestMessageId === undefined &&
+    command.context?.guest === undefined &&
+    command.notification === undefined &&
+    command.delegatedCompletion === undefined &&
+    command.scheduledTaskId === undefined &&
+    (command.creationSource === "web" ||
+      command.creationSource === "mobile" ||
+      command.creationSource === "server");
+  const refuseGoal = (command: GoalMessage | GoalSync, cause: string) =>
+    new OrchestratorDispatchError({
+      commandType: command.type,
+      commandId: command.commandId,
+      cause,
+    });
+  const writeGoal = (
+    command: GoalMessage | GoalSync,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    thread: OrchestrationV2AppThread,
+    goalLoop: Goal,
+    now: DateTime.Utc,
+  ) =>
+    emit(
+      events,
+      command,
+    )({
+      type: "thread.metadata-updated",
+      threadId: thread.id,
+      occurredAt: now,
+      payload: { ...thread, goalLoop, updatedAt: now },
+    });
+  const goalNote = Effect.fnUntraced(function* (
+    command: GoalMessage | GoalSync,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    now: DateTime.Utc,
+    id: MessageId,
+    text: string,
+    timelineRunId: RunId | null,
+    user?: GoalMessage,
+  ) {
+    const emitEvent = emit(events, command);
+    yield* emitEvent({
+      type: "message.updated",
+      threadId: command.threadId,
+      occurredAt: now,
+      payload: {
+        id,
+        threadId: command.threadId,
+        runId: null,
+        nodeId: null,
+        text,
+        streaming: false,
+        attachments: [],
+        role: user ? "user" : "system",
+        createdBy: user ? "user" : "system",
+        creationSource: user?.creationSource ?? "server",
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+    // Turns have separate ordinal ranges. Append these display rows to the last range, while
+    // their authoritative messages remain independent of every provider run.
+    const next = yield* projectionStore
+      .getNextTurnItemOrdinal(command.threadId)
+      .pipe(mapDispatchError(command));
+    const ordinal = (yield* Ref.get(events)).reduce(
+      (next, event) =>
+        event.threadId === command.threadId && event.type === "turn-item.updated"
+          ? Math.max(next, event.payload.ordinal + 1)
+          : next,
+      next,
+    );
+    const item = {
+      threadId: command.threadId,
+      runId: timelineRunId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status: "completed" as const,
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    };
+    yield* emitEvent({
+      type: "turn-item.updated",
+      threadId: command.threadId,
+      occurredAt: now,
+      payload: user
+        ? {
+            ...item,
+            id: idAllocator.derive.userTurnItem({ messageId: id }),
+            type: "user_message",
+            messageId: id,
+            inputIntent: "turn_start",
+            text,
+            attachments: [],
+            createdBy: "user",
+            creationSource: user.creationSource,
+          }
+        : {
+            ...item,
+            id: TurnItemId.make(`turn-item:goal-note:${id}`),
+            type: "notification",
+            source: { kind: "system" },
+            outcome: "updated",
+            summary: text,
+          },
+    });
+  });
+  const dispatchGoalControl = Effect.fnUntraced(function* (
+    command: GoalMessage,
+    control: NonNullable<ReturnType<typeof GoalLoop.parseGoalLoopCommand>>,
+    thread: OrchestrationV2AppThread,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    created?: OrchestrationV2ThreadProjection,
+  ) {
+    if (!goalThreadIsLocal(thread) || !goalUserInput(command) || command.attachments.length !== 0)
+      return yield* refuseGoal(
+        command,
+        "Only a local user message in an owning chat can control its goal loop.",
+      );
+    const now = yield* DateTime.now;
+    const prior = thread.goalLoop;
+    let goal = prior;
+    const starts = control.action === "start" || control.action === "resume";
+    if (starts) {
+      const { runs, providerThreads, runtimeRequests } =
+        created ??
+        (yield* loadProjectionForCommand(command, ["runs", "providerThreads", "runtimeRequests"]));
+      if (
+        thread.archivedAt != null ||
+        thread.deletedAt != null ||
+        thread.settledOverride === "settled" ||
+        (thread.snoozedUntil != null && DateTime.isGreaterThan(thread.snoozedUntil, now)) ||
+        runs.some((run) => isActiveRun(run) || run.status === "queued") ||
+        runtimeRequests.some((request) => request.status === "pending") ||
+        providerThreads.some((row) => row.goal?.status === "active")
+      ) {
+        return yield* refuseGoal(
+          command,
+          "Start or resume the goal from an available chat after pending work and native goals finish.",
+        );
+      }
+      if (control.action === "start") {
+        if (prior && prior.status !== "complete" && prior.status !== "cancelled")
+          return yield* refuseGoal(
+            command,
+            "Finish or cancel the existing goal before starting another.",
+          );
+        goal = GoalLoop.makeGoalLoop(command.messageId, control.objective, control.condition);
+      } else {
+        if (!prior || !["paused", "needs_user", "waiting"].includes(prior.status))
+          return yield* refuseGoal(command, "There is no paused or waiting goal to resume.");
+        goal = {
+          ...prior,
+          status: "active",
+          attempts: 0,
+          repeated: 0,
+          lastOutcome: null,
+          waitFor: undefined,
+          evidenceSince: now,
+        };
+      }
+    } else if (control.action !== "status") {
+      if (!prior || prior.status === "complete" || prior.status === "cancelled")
+        return yield* refuseGoal(command, "There is no unfinished goal in this chat.");
+      const { runs } = yield* loadProjectionForCommand(command, ["runs"]);
+      const active = runs.find(isActiveRun);
+      for (const run of runs) {
+        if (
+          run.status === "queued" &&
+          run.userMessageId.startsWith(`message:goal-loop:${prior.id}:`)
+        ) {
+          yield* dispatchQueuedRunCancel(
+            {
+              type: "queued-run.cancel",
+              commandId: command.commandId,
+              threadId: thread.id,
+              runId: run.id,
+            },
+            events,
+          );
+        }
+      }
+      if (active && active.userMessageId.startsWith(`message:goal-loop:${prior.id}:`)) {
+        yield* dispatchRunInterrupt(
+          {
+            type: "run.interrupt",
+            commandId: command.commandId,
+            threadId: thread.id,
+            runId: active.id,
+            reason: "The user paused or cancelled the goal loop.",
+          },
+          events,
+          effects,
+        );
+      }
+      goal = { ...prior, status: control.action === "pause" ? "paused" : "cancelled" };
+    }
+    const timelineRunId = created
+      ? null
+      : ((yield* projectionStore.getThreadShell(thread.id).pipe(mapDispatchError(command)))
+          ?.latestRunId ?? null);
+    yield* goalNote(command, events, now, command.messageId, command.text, timelineRunId, command);
+    if (goal && goal !== prior) {
+      // Interrupting can change the thread in this same transaction. Preserve those updates.
+      const current =
+        control.action === "pause" || control.action === "cancel"
+          ? (yield* getProjectionWithPendingEvents(thread.id, events)).thread
+          : thread;
+      yield* writeGoal(command, events, current, goal, now);
+    }
+    if (starts && goal) {
+      yield* dispatchMessage(
+        {
+          type: "message.dispatch",
+          threadId: thread.id,
+          commandId: command.commandId,
+          messageId: MessageId.make(`message:goal-loop:${goal.id}:control:${command.messageId}`),
+          text: GoalLoop.goalLoopPrompt(goal),
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "server",
+          dispatchMode:
+            command.dispatchMode.type === "defer_start"
+              ? command.dispatchMode
+              : { type: "start_immediately" },
+          modelSelection: command.modelSelection,
+        },
+        events,
+        effects,
+      );
+    } else {
+      yield* goalNote(
+        command,
+        events,
+        now,
+        MessageId.make(`message:goal-loop-status:${command.messageId}`),
+        goal ? GoalLoop.goalLoopStatus(goal) : "This chat has no goal loop.",
+        timelineRunId,
+      );
+    }
+  });
+
+  const dispatchGoalSync = Effect.fnUntraced(function* (
+    command: GoalSync,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+  ) {
+    const projection = yield* loadProjectionForCommand(command, [
+      "runs",
+      "nodes",
+      "providerThreads",
+      "runtimeRequests",
+      "turnItems",
+      "messages",
+      "subagents",
+    ]);
+    const { thread } = projection;
+    const goal = thread.goalLoop;
+    const run = latestExecutedRun(projection.runs);
+    const now = yield* DateTime.now;
+    if (
+      !goal ||
+      goal.id !== command.goalId ||
+      goal.status !== "active" ||
+      !run ||
+      run.id !== command.runId ||
+      goal.lastHandledRunId === run.id ||
+      !goalThreadIsLocal(thread) ||
+      (run.status !== "completed" && run.status !== "failed") ||
+      thread.archivedAt != null ||
+      thread.deletedAt != null ||
+      thread.settledOverride === "settled" ||
+      (thread.snoozedUntil != null && DateTime.isGreaterThan(thread.snoozedUntil, now)) ||
+      thread.limitRecovery?.autoResume === true ||
+      threadHasUnfinishedWork(projection) ||
+      projection.providerThreads.some((row) => row.goal?.status === "active") ||
+      projection.turnItems.some(
+        (item) => item.type === "secret_request" && item.secretStatus === "pending",
+      ) ||
+      (yield* stopReachedRun(command, thread.id, run.id)) ||
+      (yield* awaitsCheckpointCapture(run))
+    )
+      return;
+
+    const source = projection.messages.find((message) => message.id === run.userMessageId);
+    const localOwner =
+      source?.createdBy === "user" &&
+      source.senderThreadId == null &&
+      source.linkedSender == null &&
+      source.context?.guest == null;
+    const controlled =
+      localOwner ||
+      (source?.creationSource === "server" &&
+        source.linkedSender == null &&
+        (source.id.startsWith(`message:goal-loop:${goal.id}:`) ||
+          source.delegatedCompletion != null ||
+          source.scheduledTaskId != null ||
+          source.notification?.source.kind === "monitor"));
+    // A worker's message may start the coordinator turn that verifies the result. Only the
+    // coordinator's final answer and independently recorded evidence can complete the goal.
+    const rootReport = GoalLoop.goalLoopFinalReport(goal, run, projection);
+    const report = controlled || rootReport?.action === "complete" ? rootReport : null;
+    const unfinishedTask = (task: OrchestrationV2Subagent) =>
+      isOrchestrationV2WorkActive(task.status) ||
+      task.completionDelivery?.state === "pending" ||
+      task.completionDelivery?.state === "claimed";
+    const waitRef = report?.action === "wait" ? report.waitFor : undefined;
+    const armed =
+      waitRef &&
+      (threadPullRequestsOf(thread).some((link) => link.watch && link.url === waitRef) ||
+        projection.subagents.some((task) => task.id === waitRef && unfinishedTask(task)) ||
+        (yield* projectionStore
+          .hasGoalLoopSchedule(thread.id, waitRef)
+          .pipe(mapDispatchError(command))));
+    const reported =
+      report && (report.action !== "wait" || armed)
+        ? GoalLoop.goalLoopReport(goal, run.id, report)
+        : goal;
+    if (reported.status === "active" && projection.subagents.some(unfinishedTask)) return;
+    const next =
+      reported.status === "active"
+        ? GoalLoop.recoverGoalLoop(reported, run.id, GoalLoop.goalLoopOutcome(projection, run.id))
+        : reported;
+    yield* writeGoal(command, events, thread, next, now);
+    const messageId = MessageId.make(`message:goal-loop:${goal.id}:run:${run.id}`);
+    if (next.status !== "active") {
+      yield* goalNote(command, events, now, messageId, GoalLoop.goalLoopStatus(next), run.id);
+      return;
+    }
+    yield* dispatchMessage(
+      {
+        type: "message.dispatch",
+        commandId: command.commandId,
+        threadId: thread.id,
+        messageId,
+        text: GoalLoop.goalLoopPrompt(next),
+        createdBy: "agent",
+        creationSource: "server",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      },
+      events,
+      effects,
+    );
+  });
+
   const dispatchUnsupported = (command: OrchestrationV2ServerCommand) =>
     Effect.fail(
       new OrchestratorDispatchError({
@@ -17176,6 +17644,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchThreadCreate(command, events);
         const initialMessage = threadCreateInitialMessage(command);
         if (initialMessage !== undefined) {
+          const control = GoalLoop.parseGoalLoopCommand(initialMessage.text);
+          if (control) {
+            const projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+            yield* dispatchGoalControl(
+              initialMessage,
+              control,
+              projection.thread,
+              events,
+              effects,
+              projection,
+            );
+            break;
+          }
           cancelUnsettledEffects = yield* dispatchMessage(
             withoutGuestAttribution(initialMessage),
             events,
@@ -17197,6 +17678,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ),
           );
         if (
+          (thread.goalLoop &&
+            ["active", "waiting", "needs_user"].includes(thread.goalLoop.status)) ||
           thread.settledOverride !== null ||
           DateTime.toEpochMillis(thread.updatedAt) > DateTime.toEpochMillis(command.snapshotAt)
         ) {
@@ -17393,6 +17876,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.pull-request-watch.sync":
         yield* dispatchPullRequestWatchSync(command, events, effects);
         break;
+      case "thread.goal-loop.sync":
+        yield* dispatchGoalSync(command, events, effects);
+        break;
       case "thread.guest-share.open":
       case "thread.guest-share.redeem":
       case "thread.guest-share.close":
@@ -17409,6 +17895,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "message.dispatch": {
         const thread = yield* refuseNativeSubagentMessage(command);
         yield* refuseMovedThread(command, thread.handoff);
+        const control = GoalLoop.parseGoalLoopCommand(command.text);
+        if (control) {
+          yield* dispatchGoalControl(command, control, thread, events, effects);
+          break;
+        }
         const guestSend =
           command.guestMessageId === undefined
             ? undefined
@@ -17821,6 +18312,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // A pending restart may already have a stop marker from another command.
           pendingRestartStop !== undefined ||
           isUnobservedAcknowledgement(command) ||
+          command.type === "thread.goal-loop.sync" ||
           command.type === "thread.background-work.settle" ||
           // A stale visit changes no read state.
           command.type === "thread.visit" ||

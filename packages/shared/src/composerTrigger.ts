@@ -3,6 +3,28 @@ import { parseMarkdownFileLink } from "./markdownLinks.ts";
 export type ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "skill";
 export type ComposerSlashCommand = "model" | "plan" | "default";
 
+export function parseGoalLoopCommand(text: string) {
+  const match = /^\/goal-loop(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (!match) return null;
+  const body = match[1]?.trim() || "status";
+  if (body === "status" || body === "pause" || body === "cancel" || body === "resume") {
+    return { action: body } as const;
+  }
+  const parts = /^([\s\S]+?)\r?\nDone when:[ \t]*([\s\S]+)$/i.exec(body);
+  return {
+    action: "start",
+    objective: parts?.[1]?.trim() || body,
+    condition: parts?.[2]?.trim() || body,
+  } as const;
+}
+
+/** The composer inserts this T3 command as editable text. Its arguments are literal syntax. */
+export const GOAL_LOOP_COMMAND = {
+  command: "goal-loop",
+  label: "/goal-loop",
+  description: "<objective> ↵ Done when: <condition> · status | pause | resume | cancel",
+} as const;
+
 export interface ComposerTrigger {
   kind: ComposerTriggerKind;
   query: string;
