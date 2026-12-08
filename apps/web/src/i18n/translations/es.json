@@ -18631,7 +18631,6 @@
   "1855d5d0f7f62b9e": "Cada ejecución inicia un hilo nuevo con el espacio de trabajo y el modelo de abajo.",
   "30cac4300861b79b": "La primera ejecución inicia un hilo con el espacio de trabajo y el modelo de abajo. Las siguientes continúan esa conversación.",
   "407884d418462d6c": "La primera ejecución inicia un hilo con el espacio de trabajo y el modelo de abajo. Las siguientes publican allí, cada una en una sesión nueva sin el contexto de las anteriores.",
-  "245d7f75e82193d6": "Cada ejecución continúa esta conversación, en su espacio de trabajo y con su modelo actual.",
   "a75a0689bcb3fae9": "Cada ejecución inicia una sesión nueva en este hilo, sin el contexto de las anteriores.",
   "1a1bbef01a4c2aaf": "Destino",
   "5c4e7c23312b0d86": "Hilo de destino",
@@ -23098,5 +23097,7 @@
   "d77f4bedb1f3cffc": "Permitir el historial de chat externo",
   "a3cbefabbc35d619": "Esta instancia puede ejecutar chats y guardar el historial fuera de T3.",
   "1b4ad6faa2e0700c": "Los chats están bloqueados hasta que permitas que esta instancia guarde el historial fuera de T3.",
-  "7d3b54508db7f7fd": "Escribe un objetivo y una condición con Done when:, o usa status, pause, resume o cancel."
+  "7d3b54508db7f7fd": "Escribe un objetivo y una condición con Done when:, o usa status, pause, resume o cancel.",
+  "ba6555ae37583977": "Usar un modelo distinto para las ejecuciones programadas",
+  "f8347334f58ab16a": "Cada ejecución continúa esta conversación en su espacio de trabajo."
 }

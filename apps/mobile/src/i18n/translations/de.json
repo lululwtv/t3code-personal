@@ -13739,5 +13739,6 @@
   ],
   "172bd168010e1783": "Kein Sprachmodell passt.",
   "15cf1e5f6faf65ee": "Keine Stimme passt.",
-  "7d3b54508db7f7fd": "Ziel und Abschlussbedingung mit Done when: eingeben oder status, pause, resume oder cancel verwenden."
+  "7d3b54508db7f7fd": "Ziel und Abschlussbedingung mit Done when: eingeben oder status, pause, resume oder cancel verwenden.",
+  "f41d7d2d811c9d19": "Separates Modell für geplante Ausführungen verwenden"
 }

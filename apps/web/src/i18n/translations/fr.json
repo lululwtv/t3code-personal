@@ -18731,7 +18731,6 @@
   "1855d5d0f7f62b9e": "Chaque exécution démarre un nouveau fil avec l’espace de travail et le modèle ci-dessous.",
   "30cac4300861b79b": "La première exécution démarre un fil avec l’espace de travail et le modèle ci-dessous. Les suivantes poursuivent cette conversation.",
   "407884d418462d6c": "La première exécution démarre un fil avec l’espace de travail et le modèle ci-dessous. Les suivantes y publient, chacune dans une nouvelle session sans le contexte des exécutions précédentes.",
-  "245d7f75e82193d6": "Chaque exécution poursuit cette conversation, dans son espace de travail et avec son modèle actuel.",
   "a75a0689bcb3fae9": "Chaque exécution démarre une nouvelle session dans ce fil, sans le contexte des exécutions précédentes.",
   "1a1bbef01a4c2aaf": "Destination",
   "5c4e7c23312b0d86": "Fil de destination",
@@ -23209,5 +23208,7 @@
   "d77f4bedb1f3cffc": "Autoriser le stockage externe de l’historique",
   "a3cbefabbc35d619": "Cette instance peut exécuter des conversations et stocker leur historique en dehors de T3.",
   "1b4ad6faa2e0700c": "Les conversations sont bloquées tant que vous n’autorisez pas cette instance à stocker leur historique en dehors de T3.",
-  "7d3b54508db7f7fd": "Saisissez un objectif et une condition après Done when:, ou utilisez status, pause, resume ou cancel."
+  "7d3b54508db7f7fd": "Saisissez un objectif et une condition après Done when:, ou utilisez status, pause, resume ou cancel.",
+  "ba6555ae37583977": "Utiliser un modèle distinct pour les exécutions planifiées",
+  "f8347334f58ab16a": "Chaque exécution poursuit cette conversation dans son espace de travail."
 }

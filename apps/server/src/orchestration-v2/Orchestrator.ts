@@ -1293,12 +1293,10 @@ function queueTailModelSelection(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
 ): ModelSelection {
   return (
-    queuedRunsInDeliveryOrder(projection).findLast(
-      (run) =>
-        !followsCurrentConversation(
-          projection.messages.find((message) => message.id === run.userMessageId),
-        ),
-    )?.modelSelection ?? projection.thread.modelSelection
+    queuedRunsInDeliveryOrder(projection).findLast((run) => {
+      const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+      return message?.scheduledTaskId === undefined && !followsCurrentConversation(message);
+    })?.modelSelection ?? projection.thread.modelSelection
   );
 }
 
@@ -3578,7 +3576,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : "Provider or model selection changed.";
       yield* writeSystemEvents(
         [
-          ...(selectionChanged
+          ...(selectionChanged && queuedMessage.scheduledTaskId === undefined
             ? [
                 {
                   type:
@@ -9272,8 +9270,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     const now = yield* DateTime.now;
     if (
-      !modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
-      projection.thread.providerInstanceId !== modelSelection.instanceId
+      command.scheduledTaskId === undefined &&
+      (!modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
+        projection.thread.providerInstanceId !== modelSelection.instanceId)
     ) {
       yield* emit(
         events,

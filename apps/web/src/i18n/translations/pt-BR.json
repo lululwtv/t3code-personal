@@ -18661,7 +18661,6 @@
   "1855d5d0f7f62b9e": "Cada execução inicia uma nova thread com o workspace e o modelo abaixo.",
   "30cac4300861b79b": "A primeira execução inicia uma thread com o workspace e o modelo abaixo. As execuções seguintes continuam essa conversa.",
   "407884d418462d6c": "A primeira execução inicia uma thread com o workspace e o modelo abaixo. As execuções seguintes publicam nela, cada uma em uma sessão nova, sem o contexto das execuções anteriores.",
-  "245d7f75e82193d6": "Cada execução continua esta conversa, no workspace dela e com o modelo atual.",
   "a75a0689bcb3fae9": "Cada execução inicia uma sessão nova nesta thread, sem o contexto das execuções anteriores.",
   "1a1bbef01a4c2aaf": "Destino",
   "5c4e7c23312b0d86": "Thread de destino",
@@ -23114,5 +23113,7 @@
   "d77f4bedb1f3cffc": "Permitir histórico de conversas externo",
   "a3cbefabbc35d619": "Esta instância pode executar conversas e armazenar o histórico fora do T3.",
   "1b4ad6faa2e0700c": "As conversas ficam bloqueadas até você permitir que esta instância armazene o histórico fora do T3.",
-  "7d3b54508db7f7fd": "Digite um objetivo e uma condição após Done when: ou use status, pause, resume ou cancel."
+  "7d3b54508db7f7fd": "Digite um objetivo e uma condição após Done when: ou use status, pause, resume ou cancel.",
+  "ba6555ae37583977": "Usar um modelo separado para execuções agendadas",
+  "f8347334f58ab16a": "Cada execução continua esta conversa em seu espaço de trabalho."
 }

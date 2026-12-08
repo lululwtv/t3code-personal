@@ -12873,5 +12873,6 @@
   ],
   "172bd168010e1783": "일치하는 음성 모델이 없습니다.",
   "15cf1e5f6faf65ee": "일치하는 음성이 없습니다.",
-  "7d3b54508db7f7fd": "목표를 입력하고 Done when: 뒤에 완료 조건을 적으세요. 또는 status, pause, resume, cancel을 사용하세요."
+  "7d3b54508db7f7fd": "목표를 입력하고 Done when: 뒤에 완료 조건을 적으세요. 또는 status, pause, resume, cancel을 사용하세요.",
+  "f41d7d2d811c9d19": "예약 실행에 별도 모델 사용"
 }

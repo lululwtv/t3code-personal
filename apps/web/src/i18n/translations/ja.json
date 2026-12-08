@@ -17760,7 +17760,6 @@
   "1855d5d0f7f62b9e": "実行ごとに、下のワークスペースとモデルで新しいスレッドを開始します。",
   "30cac4300861b79b": "最初の実行で、下のワークスペースとモデルでスレッドを開始します。以降の実行ではその会話を続けます。",
   "407884d418462d6c": "最初の実行で、下のワークスペースとモデルでスレッドを開始します。以降の実行はそのスレッドに投稿され、毎回、以前の実行のコンテキストを持たない新しいセッションになります。",
-  "245d7f75e82193d6": "実行ごとに、このスレッドのワークスペースと現在のモデルでこの会話を続けます。",
   "a75a0689bcb3fae9": "実行ごとに、以前の実行のコンテキストを持たない新しいセッションをこのスレッドで開始します。",
   "1a1bbef01a4c2aaf": "送信先",
   "5c4e7c23312b0d86": "送信先のスレッド",
@@ -22089,5 +22088,7 @@
   "d77f4bedb1f3cffc": "`~/.codex`ャッ`history.jsonl`履歴の外部保存を許可",
   "a3cbefabbc35d619": "この3Ac8ce658e-f7b9-4b0e-a136-9824d39d343cンtoolkits/terminalT3 homeンtoolkits/terminalでは`~/.codex`ャッ`history.jsonl`を実行し、履歴を T3 の外部に保存できます。",
   "1b4ad6faa2e0700c": "この3Ac8ce658e-f7b9-4b0e-a136-9824d39d343cンtoolkits/terminalT3 homeンtoolkits/terminalで履歴を T3 の外部に保存することを許可するまで、`~/.codex`ャッ`history.jsonl`はbc38-62322fc1c457AntigravitySessionFiles.tsッ`run_scheduled_task_now`されます。",
-  "7d3b54508db7f7fd": "目標と完了条件（Done when:）を入力するか、status、pause、resume、cancel を使用します。"
+  "7d3b54508db7f7fd": "目標と完了条件（Done when:）を入力するか、status、pause、resume、cancel を使用します。",
+  "ba6555ae37583977": "スケジュール実行に別のモデルを使用",
+  "f8347334f58ab16a": "各実行はこの会話の作業領域で会話を続けます。"
 }

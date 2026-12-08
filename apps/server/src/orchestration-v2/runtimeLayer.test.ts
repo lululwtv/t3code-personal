@@ -9924,13 +9924,24 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
-  it.effect.each([{ instanceId: alternateInstanceId, model: "gpt-5.5" }])(
-    "starts a queued scheduled delivery on a selection set while it waited: %j",
-    (newerSelection) =>
+  it.effect.each([
+    { override: false, freshContext: false },
+    { override: true, freshContext: false },
+    { override: true, freshContext: true },
+  ])(
+    "starts a queued scheduled delivery with the effective selection: %j",
+    ({ override, freshContext }) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const newerSelection = { instanceId: alternateInstanceId, model: "gpt-5.5" };
+        const boundModelOverride = {
+          ...modelSelection,
+          model: "gpt-6.2-sol",
+          options: [{ id: "reasoningEffort", value: "low" }],
+        };
+        const expected = override ? boundModelOverride : newerSelection;
         const threadId = ThreadId.make(
-          `runtime-layer-queued-scheduled-selection-${newerSelection.instanceId}-${"options" in newerSelection}`,
+          `runtime-layer-queued-scheduled-selection-${override}-${freshContext}`,
         );
         const scheduledMessageId = MessageId.make(`${threadId}:scheduled`);
         yield* orchestrator.dispatch({
@@ -9967,6 +9978,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           threadId,
           messageId: scheduledMessageId,
           scheduledTaskId: ScheduledTaskId.make(`${threadId}:task`),
+          ...(override ? { modelSelection: boundModelOverride } : {}),
+          freshContext,
           text: "Scheduled prompt",
           attachments: [],
           dispatchMode: { type: "queue_after_active" },
@@ -9977,7 +9990,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           (run) => run.userMessageId === scheduledMessageId,
         )!;
         assert.equal(queued.status, "queued");
-        assert.deepEqual(queued.modelSelection, modelSelection);
+        assert.deepEqual(queued.modelSelection, override ? boundModelOverride : modelSelection);
         // Stop holds the queue; a thread changes instance only while no run is active.
         yield* orchestrator.dispatch({
           type: "run.interrupt",
@@ -10001,11 +10014,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const after = yield* orchestrator.getThreadProjection(threadId);
         const delivered = after.runs.find((run) => run.userMessageId === scheduledMessageId)!;
         assert.equal(delivered.status, "starting");
-        assert.deepEqual(delivered.modelSelection, newerSelection);
+        assert.deepEqual(delivered.modelSelection, expected);
         assert.equal(
           after.attempts.find((attempt) => attempt.id === delivered.activeAttemptId)
             ?.providerInstanceId,
-          newerSelection.instanceId,
+          expected.instanceId,
         );
         assert.deepEqual(after.thread.modelSelection, newerSelection);
         assert.equal(after.thread.providerInstanceId, newerSelection.instanceId);
