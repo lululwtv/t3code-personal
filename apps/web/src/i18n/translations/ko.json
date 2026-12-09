@@ -21922,6 +21922,14 @@
   "a3cbefabbc35d619": "이 인스턴스the process 채팅을 실행하the session CodexManagedRuntime.ts록을 T3 외부에 저장할 수 있습3Aaa52488c-5feb-44fd-9695-fb7a5fea7c283Aa2565a6c-edd8-43d2-b5f8-9bd03de494f8.",
   "1b4ad6faa2e0700c": "이 인스턴스`--no-session` CodexManagedRuntime.ts록을 T3 외부에 저장하3A854c562f-bcc5-4237-a4ec-f93e3b7c7bf9록 허용할 때`ClaudeRuntimeHome.ts`지 채팅이 차`forked_from_id`됩3Aaa52488c-5feb-44fd-9695-fb7a5fea7c283Aa2565a6c-edd8-43d2-b5f8-9bd03de494f8.",
   "7d3b54508db7f7fd": "목표를 입력하고 Done when: 뒤에 완료 조건을 적으세요. 또는 status, pause, resume, cancel을 사용하세요.",
+  "fdc18fe7f3181b7f": "Harness instructions",
+  "3c4f3f5e90e80d57": "Custom harness instructions",
+  "9f9accc70dae061f": "Edit the owner prompt for local Codex and Claude chats on the primary environment. Saved changes apply when the next turn starts. Built-in instructions and permissions still apply.",
+  "b48e18be9fe18d22": "Loading harness instructions…",
+  "9247ebafa268c76b": "Effective owner prompt",
+  "3c36ea74a97ae65c": "No owner instructions.",
+  "689e460872fc100a": "View default owner prompt",
+  "97ff0f6e97fe6236": "Use at most 64 KiB of text.",
   "ba6555ae37583977": "예약 실행에 별도 모델 사용",
   "f8347334f58ab16a": "각 실행은 이 대화의 작업 공간에서 대화를 이어갑니다."
 }

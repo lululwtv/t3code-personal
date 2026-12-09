@@ -25,6 +25,7 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 import serverPackageJson from "../../../server/package.json" with { type: "json" };
 
 import * as DesktopBackendManager from "./DesktopBackendManager.ts";
+import { DesktopBackendArtifact } from "./DesktopBackendArtifact.ts";
 import * as DesktopCliShim from "../app/DesktopCliShim.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopState from "../app/DesktopState.ts";
@@ -33,6 +34,8 @@ import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
 import * as DesktopWslServerTree from "../wsl/DesktopWslServerTree.ts";
+
+declare const __T3CODE_DESKTOP_PERSISTENCE_SHA256__: string;
 
 export class DesktopBackendObservabilitySettingsReadError extends Schema.TaggedError<DesktopBackendObservabilitySettingsReadError>()(
   "DesktopBackendObservabilitySettingsReadError",
@@ -61,6 +64,8 @@ export class DesktopBackendConfiguration extends Context.Service<
       PlatformError.PlatformError
     >;
     readonly resolvePrimaryLabel: Effect.Effect<string>;
+    readonly onPrimaryReady?: Effect.Effect<void>;
+    readonly onPrimaryStartupFailure?: Effect.Effect<void>;
     readonly currentBootstrapToken: Effect.Effect<string, PlatformError.PlatformError>;
   }
 >()("@t3tools/desktop/backend/DesktopBackendConfiguration") {}
@@ -535,6 +540,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       readonly cliPath: Option.Option<string>;
       readonly shellEnvironmentPrepared: boolean;
       readonly desktopAppUpdate: boolean;
+      readonly artifactEntryPath?: string;
     },
   ): Effect.fn.Return<
     DesktopBackendManager.DesktopBackendStartConfig,
@@ -591,14 +597,21 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       // Packaged builds have a separate cache; --require prevents cache settings leaking to provider subprocesses.
       args: [
         ...(environment.isPackaged ? ["--require", environment.compileCachePath] : []),
-        environment.backendEntryPath,
+        ...(input.artifactEntryPath
+          ? [
+              "--require",
+              environment.path.join(environment.resourcesPath, "desktop-backend-loader.cjs"),
+            ]
+          : []),
+        input.artifactEntryPath ?? environment.backendEntryPath,
         "--bootstrap-fd",
         "3",
       ],
-      entryPath: environment.backendEntryPath,
+      entryPath: input.artifactEntryPath ?? environment.backendEntryPath,
       cwd: environment.backendCwd,
       env: {
         ...backendChildEnvPatch(),
+        ...(input.artifactEntryPath ? { NODE_OPTIONS: undefined, NODE_PATH: undefined } : {}),
         ELECTRON_RUN_AS_NODE: "1",
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
@@ -805,6 +818,33 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
 /** @public */
 export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  const runFork = Effect.runForkWith(yield* Effect.context<never>());
+  let artifactVersion: string | undefined;
+  const artifact =
+    environment.platform === "darwin" &&
+    environment.isPackaged &&
+    !environment.isDevelopment &&
+    typeof __T3CODE_DESKTOP_PERSISTENCE_SHA256__ === "string"
+      ? new DesktopBackendArtifact({
+          root: environment.path.join(environment.baseDir, "desktop-backend"),
+          publicKeyPath: environment.path.join(
+            environment.resourcesPath,
+            "desktop-backend-public-key.pem",
+          ),
+          compatibility: {
+            desktopVersion: environment.appVersion,
+            arch: environment.processArch,
+            electronVersion: process.versions.electron ?? "",
+            persistenceSha256: __T3CODE_DESKTOP_PERSISTENCE_SHA256__,
+          },
+          warn: (error) =>
+            runFork(
+              Effect.logWarning("Desktop backend artifact unavailable; using bundled backend", {
+                error,
+              }),
+            ),
+        })
+      : undefined;
   const shellEnvironment = yield* DesktopShellEnvironment.DesktopShellEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
@@ -899,12 +939,16 @@ export const make = Effect.gen(function* () {
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
     );
     const shellEnvironmentPrepared = yield* shellEnvironment.installIntoProcess;
+    const selected = yield* Effect.sync(() => artifact?.resolve());
+    artifactVersion = selected?.version;
+    if (selected) yield* Effect.logInfo("Desktop backend artifact selected", selected);
     return yield* resolvePrimaryStartConfig({
       ...shared,
       resourceMonitorPath,
       cliPath,
       shellEnvironmentPrepared,
       desktopAppUpdate: yield* Ref.get(desktopState.canInstallUpdates),
+      ...(selected ? { artifactEntryPath: selected.entryPath } : {}),
     }).pipe(
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
       Effect.provideService(DesktopServerExposure.DesktopServerExposure, serverExposure),
@@ -929,6 +973,8 @@ export const make = Effect.gen(function* () {
   });
 
   return DesktopBackendConfiguration.of({
+    onPrimaryReady: Effect.sync(() => artifact?.onReady()),
+    onPrimaryStartupFailure: Effect.sync(() => artifact?.onStartupFailure()),
     currentBootstrapToken,
     resolvePrimary: Effect.gen(function* () {
       const { useWsl, wslRequested } = yield* describePrimary;
@@ -945,6 +991,7 @@ export const make = Effect.gen(function* () {
     resolvePrimaryLabel: Effect.gen(function* () {
       const { useWsl, distro } = yield* describePrimary;
       if (!useWsl) {
+        if (artifactVersion) return `Local environment (backend ${artifactVersion})`;
         return environment.platform === "win32" ? "Windows" : "Local environment";
       }
       return distro ? `WSL (${distro})` : "WSL";

@@ -1,4 +1,7 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as EffectNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
@@ -22,6 +25,7 @@ import { ChildProcessSpawner } from "effect/process";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
 import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
+import { produceArtifact } from "./DesktopBackendArtifact.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopServerExposure from "./DesktopServerExposure.ts";
@@ -90,7 +94,7 @@ function layerEnvironment(
     Layer.provide(
       Layer.mergeAll(
         NodeServices.layer,
-        NodeCrypto.layer,
+        EffectNodeCrypto.layer,
         DesktopConfig.layerTest({
           T3CODE_HOME: baseDir,
           T3CODE_PORT: "9999",
@@ -121,9 +125,10 @@ const withHarness = <A, E, R>(
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
-    const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+    const temporaryDir = yield* fileSystem.makeTempDirectoryScoped({
       prefix: "t3-desktop-backend-config-test-",
     });
+    const baseDir = yield* fileSystem.realPath(temporaryDir);
 
     return yield* effect.pipe(
       Effect.provide(
@@ -138,7 +143,10 @@ const withHarness = <A, E, R>(
         ),
       ),
     );
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.mergeAll(NodeServices.layer, EffectNodeCrypto.layer)),
+  );
 
 interface PackagedWslHarnessContext {
   readonly baseDir: string;
@@ -230,11 +238,86 @@ const withPackagedWslHarness = <A, E, R>(
         ),
       ),
     );
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.mergeAll(NodeServices.layer, EffectNodeCrypto.layer)),
+  );
 
 const readOwnerInstructionsEnvironment = () => process.env.T3CODE_OWNER_INSTRUCTIONS_FILE;
 
 describe("DesktopBackendConfiguration", () => {
+  it.effect(
+    "selects the verified artifact through the desktop spawn configuration and rolls back",
+    () =>
+      Effect.gen(function* () {
+        vi.stubGlobal("__T3CODE_DESKTOP_PERSISTENCE_SHA256__", "a".repeat(64));
+        return yield* withHarness(
+          Effect.gen(function* () {
+            const environment = yield* DesktopEnvironment.DesktopEnvironment;
+            const fs = yield* FileSystem.FileSystem;
+            const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+            const tree = environment.path.join(environment.resourcesPath, "fixture-tree");
+            const entryDir = environment.path.join(tree, "apps/server/dist");
+            yield* fs.makeDirectory(entryDir, { recursive: true });
+            yield* fs.writeFileString(environment.path.join(entryDir, "bin.mjs"), "// fixture");
+            const root = environment.path.join(environment.baseDir, "desktop-backend");
+            const keys = NodeCrypto.generateKeyPairSync("ed25519");
+            const privateKeyPath = environment.path.join(
+              environment.resourcesPath,
+              "synthetic-private.pem",
+            );
+            NodeFS.writeFileSync(
+              privateKeyPath,
+              keys.privateKey.export({ type: "pkcs8", format: "pem" }),
+            );
+            const digest = yield* Effect.sync(() =>
+              produceArtifact({
+                tree,
+                output: environment.path.join(root, "artifacts"),
+                version: "test-29",
+                privateKeyPath,
+                compatibility: {
+                  desktopVersion: environment.appVersion,
+                  arch: environment.processArch,
+                  electronVersion: process.versions.electron ?? "",
+                  persistenceSha256: "a".repeat(64),
+                },
+              }),
+            );
+            yield* fs.writeFileString(
+              environment.path.join(environment.resourcesPath, "desktop-backend-public-key.pem"),
+              keys.publicKey.export({ type: "spki", format: "pem" }).toString(),
+            );
+            yield* fs.writeFileString(
+              environment.path.join(root, "selection.json"),
+              JSON.stringify({ digest, id: "synthetic" }),
+            );
+            const selected = yield* configuration.resolvePrimary;
+            assert.include(selected.entryPath, digest);
+            assert.deepEqual(selected.args, [
+              "--require",
+              environment.compileCachePath,
+              "--require",
+              environment.path.join(environment.resourcesPath, "desktop-backend-loader.cjs"),
+              selected.entryPath,
+              "--bootstrap-fd",
+              "3",
+            ]);
+            assert.equal(selected.executablePath, process.execPath);
+            assert.equal(selected.env.ELECTRON_RUN_AS_NODE, "1");
+            assert.equal(selected.bootstrapDelivery, "fd3");
+            assert.equal(selected.cwd, environment.backendCwd);
+            assert.equal(selected.bootstrap.desktopTelemetryFd, 4);
+            assert.equal(selected.bootstrap.desktopBrowserFd, 6);
+            assert.include(yield* configuration.resolvePrimaryLabel, "test-29");
+            yield* configuration.onPrimaryStartupFailure!;
+            const fallback = yield* configuration.resolvePrimary;
+            assert.equal(fallback.entryPath, environment.backendEntryPath);
+            assert.equal(fallback.bootstrap.t3Home, environment.baseDir);
+          }),
+        ).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllGlobals())));
+      }),
+  );
   it.effect.each([
     ["default packaged mac", "darwin", true, true, undefined, undefined, true],
     ["explicit override", "darwin", true, true, "/explicit.md", undefined, false],
@@ -318,7 +401,7 @@ describe("DesktopBackendConfiguration", () => {
           yield* currentDesktopBootstrapToken(
             first.bootstrap.desktopBootstrapSecret ?? "",
             yield* Clock.currentTimeMillis,
-          ).pipe(Effect.provide(NodeCrypto.layerMac)),
+          ).pipe(Effect.provide(EffectNodeCrypto.layerMac)),
         );
         assert.equal(
           yield* configuration.currentBootstrapToken,
@@ -390,7 +473,10 @@ describe("DesktopBackendConfiguration", () => {
       assert.deepEqual(config.args.slice(0, 5), ["-d", "Ubuntu", "--cd", "~", "--exec"]);
       assert.deepEqual(observedDistros, ["Ubuntu", "Ubuntu", "Ubuntu"]);
       assert.isTrue(Option.isNone(config.preflightFailure));
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(NodeServices.layer, EffectNodeCrypto.layer)),
+    ),
   );
 
   it.effect("resolveWsl launches a packaged backend from the WSL-local runtime cache", () => {
@@ -588,7 +674,7 @@ describe("DesktopBackendConfiguration", () => {
         assert.equal(url.pathname, DESKTOP_READINESS_PROOF_PATH);
         const challenge = url.searchParams.get(DESKTOP_READINESS_CHALLENGE_PARAM)!;
         const answerWith = (secret: string) =>
-          desktopReadinessProof(secret, challenge).pipe(Effect.provide(NodeCrypto.layerMac));
+          desktopReadinessProof(secret, challenge).pipe(Effect.provide(EffectNodeCrypto.layerMac));
 
         assert.isTrue(yield* probe.accept(yield* answerWith(firstSecret!)));
         assert.isFalse(yield* probe.accept(yield* answerWith(secondSecret!)));
@@ -635,7 +721,10 @@ describe("DesktopBackendConfiguration", () => {
       const first = yield* launch;
       assert.match(first ?? "", /^[0-9a-f]{32}$/);
       assert.equal(yield* launch, first);
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(NodeServices.layer, EffectNodeCrypto.layer)),
+    ),
   );
 
   it.effect("resolveWsl preserves existing WSLENV entries when forwarding backend secrets", () =>
@@ -687,7 +776,10 @@ describe("DesktopBackendConfiguration", () => {
           T3CODE_OTLP_PROTOCOL: "http/protobuf",
         }),
       );
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(NodeServices.layer, EffectNodeCrypto.layer)),
+    ),
   );
 
   it("resolvePrimaryLabel is runSync-safe against the real WSL availability probe", async () => {
@@ -708,7 +800,7 @@ describe("DesktopBackendConfiguration", () => {
           ),
         ),
         Layer.provideMerge(layerEnvironment("/tmp/t3-wsl-isavailable", { platform: "win32" })),
-        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, EffectNodeCrypto.layer)),
       ),
     );
     try {

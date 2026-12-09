@@ -4934,6 +4934,54 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect("starts independent goal work before pausing for a user-only decision", () =>
+    Effect.gen(function* () {
+      const { engine, threadId, start, finish, sync, read } =
+        yield* goalFixture("independent-proof");
+      yield* engine.dispatch(start);
+      const first = (yield* read).runs[0]!;
+      yield* engine.dispatch({
+        type: "delegated_task.request",
+        createdBy: "agent",
+        creationSource: "mcp",
+        commandId: CommandId.make("fixture-activation-dependency"),
+        parentThreadId: threadId,
+        parentRunId: first.id,
+        parentNodeId: first.rootNodeId!,
+        task: "Check the staging activation dependency.",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "always",
+      });
+      const detail = "Activation needs approval. Next: verify the protected-read fixture locally.";
+      yield* finish(first, { action: "progress", detail });
+      yield* sync(first, "independent-proof-start");
+      yield* sync(first, "independent-proof-replay");
+      const continued = yield* read;
+      assert.lengthOf(continued.subagents, 1);
+      assert.lengthOf(continued.runs, 2);
+      assert.equal(continued.thread.goalLoop?.detail, detail);
+      const proof = continued.runs[1]!;
+      assert.include(
+        continued.messages.find((entry) => entry.id === proof.userMessageId)?.text,
+        detail,
+      );
+      yield* finish(
+        proof,
+        {
+          action: "needs_user",
+          detail: "Local read verified. Staging activation requires approval.",
+        },
+        "fixture-protected-read-ok",
+      );
+      yield* sync(proof, "independent-proof-held");
+      const held = yield* read;
+      assert.lengthOf(held.runs, 2);
+      assert.equal(held.thread.goalLoop?.status, "needs_user");
+    }),
+  );
+
   it.effect("keeps a user-only decision until the owner explicitly resumes the goal", () =>
     Effect.gen(function* () {
       const { engine, message, start, finish, sync, read } = yield* goalFixture("decision");
