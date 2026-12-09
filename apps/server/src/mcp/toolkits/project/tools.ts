@@ -138,14 +138,13 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Create a top-level thread in its workspace before starting. Task in `message`. Omitted model uses project defaults. Omit modes to inherit yours; modes cannot exceed yours. Outside a thread, pass `projectId` or `scratch`. On error or lost reply, reuse `clientRequestId`. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
+    "Launch a top-level thread with `message`. Omitted model uses project defaults. Modes inherit within your limits. Outside a thread pass `projectId` or `scratch`. Retry with the same `clientRequestId`. Follow with `t3_thread_read` or `t3_thread_wait`; refer to its `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
     scratch: Schema.optional(
       Schema.Boolean.annotate({
-        description:
-          "No project: a new Scratch folder. Not with `projectId` or `workspaceStrategy`.",
+        description: "New Scratch folder. Excludes `projectId` and `workspaceStrategy`.",
       }),
     ),
     title: TrimmedNonEmptyString,
@@ -164,12 +163,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     workspaceStrategy: Schema.optional(
       OrchestrationV2ThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "'worktree': new checkout from `baseRef`. Honor a requested base. Otherwise, independent work uses the default branch as `remote/branch` (e.g. `origin/main`) with `startFromOrigin: true`; with no remote, use the local default branch. Required unpublished commits and dependent or stacked work use their local base with `startFromOrigin: false`. 'existing_worktree': bind `worktreePath`, a project worktree. 'root': project checkout, the default, not your worktree. Uncommitted edits are not copied.",
+          "'worktree': honor `baseRef`. Otherwise independent work uses the default `remote/branch` with `startFromOrigin: true`, or the local default without a remote. Unpublished, dependent or stacked work uses its local base with `startFromOrigin: false`. 'existing_worktree': bind project `worktreePath`. 'root' (default): project checkout. Uncommitted edits stay behind.",
       }),
     ),
     message: Schema.optional(
       Schema.String.check(Schema.isMaxLength(ORCHESTRATOR_MCP_PROMPT_MAX_CHARS)).annotate({
-        description: "First prompt. Omit it and `attachments` for idle.",
+        description: "Omit prompt and attachments for idle.",
       }),
     ),
     attachments: Schema.optional(Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8))),
