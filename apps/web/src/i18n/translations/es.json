@@ -23098,5 +23098,13 @@
   "d77f4bedb1f3cffc": "Permitir el historial de chat externo",
   "a3cbefabbc35d619": "Esta instancia puede ejecutar chats y guardar el historial fuera de T3.",
   "1b4ad6faa2e0700c": "Los chats están bloqueados hasta que permitas que esta instancia guarde el historial fuera de T3.",
-  "7d3b54508db7f7fd": "Escribe un objetivo y una condición con Done when:, o usa status, pause, resume o cancel."
+  "7d3b54508db7f7fd": "Escribe un objetivo y una condición con Done when:, o usa status, pause, resume o cancel.",
+  "fdc18fe7f3181b7f": "Harness instructions",
+  "3c4f3f5e90e80d57": "Custom harness instructions",
+  "9f9accc70dae061f": "Edit the owner prompt for local Codex and Claude chats on the primary environment. Saved changes apply when the next turn starts. Built-in instructions and permissions still apply.",
+  "b48e18be9fe18d22": "Loading harness instructions…",
+  "9247ebafa268c76b": "Effective owner prompt",
+  "3c36ea74a97ae65c": "No owner instructions.",
+  "689e460872fc100a": "View default owner prompt",
+  "97ff0f6e97fe6236": "Use at most 64 KiB of text."
 }
