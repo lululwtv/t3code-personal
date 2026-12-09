@@ -61,6 +61,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
@@ -68,6 +69,7 @@ import {
   isMissedFixedTimeRun,
   isSameSchedule,
   nextScheduledRunAt,
+  overnightScheduleDeferral,
 } from "./Schedule.ts";
 import {
   redactHeaders,
@@ -523,6 +525,7 @@ export const layer = Layer.effect(
     const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
     const secretRequests = yield* SecretRequests.SecretRequests;
     const scheduler = yield* Scheduler.Scheduler;
+    const settings = yield* Effect.serviceOption(ServerSettingsService);
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     // A folder that is not a Git repository, Scratch included, cannot hold a worktree.
@@ -783,6 +786,16 @@ export const layer = Layer.effect(
             THEN scheduled_tasks.next_run_at
             ELSE excluded.next_run_at
           END,
+          overnight_original_due_at = CASE
+            WHEN scheduled_tasks.enabled = excluded.enabled
+              AND ${keptSchedule === null ? 0 : 1} = 1
+              AND scheduled_tasks.schedule_json IN (
+                excluded.schedule_json,
+                ${keptSchedule === null ? null : JSON.stringify(keptSchedule)}
+              )
+            THEN scheduled_tasks.overnight_original_due_at
+            ELSE NULL
+          END,
           -- Only rotate changes a live token, so a save racing a rotation
           -- cannot bring the old URL back.
           webhook_token = CASE
@@ -823,6 +836,7 @@ export const layer = Layer.effect(
         UPDATE scheduled_tasks
         SET updated_at = ${startedAtIso},
             last_run_at = ${startedAtIso},
+            overnight_original_due_at = NULL,
             last_run_webhook_delivery_id = ${webhookDeliveryId ?? null},
             last_run_status = 'running',
             last_run_error = NULL,
@@ -1139,6 +1153,26 @@ export const layer = Layer.effect(
         ) {
           return { task: active, threadId: null, dispatchFailed: false };
         }
+        if (
+          trigger === "scheduled" &&
+          active.schedule.type === "interval" &&
+          Option.isSome(settings)
+        ) {
+          const policy = yield* settings.value.getSettings.pipe(
+            Effect.mapError((cause) => taskError("Could not read schedule settings.", { cause })),
+          );
+          const deferred = overnightScheduleDeferral(active, startedAt, policy.overnightSchedule);
+          if (deferred !== null) {
+            yield* rescheduleMissedRun(
+              active,
+              startedAt,
+              "overnight pause",
+              undefined,
+              iso(deferred),
+            );
+            return { task: active, threadId: null, dispatchFailed: false };
+          }
+        }
         // A thread that stays busy would otherwise collect one copy of the
         // prompt per interval. A failed read falls through to the normal send.
         if (
@@ -1201,7 +1235,9 @@ export const layer = Layer.effect(
             ? directRunFireKey(active.id, startedAt, trigger)
             : `${active.id}:webhook:${webhook.deliveryId}`;
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
-        const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
+        const messageId = MessageId.make(
+          `scheduled-task-message:${fireKey}${trigger === "scheduled" ? `:${active.schedule.type}` : ""}`,
+        );
         const prompt = webhook?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
 
@@ -1391,8 +1427,9 @@ export const layer = Layer.effect(
       now: DateTime.DateTime,
       reason = "missed",
       runError?: string,
+      deferredNext?: string,
     ) {
-      const next = nextRunAt(task, now);
+      const next = deferredNext ?? nextRunAt(task, now);
       yield* Effect.logInfo("Skipping schedule task run", {
         taskId: task.id,
         reason,
@@ -1403,6 +1440,8 @@ export const layer = Layer.effect(
       const updated = yield* sql`
         UPDATE scheduled_tasks
         SET next_run_at = ${next},
+            overnight_original_due_at = CASE WHEN ${deferredNext ?? null} IS NULL THEN NULL
+              ELSE COALESCE(overnight_original_due_at, next_run_at) END,
             updated_at = ${iso(now)}
             ${
               runError === undefined
@@ -1426,8 +1465,30 @@ export const layer = Layer.effect(
       if (updated.length > 0) yield* notifyChanged;
     });
 
+    let checkedOvernightPolicy: string | undefined;
     const runDueTasks = Effect.fn("ScheduledTaskService.runDueTasks", { attributes: routineSpan })(
       function* () {
+        if (Option.isSome(settings)) {
+          const policy = yield* settings.value.getSettings.pipe(
+            Effect.mapError((cause) => taskError("Could not read schedule settings.", { cause })),
+          );
+          const { start, end } = policy.overnightSchedule;
+          const key = `${start}/${end}`;
+          if (key !== checkedOvernightPolicy) {
+            const restored = yield* sql`
+              UPDATE scheduled_tasks
+              SET next_run_at = overnight_original_due_at, overnight_original_due_at = NULL
+              WHERE overnight_original_due_at IS NOT NULL
+              RETURNING task_id
+            `.pipe(
+              Effect.mapError((cause) =>
+                taskError("Could not restore scheduled task times.", { cause }),
+              ),
+            );
+            checkedOvernightPolicy = key;
+            if (restored.length > 0) yield* notifyChanged;
+          }
+        }
         const now = yield* localNow;
         const nowMs = DateTime.toEpochMillis(now);
         if (yield* dueTasks.isIdle(nowMs)) return;
@@ -1858,6 +1919,7 @@ export const layer = Layer.effect(
           UPDATE scheduled_tasks
           SET enabled = ${input.enabled ? 1 : 0},
               next_run_at = ${next},
+              overnight_original_due_at = NULL,
               updated_at = ${iso(now)}
           WHERE task_id = ${input.id}
           RETURNING task_id

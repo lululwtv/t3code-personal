@@ -1,4 +1,9 @@
-import { MIN_SCHEDULED_TASK_INTERVAL_MS, type ScheduledTaskSchedule } from "@t3tools/contracts";
+import {
+  MIN_SCHEDULED_TASK_INTERVAL_MS,
+  type ScheduledTask,
+  type ScheduledTaskSchedule,
+  type ServerSettings,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
@@ -12,6 +17,45 @@ export function parseTimeOfDay(value: string): { hour: number; minute: number } 
 
 function effectiveIntervalMs(everyMs: number): number {
   return Math.max(everyMs, MIN_SCHEDULED_TASK_INTERVAL_MS);
+}
+
+/** Defer only a due automatic interval; retain its cadence on either side of the window. */
+export function overnightScheduleDeferral(
+  task: Pick<ScheduledTask, "schedule">,
+  now: DateTime.DateTime,
+  policy: ServerSettings["overnightSchedule"],
+): DateTime.DateTime | null {
+  return task.schedule.type === "interval" ? overnightPauseEndsAt(now, policy) : null;
+}
+
+export function overnightPauseEndsAt(
+  now: DateTime.DateTime,
+  policy: ServerSettings["overnightSchedule"],
+): DateTime.DateTime | null {
+  if (policy.start === policy.end) return null;
+
+  const local = DateTime.makeZonedUnsafe(DateTime.toEpochMillis(now), {
+    timeZone: "Asia/Singapore",
+  });
+  const parts = DateTime.toParts(local);
+  const minute = parts.hour * 60 + parts.minute;
+  const start = parseTimeOfDay(policy.start);
+  const end = parseTimeOfDay(policy.end);
+  if (!start || !end) return null;
+  const startMinute = start.hour * 60 + start.minute;
+  const endMinute = end.hour * 60 + end.minute;
+  const inWindow =
+    startMinute < endMinute
+      ? minute >= startMinute && minute < endMinute
+      : minute >= startMinute || minute < endMinute;
+  if (!inWindow) return null;
+
+  const nowMs = DateTime.toEpochMillis(now);
+  const endMs =
+    nowMs -
+    (parts.second * 1000 + parts.millisecond) +
+    ((endMinute - minute + 1440) % 1440) * MINUTE_MS;
+  return DateTime.makeUnsafe(endMs);
 }
 
 export function nextScheduledRunAt(

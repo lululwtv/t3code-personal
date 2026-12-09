@@ -1,9 +1,28 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import { DEFAULT_OVERNIGHT_SCHEDULE } from "@t3tools/contracts";
 
-import { isSameSchedule, nextScheduledRunAt } from "./Schedule.ts";
+import { isSameSchedule, nextScheduledRunAt, overnightScheduleDeferral } from "./Schedule.ts";
 
 describe("scheduled task schedule calculation", () => {
+  it.each([
+    ["2026-12-08T21:59:00+08:00", 15, null],
+    ["2026-12-08T22:00:00+08:00", 15, "2026-12-09T00:00:00.000Z"],
+    ["2026-12-09T00:00:00+08:00", 15, "2026-12-09T00:00:00.000Z"],
+    ["2026-12-09T07:59:00+08:00", 15, "2026-12-09T00:00:00.000Z"],
+    ["2026-12-09T08:00:00+08:00", 15, null],
+    ["2026-12-09T04:00:00+08:00", 90, "2026-12-09T00:00:00.000Z"],
+  ] as const)("checks the Singapore boundary at %s and interval %s", (time, minutes, expected) => {
+    const now = DateTime.makeUnsafe(time);
+    const next = overnightScheduleDeferral(
+      {
+        schedule: { type: "interval", everyMs: minutes * 60_000 },
+      },
+      now,
+      DEFAULT_OVERNIGHT_SCHEDULE,
+    );
+    expect(next === null ? null : DateTime.formatIso(next)).toBe(expected);
+  });
   it("skips to the next matching fixed-time weekday", () => {
     const next = nextScheduledRunAt(
       { type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 2, 3, 4, 5] },

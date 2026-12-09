@@ -241,6 +241,7 @@ import {
 } from "./ThreadForkService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { overnightPauseEndsAt } from "../scheduledTasks/Schedule.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -2855,13 +2856,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : projection.runs.find(
               (run) => run.id === options.queuedRunId && run.status === "queued",
             );
-      while (
-        storedQueuedRun !== undefined &&
-        isStalePullRequestWatchWake(projection, storedQueuedRun)
-      ) {
-        yield* writeSystemEvents(
-          queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+      while (storedQueuedRun !== undefined) {
+        const pending = storedQueuedRun;
+        const now = yield* DateTime.now;
+        const message = projection.messages.find(
+          (candidate) => candidate.id === pending.userMessageId,
         );
+        const taskId = message?.scheduledTaskId;
+        // Scheduled fire IDs distinguish automatic occurrences from Run now and webhooks.
+        const pausedPoll =
+          message !== undefined &&
+          taskId !== undefined &&
+          message.id.startsWith(`scheduled-task-message:${taskId}:`) &&
+          overnightPauseEndsAt(now, settings.overnightSchedule) !== null &&
+          (message.id.endsWith(":scheduled:interval") ||
+            (message.id.endsWith(":scheduled") &&
+              (yield* projectionStore.isIntervalScheduledTask(taskId))));
+        if (!pausedPoll && !isStalePullRequestWatchWake(projection, pending)) break;
+        const cancellation = queuedRunCancellationEvents(projection, pending, now);
+        // Detach the skipped occurrence so the scheduler does not record a provider failure.
+        yield* writeSystemEvents(
+          pausedPoll
+            ? [
+                ...cancellation,
+                {
+                  type: "message.updated",
+                  threadId,
+                  occurredAt: now,
+                  payload: { ...message, runId: null, nodeId: null, updatedAt: now },
+                },
+              ]
+            : cancellation,
+        );
+        if (pausedPoll && options?.queuedRunId !== undefined) return;
         projection = yield* readCommandProjection(threadId, recentRuns);
         storedQueuedRun = nextQueuedRun(projection);
       }
@@ -2893,7 +2921,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
-      const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
       const modelSelection =
         globalCoordinatorSelection(settings, threadId) ??
         queuedRunModelSelection(projection, storedQueuedRun);
@@ -17764,7 +17791,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
     const authority = goalRunAuthority(goal, run, projection);
-    const rootReport = authority && GoalLoop.goalLoopFinalReport(goal, run, projection);
+    const rootReport = authority ? GoalLoop.goalLoopFinalReport(goal, run, projection) : null;
     const report =
       authority === "owner" || (authority === "worker" && rootReport?.action === "complete")
         ? rootReport
@@ -17800,6 +17827,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             report?.action === "progress"
               ? report.detail
               : GoalLoop.goalLoopOutcome(projection, run.id),
+            GoalLoop.goalLoopProgressEvidence(goal, run, report, projection),
           )
         : reported;
     yield* writeGoal(command, events, thread, next, now);

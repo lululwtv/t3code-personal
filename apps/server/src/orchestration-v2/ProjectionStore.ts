@@ -799,6 +799,9 @@ export interface ProjectionStoreV2Shape {
   readonly findThread: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2AppThread | null, ProjectionStoreV2Error>;
+  readonly isIntervalScheduledTask: (
+    taskId: string,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly hasGoalLoopSchedule: (
     threadId: ThreadId,
     scheduleId: string,
@@ -6009,6 +6012,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ),
         ),
     );
+
+    const isIntervalScheduledTask = (taskId: string) =>
+      sql`SELECT 1 FROM scheduled_tasks WHERE task_id = ${taskId}
+          AND json_extract(schedule_json, '$.type') = 'interval' LIMIT 1`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      );
 
     const hasGoalLoopSchedule = (threadId: ThreadId, scheduleId: string) =>
       sql`SELECT 1 FROM scheduled_tasks WHERE task_id = ${scheduleId} AND thread_id = ${threadId}
@@ -12251,6 +12261,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getProviderControlContext: readOnReader(getProviderControlContext),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
       getGoalLoopCandidates: readOnReader(getGoalLoopCandidates),
+      isIntervalScheduledTask: readOnReader(isIntervalScheduledTask),
       hasGoalLoopSchedule: readOnReader(hasGoalLoopSchedule),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),

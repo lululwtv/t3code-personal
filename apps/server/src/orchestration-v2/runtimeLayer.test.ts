@@ -4955,13 +4955,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         completionWake: "always",
       });
       const detail = "Activation needs approval. Next: verify the protected-read fixture locally.";
-      yield* finish(first, { action: "progress", detail });
+      const evidence = "fixture-dependency-verified";
+      yield* finish(first, { action: "progress", detail, evidence }, evidence);
       yield* sync(first, "independent-proof-start");
       yield* sync(first, "independent-proof-replay");
       const continued = yield* read;
       assert.lengthOf(continued.subagents, 1);
       assert.lengthOf(continued.runs, 2);
       assert.equal(continued.thread.goalLoop?.detail, detail);
+      assert.equal(continued.thread.goalLoop?.attempts, 0);
+      assert.lengthOf(continued.thread.goalLoop?.progressEvidence ?? [], 1);
       const proof = continued.runs[1]!;
       assert.include(
         continued.messages.find((entry) => entry.id === proof.userMessageId)?.text,
@@ -10067,6 +10070,129 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           after.attempts.find((attempt) => attempt.id === delivered.activeAttemptId)
             ?.providerInstanceId,
           expected.instanceId,
+        );
+        assert.deepEqual(after.thread.modelSelection, newerSelection);
+        assert.equal(after.thread.providerInstanceId, newerSelection.instanceId);
+      }),
+  );
+
+  it.effect.each(["daytime", "overnight", "manual", "fixed-time", "legacy"] as const)(
+    "rechecks the overnight pause when starting a queued scheduled delivery: %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const newerSelection = { instanceId: alternateInstanceId, model: "gpt-5.5" };
+        const threadId = ThreadId.make(`runtime-layer-queued-scheduled-selection-${scenario}`);
+        const sql = yield* SqlClient.SqlClient;
+        const taskId = ScheduledTaskId.make(`${threadId}:task`);
+        const beforePause = Date.parse("2026-12-09T13:59:00Z");
+        yield* TestClock.setTime(beforePause);
+        const trigger = {
+          daytime: "scheduled:interval",
+          overnight: "scheduled:interval",
+          manual: "manual",
+          "fixed-time": "scheduled:fixed_time",
+          legacy: "scheduled",
+        }[scenario];
+        const scheduledMessageId = MessageId.make(
+          `scheduled-task-message:${taskId}:${beforePause}:${trigger}`,
+        );
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: ProjectId.make(`${threadId}:project`),
+          createdBy: "user",
+          creationSource: "web",
+          title: "Scheduled delivery selection",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${threadId}:active`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:active`),
+          text: "Busy",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const active = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        yield* sql`INSERT INTO scheduled_tasks
+          (task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+           workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+           created_by, creation_source, created_at, updated_at, last_run_status, run_count)
+          VALUES (${taskId}, 'Fixture', 'Scheduled prompt', 1, '{"type":"interval","everyMs":900000}',
+                  ${`${threadId}:project`}, ${threadId}, '{}', '{}', 'full-access', 'default',
+                  'user', 'web', '2026-12-09T13:59:00Z', '2026-12-09T13:59:00Z', 'never', 0)`;
+        // Bound scheduled tasks send like ScheduledTaskService: no model of their own.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${threadId}:scheduled`),
+          threadId,
+          messageId: scheduledMessageId,
+          scheduledTaskId: taskId,
+          text: "Scheduled prompt",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+          (run) => run.userMessageId === scheduledMessageId,
+        )!;
+        assert.equal(queued.status, "queued");
+        assert.deepEqual(queued.modelSelection, modelSelection);
+        // Stop holds the queue; a thread changes instance only while no run is active.
+        yield* orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make(`${threadId}:stop`),
+          threadId,
+          runId: active.id,
+          holdQueue: true,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.model-selection.set",
+          commandId: CommandId.make(`${threadId}:select-newer`),
+          threadId,
+          modelSelection: newerSelection,
+        });
+        if (scenario === "overnight") {
+          yield* sql`UPDATE scheduled_tasks SET schedule_json = '{"type":"fixed_time","time":"08:00"}'
+                     WHERE task_id = ${taskId}`;
+        }
+        if (scenario !== "daytime") yield* TestClock.adjust("1 minute");
+        yield* orchestrator.dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make(`${threadId}:resume`),
+          threadId,
+        });
+        yield* orchestrator.resumeQueuedRuns;
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const delivered = after.runs.find((run) => run.userMessageId === scheduledMessageId)!;
+        if (scenario === "overnight" || scenario === "legacy") {
+          assert.equal(delivered.status, "cancelled");
+          assert.isNull(delivered.startedAt);
+          const attempt = after.attempts.find(
+            (candidate) => candidate.id === delivered.activeAttemptId,
+          );
+          assert.equal(attempt?.status, "cancelled");
+          assert.isNull(attempt?.startedAt);
+          assert.isNull(after.messages.find((message) => message.id === scheduledMessageId)?.runId);
+          return;
+        }
+        assert.equal(delivered.status, "starting");
+        assert.deepEqual(delivered.modelSelection, newerSelection);
+        assert.equal(
+          after.attempts.find((attempt) => attempt.id === delivered.activeAttemptId)
+            ?.providerInstanceId,
+          newerSelection.instanceId,
         );
         assert.deepEqual(after.thread.modelSelection, newerSelection);
         assert.equal(after.thread.providerInstanceId, newerSelection.instanceId);

@@ -5,6 +5,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as ServerSettings from "../serverSettings.ts";
 import { afterEach, vi } from "vite-plus/test";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -36,6 +39,75 @@ const dependencies = Layer.mergeAll(
 );
 const serviceLayer = ScheduledTaskService.layer.pipe(Layer.provide(dependencies));
 const decodeInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
+
+it.effect(
+  "defers a persisted overnight interval before dispatch and leaves its model and owner intact",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-08T13:50:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const sweep = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+      const capture = Layer.mock(Scheduler.Scheduler)({
+        register: (name, work) =>
+          name !== "scheduled-tasks"
+            ? Effect.void
+            : Effect.context<Effect.Services<typeof work>>().pipe(
+                Effect.flatMap((context) =>
+                  Ref.set(sweep, work.pipe(Effect.provideContext(context), Effect.orDie)),
+                ),
+              ),
+      });
+      const makeService = () =>
+        ScheduledTaskService.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              dependencies,
+              capture,
+              ServerSettings.layerTest({
+                overnightSchedule: { start: "22:00", end: "08:00", minutes: 120 },
+              }),
+            ),
+          ),
+        );
+      const original = yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        return (yield* service.upsert(
+          yield* decodeInput({
+            ...input,
+            schedule: { type: "interval", everyMs: 900_000 },
+          }),
+        )).task;
+      }).pipe(Effect.provide(makeService()), Effect.scoped);
+      yield* sql`UPDATE scheduled_tasks SET last_run_at = '2026-12-08T13:50:00.000Z', last_run_status = 'succeeded' WHERE task_id = ${original.id}`;
+      yield* TestClock.setTime(Date.parse("2026-12-08T14:05:00.000Z"));
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        // The captured sweep exercises the production due gate. Any dispatch reaches
+        // the synthetic launch defect in the fixture dependencies.
+        yield* Effect.flatten(Ref.get(sweep));
+        expect((yield* service.list()).tasks[0]).toMatchObject({
+          id: original.id,
+          modelSelection: original.modelSelection,
+          createdBy: original.createdBy,
+          lastRunAt: "2026-12-08T13:50:00.000Z",
+          lastRunStatus: "succeeded",
+          nextRunAt: "2026-12-09T00:00:00.000Z",
+        });
+        yield* settings.updateSettings({
+          overnightSchedule: { start: "22:00", end: "07:00", minutes: 60 },
+        });
+        yield* Effect.flatten(Ref.get(sweep));
+        expect((yield* service.list()).tasks[0]).toMatchObject({
+          nextRunAt: "2026-12-08T23:00:00.000Z",
+          lastRunAt: "2026-12-08T13:50:00.000Z",
+        });
+      }).pipe(Effect.provide(makeService()), Effect.scoped);
+    }).pipe(
+      Effect.provideService(ServerActivation, Effect.never),
+      Effect.provide(SqlitePersistence.layerMemory),
+    ),
+);
 const input = {
   commandId: "interval-duration",
   title: "Interval review",

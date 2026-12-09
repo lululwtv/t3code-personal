@@ -43,3 +43,23 @@ it("bounds attempts even when each unsuccessful run gives a different explanatio
   }
   expect(recoverGoalLoop(state, run(9), "still working").status).toBe("needs_user");
 });
+
+it("continues past the retry limit on verified progress and bounds repeated receipts", () => {
+  let state = goal;
+  for (let n = 1; n <= 20; n++) {
+    state = recoverGoalLoop(state, run(n), `step ${n}`, `proof-${n}`);
+    expect(state.status).toBe("active");
+    expect(state.attempts).toBe(0);
+  }
+  for (let n = 21; n <= 23; n++) {
+    state = recoverGoalLoop(state, run(n), "next step", `proof-${n % 2 ? 1 : 2}`);
+  }
+  expect(state.status).toBe("needs_user");
+});
+
+it("does not reset stalled work when fresh receipts accompany the same next step", () => {
+  const first = recoverGoalLoop(goal, run(1), "same step", "receipt 1");
+  const second = recoverGoalLoop(first, run(2), "same step", "receipt 2");
+  expect(second.attempts).toBe(1);
+  expect(recoverGoalLoop(second, run(3), "same step", "receipt 3").status).toBe("needs_user");
+});

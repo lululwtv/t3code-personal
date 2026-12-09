@@ -509,6 +509,7 @@ export const OrchestrationV2GoalLoop = Schema.Struct({
   attempts: NonNegativeInt,
   repeated: NonNegativeInt,
   lastOutcome: Schema.NullOr(Schema.String),
+  progressEvidence: Schema.optional(Schema.Array(Schema.String)),
   lastHandledRunId: Schema.NullOr(RunId),
   detail: Schema.NullOr(Schema.String),
   reportRunId: Schema.NullOr(RunId),
