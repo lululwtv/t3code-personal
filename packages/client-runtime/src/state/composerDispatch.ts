@@ -3,7 +3,7 @@ import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 
 import { parseCodexFeedbackCommand } from "./threadFeedback.ts";
 
-export type ComposerDispatchMode = "auto" | "queue" | "steer" | "restart";
+export type ComposerDispatchMode = "auto" | "stack" | "queue" | "steer" | "restart";
 export type ActiveTurnComposerAction = Exclude<ComposerDispatchMode, "auto">;
 
 export function resolveComposerDispatchMode(input: {

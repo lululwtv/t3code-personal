@@ -19089,23 +19089,6 @@
   "67684646fd3d0740": "Skills auch im /-Befehlsmenü anzeigen. Skills erscheinen immer, wenn du $ tippst.",
   "5330d83faeb09d76": "Skills im Slash-Menü auf Standard zurücksetzen",
   "35e215c75ee4d42c": "Folgenachrichten",
-  "1f17a69cfdc736ab": [
-    "Folgenachrichten einreihen, während der Agent läuft, oder die aktuelle Runde umlenken. Drücke ",
-    ["modifier"],
-    " + Enter bei einzeiligen Prompts oder ",
-    ["modifier"],
-    " + Shift + Enter bei mehrzeiligen Prompts, um für eine Nachricht das Gegenteil zu tun."
-  ],
-  "c799dfbe897ec20c": [
-    "Folgenachrichten einreihen, während der Agent läuft, oder die aktuelle Runde umlenken. Drücke ",
-    ["modifier"],
-    " + Shift + Enter, um für eine Nachricht das Gegenteil zu tun."
-  ],
-  "8c117d69555d4a8d": [
-    "Folgenachrichten einreihen, während der Agent läuft, oder die aktuelle Runde umlenken. Drücke ",
-    ["modifier"],
-    " + Enter, um für eine Nachricht das Gegenteil zu tun."
-  ],
   "37efd4f10442a105": "Verhalten bei Folgenachrichten auf Standard zurücksetzen",
   "a30cf22729b62ba6": "Einreihen",
   "e8b66ff2206124b3": "Umlenken",
@@ -23181,5 +23164,33 @@
   "9247ebafa268c76b": "Effective owner prompt",
   "3c36ea74a97ae65c": "No owner instructions.",
   "689e460872fc100a": "View default owner prompt",
-  "97ff0f6e97fe6236": "Use at most 64 KiB of text."
+  "97ff0f6e97fe6236": "Use at most 64 KiB of text.",
+  "3e1d28ad649d5ed7": "Nachricht stapeln",
+  "f9c2929d41e821ce": [
+    "Klicken zum Stapeln, ",
+    ["modifier"],
+    "-Klick oder ",
+    ["shortcut"],
+    " zum Einreihen"
+  ],
+  "8d529d7bb295553a": ["Klicken zum Stapeln, ", ["modifier"], "-Klick zum Einreihen"],
+  "e610a53fdb2a977e": [
+    "Beim Stapeln wird die Nachricht zuerst eingereiht und lenkt dann, wenn möglich, die aktuelle Runde um. Drücke ",
+    ["modifier"],
+    " + Enter bei einzeiligen Eingaben oder ",
+    ["modifier"],
+    " + Shift + Enter bei mehrzeiligen Eingaben, um einmal die alternative Aktion zu verwenden."
+  ],
+  "2a6c22a6f2228aa6": [
+    "Beim Stapeln wird die Nachricht zuerst eingereiht und lenkt dann, wenn möglich, die aktuelle Runde um. Drücke ",
+    ["modifier"],
+    " + Shift + Enter, um einmal die alternative Aktion zu verwenden."
+  ],
+  "dc97c9e89f3f3e5f": [
+    "Beim Stapeln wird die Nachricht zuerst eingereiht und lenkt dann, wenn möglich, die aktuelle Runde um. Drücke ",
+    ["modifier"],
+    " + Enter, um einmal die alternative Aktion zu verwenden."
+  ],
+  "ae0075274e8eb1dd": "Stapeln",
+  "5b54bfc50ee57e3a": "Stapeln"
 }

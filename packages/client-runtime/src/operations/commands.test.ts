@@ -306,6 +306,7 @@ describe("V2 environment commands", () => {
 
       for (const [mode, expectedType] of [
         ["start", "start_immediately"],
+        ["stack", "queue_after_active"],
         ["queue", "queue_after_active"],
         ["auto", "start_immediately"],
         ["steer", "start_immediately"],
@@ -330,8 +331,13 @@ describe("V2 environment commands", () => {
           type: "message.dispatch",
           titleSeed: mode,
           dispatchMode: { type: expectedType },
-          ...(mode === "queue" || mode === "start" ? {} : { deliveryIntent: mode }),
+          ...(mode === "stack"
+            ? { stack: true }
+            : mode === "queue" || mode === "start"
+              ? {}
+              : { deliveryIntent: mode }),
         });
+        if (mode === "stack") expect(commands.at(-1)).not.toHaveProperty("deliveryIntent");
       }
       expect(projectionRequests).toEqual([]);
     }).pipe(Effect.provide(layerTestRandom)),

@@ -19054,23 +19054,6 @@
   "67684646fd3d0740": "Inclui também as skills no menu de comandos /. As skills sempre aparecem quando você digita $.",
   "5330d83faeb09d76": "Redefinir as skills no menu de barra para o padrão",
   "35e215c75ee4d42c": "Mensagens de acompanhamento",
-  "1f17a69cfdc736ab": [
-    "Enfileire mensagens de acompanhamento enquanto o agente trabalha ou direcione a execução atual. Pressione ",
-    ["modifier"],
-    " + Enter em prompts de uma linha ou ",
-    ["modifier"],
-    " + Shift + Enter em prompts de várias linhas para fazer o contrário em uma mensagem."
-  ],
-  "c799dfbe897ec20c": [
-    "Enfileire mensagens de acompanhamento enquanto o agente trabalha ou direcione a execução atual. Pressione ",
-    ["modifier"],
-    " + Shift + Enter para fazer o contrário em uma mensagem."
-  ],
-  "8c117d69555d4a8d": [
-    "Enfileire mensagens de acompanhamento enquanto o agente trabalha ou direcione a execução atual. Pressione ",
-    ["modifier"],
-    " + Enter para fazer o contrário em uma mensagem."
-  ],
   "37efd4f10442a105": "Redefinir o comportamento das mensagens de acompanhamento para o padrão",
   "a30cf22729b62ba6": "Enfileirar",
   "e8b66ff2206124b3": "Direcionar",
@@ -23122,5 +23105,37 @@
   "9247ebafa268c76b": "Effective owner prompt",
   "3c36ea74a97ae65c": "No owner instructions.",
   "689e460872fc100a": "View default owner prompt",
-  "97ff0f6e97fe6236": "Use at most 64 KiB of text."
+  "97ff0f6e97fe6236": "Use at most 64 KiB of text.",
+  "3e1d28ad649d5ed7": "Empilhar mensagem",
+  "f9c2929d41e821ce": [
+    "Clique para empilhar. Para enfileirar, clique com ",
+    ["modifier"],
+    " pressionado ou use ",
+    ["shortcut"],
+    "."
+  ],
+  "8d529d7bb295553a": [
+    "Clique para empilhar. Para enfileirar, clique com ",
+    ["modifier"],
+    " pressionado."
+  ],
+  "e610a53fdb2a977e": [
+    "Ao empilhar, a mensagem entra primeiro na fila e, se possível, direciona o turno atual. Pressione ",
+    ["modifier"],
+    " + Enter para instruções de uma linha ou ",
+    ["modifier"],
+    " + Shift + Enter para instruções de várias linhas para usar a ação alternativa uma vez."
+  ],
+  "2a6c22a6f2228aa6": [
+    "Ao empilhar, a mensagem entra primeiro na fila e, se possível, direciona o turno atual. Pressione ",
+    ["modifier"],
+    " + Shift + Enter para usar a ação alternativa uma vez."
+  ],
+  "dc97c9e89f3f3e5f": [
+    "Ao empilhar, a mensagem entra primeiro na fila e, se possível, direciona o turno atual. Pressione ",
+    ["modifier"],
+    " + Enter para usar a ação alternativa uma vez."
+  ],
+  "ae0075274e8eb1dd": "Empilhar",
+  "5b54bfc50ee57e3a": "Empilhar"
 }

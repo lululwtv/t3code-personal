@@ -53,6 +53,7 @@ import {
   requestInSession,
 } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
+import type { ComposerDispatchMode } from "../state/composerDispatch.ts";
 import { findRevertCheckpoint } from "../state/threadCheckpoints.ts";
 
 interface CommandMetadata {
@@ -223,7 +224,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly interactionMode: ProviderInteractionMode;
   readonly bootstrap?: StartThreadBootstrap;
   readonly sourceProposedPlan?: { readonly threadId: ThreadId; readonly planId: PlanId };
-  readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start";
+  readonly dispatchMode?: ComposerDispatchMode | "start";
   /** Start a new provider session; needs the server's `freshContext` capability. */
   readonly freshContext?: boolean;
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
@@ -949,8 +950,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     );
   }
 
+  // Older servers ignore the optional Stack flag and honor the queue mode.
   const dispatchMode =
-    requestedMode === "queue"
+    requestedMode === "queue" || requestedMode === "stack"
       ? ({ type: "queue_after_active" } as const)
       : ({ type: "start_immediately" } as const);
   return yield* dispatchMessage(
@@ -973,7 +975,11 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),
       ...(input.freshContext ? { freshContext: true } : {}),
-      ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
+      ...(requestedMode === "stack"
+        ? { stack: true as const }
+        : requestedMode === "queue"
+          ? {}
+          : { deliveryIntent: requestedMode }),
       dispatchMode,
     },
     resend,

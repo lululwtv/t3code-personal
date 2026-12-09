@@ -11982,14 +11982,6 @@
     }
   ],
   "d3284a7eb4a66f1b": "Aktualisiere diesen Anbieter auf dem Rechner der Umgebung.",
-  "c44d11fba59128ae": [
-    "Drücke lange auf die Senden-Schaltfläche, um für eine einzelne Nachricht die andere Option zu verwenden. Mit einer Hardware-Tastatur halte beim Senden ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " gedrückt."
-  ],
   "06cd6b2977eca575": "Gilt für das Eingabefeld, wenn eine Hardware-Tastatur verbunden ist.",
   "594e7e2af13a8e52": "Smartphones zeigen die ersten vier aktivierten Bereiche; Android-Tablet-Leisten zeigen alle aktivierten Bereiche. Übrige Bereiche erscheinen oben in den Einstellungen. Ausgeblendete Bereiche erscheinen nur hier. Einstellungen bleibt immer zuletzt. Auf diesem Gerät gespeichert.",
   "e4ae57e5f7524e2b": "Wähle die Links für die Navigation. Einstellungen bleibt immer sichtbar. Auf diesem Gerät gespeichert.",
@@ -13739,5 +13731,16 @@
   ],
   "172bd168010e1783": "Kein Sprachmodell passt.",
   "15cf1e5f6faf65ee": "Keine Stimme passt.",
-  "7d3b54508db7f7fd": "Ziel und Abschlussbedingung mit Done when: eingeben oder status, pause, resume oder cancel verwenden."
+  "7d3b54508db7f7fd": "Ziel und Abschlussbedingung mit Done when: eingeben oder status, pause, resume oder cancel verwenden.",
+  "d2fac3d052d07621": "Stapeln",
+  "40cfb72155842245": "Deine Nachricht wird zuerst eingereiht. Wenn sie die aktuelle Runde noch umlenken kann, tut sie das. Andernfalls behält sie ihren Platz in der Warteschlange.",
+  "cc83bb4187185c8f": "Zuerst einreihen, dann wenn möglich umlenken",
+  "b80b421d785868f9": [
+    "Halte die Senden-Schaltfläche gedrückt, um die Sendeart für eine einzelne Nachricht zu wählen. Halte mit einer Hardware-Tastatur beim Senden ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " gedrückt."
+  ]
 }

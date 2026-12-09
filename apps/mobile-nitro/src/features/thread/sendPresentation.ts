@@ -15,18 +15,21 @@ export interface ComposerSendPresentation {
 }
 
 const ACTION_LABEL: Record<ActiveTurnComposerAction, string | Msg> = {
+  stack: msg({ context: "verb, follow-up behavior" })`Stack`,
   queue: msg({ context: "verb, sends the message after the current turn" })`Queue`,
   steer: msg({ context: "verb, sends the message into the running turn" })`Steer`,
   restart: msg({ context: "verb, restarts the turn with the message" })`Restart`,
 };
 
 export const FOLLOW_UP_ACTION_LABEL: Record<ActiveTurnComposerAction, string | Msg> = {
+  stack: msg({ context: "verb, follow-up behavior" })`Stack`,
   queue: msg({ context: "verb, send after the current turn" })`Queue`,
   steer: msg("Steer now"),
   restart: msg("Restart turn"),
 };
 
 export const FOLLOW_UP_ACTION_SUBTITLE: Record<ActiveTurnComposerAction, string> = {
+  stack: msg("Queue first, then steer if possible"),
   queue: msg("Run after the current turn"),
   steer: msg("Interrupt what the agent is doing"),
   restart: msg("Start the turn over with this message"),
@@ -69,7 +72,7 @@ export function resolveComposerSendPresentation(
   const action: ActiveTurnComposerAction = input.canSteer ? input.followUpBehavior : "queue";
   return {
     label: resolve(ACTION_LABEL[action]),
-    icon: action === "steer" ? "arrow.turn.left.up" : "list.number",
+    icon: action === "steer" || action === "stack" ? "arrow.turn.left.up" : "list.number",
     action,
     alternate: input.canSteer ? alternateComposerDispatchAction(action) : null,
   };

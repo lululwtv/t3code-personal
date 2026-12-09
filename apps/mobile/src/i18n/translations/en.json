@@ -11771,14 +11771,6 @@
     }
   ],
   "d3284a7eb4a66f1b": "Update this provider on the environment's machine.",
-  "c44d11fba59128ae": [
-    "Long-press the send button to use the other option for a single message. With a hardware keyboard, hold ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " while sending."
-  ],
   "06cd6b2977eca575": "Applies to the composer when a hardware keyboard is connected.",
   "594e7e2af13a8e52": "Phones show the first four enabled sections; Android tablet rails show all enabled sections. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "e4ae57e5f7524e2b": "Choose which links appear in navigation. Settings always stays visible. Saved on this device.",
@@ -13486,5 +13478,16 @@
   ],
   "172bd168010e1783": "No speech model matches.",
   "15cf1e5f6faf65ee": "No voice matches.",
-  "7d3b54508db7f7fd": "Enter an objective and a Done when: condition, or use status, pause, resume, or cancel."
+  "7d3b54508db7f7fd": "Enter an objective and a Done when: condition, or use status, pause, resume, or cancel.",
+  "d2fac3d052d07621": "Stack",
+  "40cfb72155842245": "Your message joins the queue first. If it can still steer the current turn, it does. Otherwise it keeps its place.",
+  "cc83bb4187185c8f": "Queue first, then steer if possible",
+  "b80b421d785868f9": [
+    "Long-press the send button to choose how to send a single message. With a hardware keyboard, hold ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " while sending."
+  ]
 }

@@ -11861,14 +11861,6 @@
     }
   ],
   "d3284a7eb4a66f1b": "Uppdatera leverantören på miljöns dator.",
-  "c44d11fba59128ae": [
-    "Tryck länge på skicka-knappen för att använda det andra alternativet för ett enskilt meddelande. Med ett fysiskt tangentbord håller du ned ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " när du skickar."
-  ],
   "06cd6b2977eca575": "Gäller inmatningsfältet när ett fysiskt tangentbord är anslutet.",
   "594e7e2af13a8e52": "Telefoner visar de fyra första aktiverade avsnitten; Android-surfplattors sidolist visar alla aktiverade avsnitt. Återstående avsnitt visas överst i Inställningar. Dolda avsnitt visas bara här. Inställningar ligger alltid sist. Sparas på den här enheten.",
   "e4ae57e5f7524e2b": "Välj länkarna i navigeringen. Inställningar visas alltid. Sparas på den här enheten.",
@@ -13559,5 +13551,16 @@
   ],
   "172bd168010e1783": "Ingen talmodell matchar.",
   "15cf1e5f6faf65ee": "Ingen röst matchar.",
-  "7d3b54508db7f7fd": "Ange ett mål och ett slutvillkor efter Done when: eller använd status, pause, resume eller cancel."
+  "7d3b54508db7f7fd": "Ange ett mål och ett slutvillkor efter Done when: eller använd status, pause, resume eller cancel.",
+  "d2fac3d052d07621": "Stapla",
+  "40cfb72155842245": "Ditt meddelande läggs först i kön. Om det fortfarande kan styra om den pågående körningen gör det det. Annars behåller det sin plats i kön.",
+  "cc83bb4187185c8f": "Köa först och styr sedan om det går",
+  "b80b421d785868f9": [
+    "Håll ned skicka-knappen för att välja hur ett enskilt meddelande ska skickas. På ett fysiskt tangentbord håller du ned ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " när du skickar."
+  ]
 }

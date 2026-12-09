@@ -9249,6 +9249,52 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           now,
         });
       }
+      if (
+        command.stack === true &&
+        activeRun !== undefined &&
+        !projection.runs.some(
+          (run) => run.status === "queued" && !isAutomaticCompletionRun(projection, run),
+        ) &&
+        !projection.messages.some(
+          (message) =>
+            message.id === activeRun.userMessageId && isNativeMaintenanceCommand(message),
+        ) &&
+        !freshContext &&
+        outputSchema === undefined &&
+        goalCommand === null &&
+        !isSlashCommand(command)
+      ) {
+        // Plan the promotion separately so a rejected steer leaves the original queue entry intact.
+        const queuedEvents = yield* Ref.get(events);
+        const promotionEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
+        const promotionEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
+        const promoted = yield* dispatchQueuedMessagePromoteToSteer(
+          {
+            type: "queued-message.promote-to-steer",
+            commandId: command.commandId,
+            threadId: command.threadId,
+            queuedRunId: runId,
+            targetRunId: activeRun.id,
+          },
+          promotionEvents,
+          promotionEffects,
+          events,
+        ).pipe(
+          Effect.as(true),
+          Effect.tapError(() =>
+            Effect.logDebug("Stack promotion declined; message remains queued", {
+              threadId: command.threadId,
+              runId,
+            }),
+          ),
+          Effect.orElseSucceed(() => false),
+        );
+        if (promoted) {
+          yield* Ref.set(events, [...queuedEvents, ...(yield* Ref.get(promotionEvents))]);
+          const pending = yield* Ref.get(promotionEffects);
+          yield* Ref.update(effects, (existing) => [...existing, ...pending]);
+        }
+      }
       return;
     }
     // A scheduled fresh run is a side conversation, so it must not drop the fork's context.
@@ -13160,24 +13206,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: Extract<OrchestrationV2Command, { readonly type: "queued-message.promote-to-steer" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    stackedEvents?: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
-    const projection = yield* loadProjectionForCommand(
-      command,
-      [
-        "runs",
-        "nodes",
-        "attempts",
-        "messages",
-        "providerThreads",
-        "providerTurns",
-        "providerSessions",
-        "turnItems",
-        "runtimeRequests",
-        "subagents",
-      ],
-      // User messages measure a restart's model switch. Steering reads root and live nodes only.
-      { turnItemTypes: ["user_message"], messageRoles: ["user"], omitSettledLeafNodes: true },
-    );
+    const projection =
+      stackedEvents !== undefined
+        ? yield* getProjectionWithPendingEvents(command.threadId, stackedEvents)
+        : yield* loadProjectionForCommand(
+            command,
+            [
+              "runs",
+              "nodes",
+              "attempts",
+              "messages",
+              "providerThreads",
+              "providerTurns",
+              "providerSessions",
+              "turnItems",
+              "runtimeRequests",
+              "subagents",
+            ],
+            // User messages measure a restart's model switch. Steering reads root and live nodes only.
+            { turnItemTypes: ["user_message"], messageRoles: ["user"], omitSettledLeafNodes: true },
+          );
     if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -13308,6 +13358,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           )
         : false;
     if (isCommand || needsOwnTurn) {
+      if (stackedEvents !== undefined) return;
       if (goalCommand !== null) {
         yield* ensureGoalCommandSupported(command, queuedMessage, modelSelection.instanceId);
       }

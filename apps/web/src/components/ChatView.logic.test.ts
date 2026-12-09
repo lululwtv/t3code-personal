@@ -714,6 +714,10 @@ describe("planComposerTurn", () => {
       shouldQueueBehindActiveRun: false,
       baseBranchForWorktree: null,
     });
+    expect(planComposerTurn({ ...running, dispatchMode: "stack" })).toMatchObject({
+      turnDispatchMode: "stack",
+      shouldQueueBehindActiveRun: true,
+    });
     expect(
       planComposerTurn({ ...running, sendQueuesBehindSetup: true, dispatchMode: "steer" }),
     ).toMatchObject({

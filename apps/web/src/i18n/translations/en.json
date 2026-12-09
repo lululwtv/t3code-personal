@@ -18804,23 +18804,6 @@
   "67684646fd3d0740": "Also include skills in the / command menu. Skills always appear when you type $.",
   "5330d83faeb09d76": "Reset skills in slash menu to default",
   "35e215c75ee4d42c": "Follow-ups",
-  "1f17a69cfdc736ab": [
-    "Queue follow-ups while the agent runs or steer the current run. Press ",
-    ["modifier"],
-    " + Enter for single-line prompts or ",
-    ["modifier"],
-    " + Shift + Enter for multiline prompts to do the opposite for one message."
-  ],
-  "c799dfbe897ec20c": [
-    "Queue follow-ups while the agent runs or steer the current run. Press ",
-    ["modifier"],
-    " + Shift + Enter to do the opposite for one message."
-  ],
-  "8c117d69555d4a8d": [
-    "Queue follow-ups while the agent runs or steer the current run. Press ",
-    ["modifier"],
-    " + Enter to do the opposite for one message."
-  ],
   "37efd4f10442a105": "Reset follow-up behavior to default",
   "a30cf22729b62ba6": "Queue",
   "e8b66ff2206124b3": "Steer",
@@ -22821,5 +22804,27 @@
   "9247ebafa268c76b": "Effective owner prompt",
   "3c36ea74a97ae65c": "No owner instructions.",
   "689e460872fc100a": "View default owner prompt",
-  "97ff0f6e97fe6236": "Use at most 64 KiB of text."
+  "97ff0f6e97fe6236": "Use at most 64 KiB of text.",
+  "3e1d28ad649d5ed7": "Stack message",
+  "f9c2929d41e821ce": ["Click to stack, ", ["modifier"], "-click or ", ["shortcut"], " to queue"],
+  "8d529d7bb295553a": ["Click to stack, ", ["modifier"], "-click to queue"],
+  "e610a53fdb2a977e": [
+    "Stack queues the message first, then steers if it can. Press ",
+    ["modifier"],
+    " + Enter for single-line prompts or ",
+    ["modifier"],
+    " + Shift + Enter for multiline prompts to use the alternate action once."
+  ],
+  "2a6c22a6f2228aa6": [
+    "Stack queues the message first, then steers if it can. Press ",
+    ["modifier"],
+    " + Shift + Enter to use the alternate action once."
+  ],
+  "dc97c9e89f3f3e5f": [
+    "Stack queues the message first, then steers if it can. Press ",
+    ["modifier"],
+    " + Enter to use the alternate action once."
+  ],
+  "ae0075274e8eb1dd": "Stack",
+  "5b54bfc50ee57e3a": "Stack"
 }

@@ -12958,14 +12958,6 @@
     }
   ],
   "d3284a7eb4a66f1b": "Zaktualizuj tego dostawcę na maszynie środowiska.",
-  "c44d11fba59128ae": [
-    "Przytrzymaj długo przycisk wysyłania, aby użyć drugiej opcji dla pojedynczej wiadomości. Na klawiaturze sprzętowej przytrzymaj ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " podczas wysyłania."
-  ],
   "06cd6b2977eca575": "Dotyczy kompozytora, gdy podłączona jest klawiatura sprzętowa.",
   "594e7e2af13a8e52": "Telefony pokazują pierwsze cztery włączone sekcje; paski tabletów Android pokazują wszystkie włączone sekcje. Pozostałe sekcje pojawiają się na górze Ustawień. Ukryte sekcje pojawiają się tylko tutaj. Ustawienia zawsze są na końcu. Zapisane na tym urządzeniu.",
   "e4ae57e5f7524e2b": "Wybierz linki widoczne w nawigacji. Ustawienia są zawsze widoczne. Zapisano na tym urządzeniu.",
@@ -14756,5 +14748,16 @@
   ],
   "172bd168010e1783": "Żaden model mowy nie pasuje.",
   "15cf1e5f6faf65ee": "Żaden głos nie pasuje.",
-  "7d3b54508db7f7fd": "Wpisz cel i warunek ukończenia po Done when: albo użyj polecenia status, pause, resume lub cancel."
+  "7d3b54508db7f7fd": "Wpisz cel i warunek ukończenia po Done when: albo użyj polecenia status, pause, resume lub cancel.",
+  "d2fac3d052d07621": "Układaj",
+  "40cfb72155842245": "Wiadomość najpierw trafia do kolejki. Jeśli nadal może zmienić przebieg bieżącej tury, zmienia go. W przeciwnym razie zachowuje swoje miejsce w kolejce.",
+  "cc83bb4187185c8f": "Najpierw dodaj do kolejki, potem steruj, jeśli to możliwe",
+  "b80b421d785868f9": [
+    "Przytrzymaj przycisk wysyłania, aby wybrać sposób wysłania jednej wiadomości. Na klawiaturze fizycznej przytrzymaj ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " podczas wysyłania."
+  ]
 }

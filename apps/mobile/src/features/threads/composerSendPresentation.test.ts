@@ -11,6 +11,19 @@ const idle = {
 } as const;
 
 describe("resolveComposerSendPresentation", () => {
+  it("offers Stack as the default and Queue as the alternate while steering is available", () => {
+    const presentation = resolveComposerSendPresentation({
+      ...idle,
+      running: true,
+      canSteer: true,
+      followUpBehavior: "stack",
+    });
+
+    expect(presentation.label).toBe("Stack");
+    expect(presentation.action).toBe("stack");
+    expect(presentation.alternate).toBe("queue");
+  });
+
   it("never promises steering the provider cannot do", () => {
     const presentation = resolveComposerSendPresentation({
       ...idle,
