@@ -38,6 +38,7 @@ import {
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
 import {
+  AuthSettingsWriteScope,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
@@ -82,6 +83,7 @@ import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/qu
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { threadFamilies } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useEnvironmentScope } from "../../state/session";
 import { WorktreeBaseBranchPicker } from "../WorktreeBaseBranchPicker";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { ConnectionStatusDot, connectionPhaseDotClassName } from "../ConnectionStatusDot";
@@ -399,6 +401,65 @@ function statusVariant(status: ScheduledTask["lastRunStatus"]) {
   return "outline";
 }
 
+function OvernightScheduleSettings({
+  environmentId,
+  environmentLabel,
+}: {
+  environmentId: EnvironmentId;
+  environmentLabel: string;
+}) {
+  const gt = useGT();
+  const policy = useEnvironmentSettings(environmentId, (settings) => settings.overnightSchedule);
+  const canWrite = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const update = useAtomCommand(serverEnvironment.updateSettings);
+  const [pending, setPending] = useState(false);
+  return (
+    <SettingsSection title={gt`Overnight schedule cadence`}>
+      <form
+        key={JSON.stringify(policy)}
+        className="space-y-3 p-4"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          const values = new FormData(event.currentTarget);
+          setPending(true);
+          await update({
+            environmentId,
+            input: {
+              patch: {
+                overnightSchedule: {
+                  start: String(values.get("start")),
+                  end: String(values.get("end")),
+                  minutes: policy.minutes,
+                },
+              },
+            },
+          }).finally(() => setPending(false));
+        }}
+      >
+        <p className="text-sm text-muted-foreground">
+          <T>
+            Pauses automatic intervals on <Var>{environmentLabel}</Var> during this Singapore time
+            window. Set matching times to turn it off.
+          </T>
+        </p>
+        <fieldset disabled={!canWrite || pending} className="flex flex-wrap items-end gap-3">
+          <label className="text-sm">
+            <T>Start</T>
+            <Input type="time" name="start" defaultValue={policy.start} required />
+          </label>
+          <label className="text-sm">
+            <T>End</T>
+            <Input type="time" name="end" defaultValue={policy.end} required />
+          </label>
+          <Button type="submit" size="sm">
+            <T>Save</T>
+          </Button>
+        </fieldset>
+      </form>
+    </SettingsSection>
+  );
+}
+
 export function ScheduledTasksSettings(target: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly taskId?: ScheduledTaskId | undefined;
@@ -467,6 +528,13 @@ export function ScheduledTasksSettings(target: {
     ) ?? permittedEnvironments[0];
   return (
     <SettingsPageContainer>
+      {(scope.kind === "environment" || scope.kind === "all") && defaultEnvironment ? (
+        <OvernightScheduleSettings
+          key={defaultEnvironment.environmentId}
+          environmentId={defaultEnvironment.environmentId}
+          environmentLabel={settingsScopeEnvironmentLabel(defaultEnvironment, environments)}
+        />
+      ) : null}
       <SettingsSection
         {...setting("scheduled-tasks")}
         variant="plain"

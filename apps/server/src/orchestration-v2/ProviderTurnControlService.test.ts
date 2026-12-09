@@ -135,6 +135,7 @@ function layerProjectionStore(
       apply: () => Effect.void,
       getLimitRecoveryCandidates: () => Effect.die("unused getLimitRecoveryCandidates"),
       getGoalLoopCandidates: () => Effect.die("unused getGoalLoopCandidates"),
+      isIntervalScheduledTask: () => Effect.die("unused isIntervalScheduledTask"),
       hasGoalLoopSchedule: () => Effect.die("unused hasGoalLoopSchedule"),
       getLimitRecoveryWakeAt: () => Effect.die("unused getLimitRecoveryWakeAt"),
       getOpenRemoteDelegatedTasks: Effect.die("unused getOpenRemoteDelegatedTasks"),
