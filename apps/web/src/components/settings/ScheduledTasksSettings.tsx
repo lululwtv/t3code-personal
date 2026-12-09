@@ -211,6 +211,7 @@ const EMPTY_DRAFT: DraftState = {
   startFromOrigin: true,
   existingWorktreePath: "",
   modelSelection: null,
+  overrideBoundModel: false,
   runtimeMode: "full-access",
   interactionMode: "default",
   signatureEnabled: false,
@@ -1458,7 +1459,7 @@ function ScheduledTaskDestination({
           ? gt`The first run starts a thread with the workspace and model below. Later runs continue that conversation.`
           : gt`The first run starts a thread with the workspace and model below. Later runs post there, each in a fresh session without earlier runs' context.`
         : threadMode === "continue"
-          ? gt`Each run continues this conversation, in its workspace and with its current model.`
+          ? gt`Each run continues this conversation in its workspace.`
           : gt`Each run starts a fresh session in this thread, without earlier runs' context.`;
   return (
     <Field label={gt`Destination`} htmlFor="scheduled-task-destination">
@@ -1577,6 +1578,8 @@ function ScheduledTaskEditorForm({
     task?.schedule.type === "once";
   const offersThreadModes =
     environment?.serverConfig?.environment.capabilities.scheduledTaskThreadModes === true;
+  const offersBoundModel =
+    environment?.serverConfig?.environment.capabilities.scheduledTaskBoundModel === true;
   const connected =
     environment?.connection.phase === "connected" && environment.serverConfig !== null;
   const tasksQuery = useEnvironmentQuery(
@@ -1665,8 +1668,9 @@ function ScheduledTaskEditorForm({
     environmentId,
     draft.threadId ? (draft.threadId as ThreadId) : null,
   );
-  // Bound runs use the thread's current model, so the locked picker shows that one.
-  const shownSelection = draft.threadId
+  const usesBoundOverride = offersBoundModel && draft.threadId !== "" && draft.overrideBoundModel;
+  const canPickModel = draft.threadId === "" || usesBoundOverride;
+  const shownSelection = !canPickModel
     ? (boundThread?.modelSelection ?? null)
     : { instanceId: activeInstanceId, model: activeModel };
   const shownInstanceId = shownSelection?.instanceId ?? activeInstanceId;
@@ -1770,7 +1774,8 @@ function ScheduledTaskEditorForm({
       ...(draft.threadId === "" && draft.savedThreadId !== "" ? { unbindThread: true } : {}),
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
       workspaceStrategy,
-      modelSelection: selection,
+      modelSelection: draft.threadId ? (liveTask?.modelSelection ?? selection) : selection,
+      ...(offersBoundModel ? { boundModelOverride: usesBoundOverride ? selection : null } : {}),
       // Tasks have no mode picker; a mode above the administrator's ceiling would fail every run.
       runtimeMode:
         clampManagedRuntimeMode(environment?.serverConfig?.managedPolicy, draft.runtimeMode) ??
@@ -2026,11 +2031,31 @@ function ScheduledTaskEditorForm({
           </Field>
 
           <Field label={gt`Model`}>
+            {offersBoundModel && draft.threadId ? (
+              <div className="mb-2 flex items-center gap-2">
+                <Switch
+                  id="scheduled-task-bound-model"
+                  checked={draft.overrideBoundModel}
+                  disabled={saving || !connected}
+                  onCheckedChange={(overrideBoundModel) =>
+                    setDraft((current) => ({
+                      ...current,
+                      overrideBoundModel,
+                      modelSelection: overrideBoundModel
+                        ? (boundThread?.modelSelection ?? activeSelection)
+                        : null,
+                    }))
+                  }
+                />
+                <Label htmlFor="scheduled-task-bound-model">
+                  <T>Use a separate model for scheduled runs</T>
+                </Label>
+              </div>
+            ) : null}
             <div className="flex flex-wrap items-center gap-1.5">
               <ProviderModelPicker
                 environmentId={environmentId}
-                // The saved selection only seeds new threads; bound runs ignore it.
-                disabled={saving || !connected || draft.threadId !== ""}
+                disabled={saving || !connected || !canPickModel}
                 activeInstanceId={shownInstanceId}
                 model={shownModel}
                 lockedProvider={null}
@@ -2047,7 +2072,7 @@ function ScheduledTaskEditorForm({
                   }));
                 }}
               />
-              {!draft.threadId && activeSelection && activeEntry ? (
+              {canPickModel && activeSelection && activeEntry ? (
                 <TraitsPicker
                   provider={activeEntry.driverKind}
                   models={activeEntry.models}

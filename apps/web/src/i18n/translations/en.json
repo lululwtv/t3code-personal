@@ -18411,7 +18411,6 @@
   "1855d5d0f7f62b9e": "Each run starts a new thread with the workspace and model below.",
   "30cac4300861b79b": "The first run starts a thread with the workspace and model below. Later runs continue that conversation.",
   "407884d418462d6c": "The first run starts a thread with the workspace and model below. Later runs post there, each in a fresh session without earlier runs' context.",
-  "245d7f75e82193d6": "Each run continues this conversation, in its workspace and with its current model.",
   "a75a0689bcb3fae9": "Each run starts a fresh session in this thread, without earlier runs' context.",
   "1a1bbef01a4c2aaf": "Destination",
   "5c4e7c23312b0d86": "Destination thread",
@@ -22832,5 +22831,7 @@
       "v": "v"
     },
     " during this Singapore time window. Set matching times to turn it off."
-  ]
+  ],
+  "ba6555ae37583977": "Use a separate model for scheduled runs",
+  "f8347334f58ab16a": "Each run continues this conversation in its workspace."
 }

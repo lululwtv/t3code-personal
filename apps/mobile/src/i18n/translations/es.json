@@ -13701,5 +13701,6 @@
   ],
   "172bd168010e1783": "Ningún modelo de voz coincide.",
   "15cf1e5f6faf65ee": "Ninguna voz coincide.",
-  "7d3b54508db7f7fd": "Escribe un objetivo y una condición con Done when:, o usa status, pause, resume o cancel."
+  "7d3b54508db7f7fd": "Escribe un objetivo y una condición con Done when:, o usa status, pause, resume o cancel.",
+  "f41d7d2d811c9d19": "Usar un modelo distinto para las ejecuciones programadas"
 }

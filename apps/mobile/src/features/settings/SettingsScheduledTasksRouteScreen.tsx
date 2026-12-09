@@ -769,8 +769,11 @@ function TaskForm({
   const destinationLabel = useScheduledTaskDestinationLabel(environmentId, draft.threadId);
   const boundThread = useScheduledTaskThread(environmentId, draft.threadId);
   // Bound runs use the thread's current model, so the locked row shows that one.
-  const shownSelection =
-    draft.threadId === null ? draft.modelSelection : (boundThread?.modelSelection ?? null);
+  const offersBoundModel = config?.environment.capabilities.scheduledTaskBoundModel === true;
+  const canPickModel = draft.threadId === null || (offersBoundModel && draft.overrideBoundModel);
+  const shownSelection = canPickModel
+    ? draft.modelSelection
+    : (boundThread?.modelSelection ?? null);
   const modelOptions = buildModelOptions(config, null, undefined, draft.projectId);
   // Existing webhook tasks keep the option so they can still switch to a timer.
   const webhookDenial = managedCapabilityDenial(config?.managedPolicy, "webhookTasks", m);
@@ -876,12 +879,22 @@ function TaskForm({
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
       projectId: draft.projectId,
-      modelSelection: withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? []),
+      modelSelection:
+        (draft.threadId === null ? undefined : draft.task?.modelSelection) ??
+        withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? []),
       schedule,
       enabled: draft.enabled,
       threadId: draft.threadId,
       ...(draft.threadId === null && draft.task?.threadId != null ? { unbindThread: true } : {}),
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
+      ...(offersBoundModel
+        ? {
+            boundModelOverride:
+              draft.threadId !== null && draft.overrideBoundModel
+                ? withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? [])
+                : null,
+          }
+        : {}),
       workspaceStrategy:
         draft.workspace === "root"
           ? { type: "root" }
@@ -1005,6 +1018,28 @@ function TaskForm({
               });
             }}
           />
+          {offersBoundModel && draft.threadId !== null ? (
+            <View className="min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3">
+              <Text textRole="body" className="min-w-0 flex-1 text-foreground">
+                {gt`Use a separate model for scheduled runs`}
+              </Text>
+              <ThemedSwitch
+                accessibilityLabel={gt`Use a separate model for scheduled runs`}
+                value={draft.overrideBoundModel}
+                disabled={saving || dictationPending || environmentUnavailable}
+                onValueChange={(overrideBoundModel) =>
+                  setDraft((current) => ({
+                    ...current,
+                    overrideBoundModel,
+                    modelSelection:
+                      overrideBoundModel && boundThread
+                        ? boundThread.modelSelection
+                        : current.modelSelection,
+                  }))
+                }
+              />
+            </View>
+          ) : null}
           <PickerRow
             label={gt`Model`}
             borderTop
@@ -1018,10 +1053,7 @@ function TaskForm({
               (modelOptions.length ? gt`Choose model` : gt`No models available`)
             }
             onPress={() => navigation.navigate("SettingsScheduledTaskModel")}
-            // The saved selection only seeds new threads; bound runs ignore it.
-            disabled={
-              saving || dictationPending || environmentUnavailable || draft.threadId !== null
-            }
+            disabled={saving || dictationPending || environmentUnavailable || !canPickModel}
           />
         </SettingsSection>
 

@@ -20068,7 +20068,6 @@
   "1855d5d0f7f62b9e": "Każde uruchomienie tworzy nowy wątek z poniższym workspace i modelem.",
   "30cac4300861b79b": "Pierwsze uruchomienie tworzy wątek z poniższym workspace i modelem. Kolejne uruchomienia kontynuują tę rozmowę.",
   "407884d418462d6c": "Pierwsze uruchomienie tworzy wątek z poniższym workspace i modelem. Kolejne uruchomienia piszą tam, każde w nowej sesji bez kontekstu wcześniejszych uruchomień.",
-  "245d7f75e82193d6": "Każde uruchomienie kontynuuje tę rozmowę, w swoim workspace i z bieżącym modelem.",
   "a75a0689bcb3fae9": "Każde uruchomienie rozpoczyna nową sesję w tym wątku, bez kontekstu wcześniejszych uruchomień.",
   "1a1bbef01a4c2aaf": "Miejsce docelowe",
   "5c4e7c23312b0d86": "Wątek docelowy",
@@ -24759,5 +24758,7 @@
       "v": "v"
     },
     " during this Singapore time window. Set matching times to turn it off."
-  ]
+  ],
+  "ba6555ae37583977": "Używaj osobnego modelu do zaplanowanych uruchomień",
+  "f8347334f58ab16a": "Każde uruchomienie kontynuuje tę rozmowę w jej obszarze roboczym."
 }
