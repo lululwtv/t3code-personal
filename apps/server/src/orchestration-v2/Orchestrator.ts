@@ -17786,10 +17786,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       report && (report.action !== "wait" || armed)
         ? GoalLoop.goalLoopReport(goal, run.id, report)
         : goal;
-    if (reported.status === "active" && projection.subagents.some(unfinishedTask)) return;
+    // An owner can have independent ready work while a child owns a dependency.
+    if (
+      reported.status === "active" &&
+      report?.action !== "progress" &&
+      projection.subagents.some(unfinishedTask)
+    )
+      return;
     const next =
       reported.status === "active"
-        ? GoalLoop.recoverGoalLoop(reported, run.id, GoalLoop.goalLoopOutcome(projection, run.id))
+        ? GoalLoop.recoverGoalLoop(
+            reported,
+            run.id,
+            report?.action === "progress"
+              ? report.detail
+              : GoalLoop.goalLoopOutcome(projection, run.id),
+          )
         : reported;
     yield* writeGoal(command, events, thread, next, now);
     const messageId = MessageId.make(`message:goal-loop:${goal.id}:run:${run.id}`);
