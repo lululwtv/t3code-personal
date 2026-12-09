@@ -1159,7 +1159,7 @@ export const layer = Layer.effect(
             yield* rescheduleMissedRun(
               active,
               startedAt,
-              "overnight cadence",
+              "overnight pause",
               undefined,
               iso(deferred),
             );
@@ -1228,7 +1228,9 @@ export const layer = Layer.effect(
             ? directRunFireKey(active.id, startedAt, trigger)
             : `${active.id}:webhook:${webhook.deliveryId}`;
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
-        const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
+        const messageId = MessageId.make(
+          `scheduled-task-message:${fireKey}${trigger === "scheduled" ? `:${active.schedule.type}` : ""}`,
+        );
         const prompt = webhook?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
 
@@ -1462,8 +1464,8 @@ export const layer = Layer.effect(
           const policy = yield* settings.value.getSettings.pipe(
             Effect.mapError((cause) => taskError("Could not read schedule settings.", { cause })),
           );
-          const { start, end, minutes } = policy.overnightSchedule;
-          const key = `${start}/${end}/${minutes}`;
+          const { start, end } = policy.overnightSchedule;
+          const key = `${start}/${end}`;
           if (key !== checkedOvernightPolicy) {
             const restored = yield* sql`
               UPDATE scheduled_tasks

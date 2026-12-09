@@ -92,14 +92,14 @@ it.effect(
           createdBy: original.createdBy,
           lastRunAt: "2026-12-08T13:50:00.000Z",
           lastRunStatus: "succeeded",
-          nextRunAt: "2026-12-08T15:50:00.000Z",
+          nextRunAt: "2026-12-09T00:00:00.000Z",
         });
         yield* settings.updateSettings({
-          overnightSchedule: { start: "22:00", end: "08:00", minutes: 60 },
+          overnightSchedule: { start: "22:00", end: "07:00", minutes: 60 },
         });
         yield* Effect.flatten(Ref.get(sweep));
         expect((yield* service.list()).tasks[0]).toMatchObject({
-          nextRunAt: "2026-12-08T14:50:00.000Z",
+          nextRunAt: "2026-12-08T23:00:00.000Z",
           lastRunAt: "2026-12-08T13:50:00.000Z",
         });
       }).pipe(Effect.provide(makeService()), Effect.scoped);

@@ -429,7 +429,7 @@ function OvernightScheduleSettings({
                 overnightSchedule: {
                   start: String(values.get("start")),
                   end: String(values.get("end")),
-                  minutes: Number(values.get("minutes")),
+                  minutes: policy.minutes,
                 },
               },
             },
@@ -438,8 +438,8 @@ function OvernightScheduleSettings({
       >
         <p className="text-sm text-muted-foreground">
           <T>
-            Singapore time on <Var>{environmentLabel}</Var>. Applies to automatic intervals shorter
-            than one hour. Set matching times to turn it off.
+            Pauses automatic intervals on <Var>{environmentLabel}</Var> during this Singapore time
+            window. Set matching times to turn it off.
           </T>
         </p>
         <fieldset disabled={!canWrite || pending} className="flex flex-wrap items-end gap-3">
@@ -450,17 +450,6 @@ function OvernightScheduleSettings({
           <label className="text-sm">
             <T>End</T>
             <Input type="time" name="end" defaultValue={policy.end} required />
-          </label>
-          <label className="text-sm">
-            <T>Minimum minutes between runs</T>
-            <Input
-              type="number"
-              name="minutes"
-              min={60}
-              max={720}
-              defaultValue={policy.minutes}
-              required
-            />
           </label>
           <Button type="submit" size="sm">
             <T>Save</T>

@@ -7,18 +7,16 @@ import { isSameSchedule, nextScheduledRunAt, overnightScheduleDeferral } from ".
 describe("scheduled task schedule calculation", () => {
   it.each([
     ["2026-12-08T21:59:00+08:00", 15, null],
-    ["2026-12-08T22:00:00+08:00", 15, "2026-12-08T14:45:00.000Z"],
-    ["2026-12-09T00:00:00+08:00", 15, "2026-12-08T16:45:00.000Z"],
+    ["2026-12-08T22:00:00+08:00", 15, "2026-12-09T00:00:00.000Z"],
+    ["2026-12-09T00:00:00+08:00", 15, "2026-12-09T00:00:00.000Z"],
     ["2026-12-09T07:59:00+08:00", 15, "2026-12-09T00:00:00.000Z"],
     ["2026-12-09T08:00:00+08:00", 15, null],
-    ["2026-12-09T04:00:00+08:00", 90, null],
+    ["2026-12-09T04:00:00+08:00", 90, "2026-12-09T00:00:00.000Z"],
   ] as const)("checks the Singapore boundary at %s and interval %s", (time, minutes, expected) => {
     const now = DateTime.makeUnsafe(time);
     const next = overnightScheduleDeferral(
       {
         schedule: { type: "interval", everyMs: minutes * 60_000 },
-        nextRunAt: time,
-        lastRunAt: DateTime.formatIso(DateTime.addDuration(now, -15 * 60_000)),
       },
       now,
       DEFAULT_OVERNIGHT_SCHEDULE,

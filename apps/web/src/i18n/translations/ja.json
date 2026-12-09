@@ -22099,12 +22099,14 @@
   "689e460872fc100a": "View default owner prompt",
   "97ff0f6e97fe6236": "Use at most 64 KiB of text.",
   "ec795f9446b8207b": "Overnight schedule cadence",
-  "bc819aa5874784a6": [
-    "Singapore time on ",
-    { "i": 1, "v": "v" },
-    ". Applies to automatic intervals shorter than one hour. Set matching times to turn it off."
-  ],
   "7a4e5e17bc86fd03": "Start",
   "e72a5d4b2081c99a": "End",
-  "7f0cd023422532e2": "Minimum minutes between runs"
+  "83473e0705130255": [
+    "Pauses automatic intervals on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " during this Singapore time window. Set matching times to turn it off."
+  ]
 }

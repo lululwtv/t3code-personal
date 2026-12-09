@@ -21,14 +21,18 @@ function effectiveIntervalMs(everyMs: number): number {
 
 /** Defer only a due automatic interval; retain its cadence on either side of the window. */
 export function overnightScheduleDeferral(
-  task: Pick<ScheduledTask, "schedule" | "lastRunAt" | "nextRunAt">,
+  task: Pick<ScheduledTask, "schedule">,
   now: DateTime.DateTime,
   policy: ServerSettings["overnightSchedule"],
 ): DateTime.DateTime | null {
-  if (task.schedule.type !== "interval" || !task.lastRunAt || !task.nextRunAt) return null;
-  const intervalMs = effectiveIntervalMs(task.schedule.everyMs);
-  const capMs = policy.minutes * MINUTE_MS;
-  if (intervalMs >= 60 * MINUTE_MS || policy.start === policy.end) return null;
+  return task.schedule.type === "interval" ? overnightPauseEndsAt(now, policy) : null;
+}
+
+export function overnightPauseEndsAt(
+  now: DateTime.DateTime,
+  policy: ServerSettings["overnightSchedule"],
+): DateTime.DateTime | null {
+  if (policy.start === policy.end) return null;
 
   const local = DateTime.makeZonedUnsafe(DateTime.toEpochMillis(now), {
     timeZone: "Asia/Singapore",
@@ -46,14 +50,12 @@ export function overnightScheduleDeferral(
       : minute >= startMinute || minute < endMinute;
   if (!inWindow) return null;
 
-  const limit = Date.parse(task.lastRunAt) + capMs;
   const nowMs = DateTime.toEpochMillis(now);
-  if (limit <= nowMs) return null;
   const endMs =
     nowMs -
     (parts.second * 1000 + parts.millisecond) +
     ((endMinute - minute + 1440) % 1440) * MINUTE_MS;
-  return DateTime.makeUnsafe(Math.min(limit, endMs));
+  return DateTime.makeUnsafe(endMs);
 }
 
 export function nextScheduledRunAt(
