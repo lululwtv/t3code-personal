@@ -265,6 +265,7 @@ export const layer = Layer.effect(
       // Absorb window errors so readiness can reset restartAttempt.
       onReady: (httpBaseUrl, pid) =>
         FiberHandle.run(updateMarkerWait, releaseUpdateMarker(httpBaseUrl, pid)).pipe(
+          Effect.andThen(configuration.onPrimaryReady ?? Effect.void),
           Effect.andThen(reloadStaleMain),
           Effect.andThen(desktopWindow.handleBackendReady(httpBaseUrl)),
           // Only once the main window exists, so the recovery window never closes into nothing.
@@ -276,7 +277,11 @@ export const layer = Layer.effect(
           ),
         ),
       onStartupFailure: (failure) =>
-        SubscriptionRef.set(primaryBackendStartup, { _tag: "Failing", ...failure }),
+        (configuration.onPrimaryStartupFailure ?? Effect.void).pipe(
+          Effect.andThen(
+            SubscriptionRef.set(primaryBackendStartup, { _tag: "Failing", ...failure }),
+          ),
+        ),
       onMigrationProgress: (progress) => Ref.set(databaseMigrationProgress, progress),
       onShutdown: () =>
         FiberHandle.clear(updateMarkerWait).pipe(

@@ -22948,13 +22948,18 @@
   "a3cbefabbc35d619": "Den här instansen kan köra chattar och lagra historiken utanför T3.",
   "1b4ad6faa2e0700c": "Chattar är blockerade tills du tillåter instansen att lagra historiken utanför T3.",
   "7d3b54508db7f7fd": "Ange ett mål och ett slutvillkor efter Done when: eller använd status, pause, resume eller cancel.",
+  "fdc18fe7f3181b7f": "Harness instructions",
+  "3c4f3f5e90e80d57": "Custom harness instructions",
+  "9f9accc70dae061f": "Edit the owner prompt for local Codex and Claude chats on the primary environment. Saved changes apply when the next turn starts. Built-in instructions and permissions still apply.",
+  "b48e18be9fe18d22": "Loading harness instructions…",
+  "9247ebafa268c76b": "Effective owner prompt",
+  "3c36ea74a97ae65c": "No owner instructions.",
+  "689e460872fc100a": "View default owner prompt",
+  "97ff0f6e97fe6236": "Use at most 64 KiB of text.",
   "ec795f9446b8207b": "Overnight schedule cadence",
   "bc819aa5874784a6": [
     "Singapore time on ",
-    {
-      "i": 1,
-      "v": "v"
-    },
+    { "i": 1, "v": "v" },
     ". Applies to automatic intervals shorter than one hour. Set matching times to turn it off."
   ],
   "7a4e5e17bc86fd03": "Start",

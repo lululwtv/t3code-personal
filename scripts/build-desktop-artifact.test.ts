@@ -361,6 +361,58 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("embeds only a validated Ed25519 public key and loader in opted-in mac builds", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const keyPath = path.join(root, "synthetic-public.pem");
+      const keys = NodeCrypto.generateKeyPairSync("ed25519");
+      const config = (platform: "mac" | "linux", file: string | undefined) =>
+        createBuildConfig(
+          platform,
+          "dir",
+          "0.0.33-pr.8182.1",
+          false,
+          false,
+          undefined,
+          undefined,
+        ).pipe(
+          Effect.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env: file ? { T3CODE_DESKTOP_BACKEND_PUBLIC_KEY_PATH: file } : {},
+              }),
+            ),
+          ),
+        );
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(config("mac", keyPath))));
+      yield* fs.writeFileString(keyPath, "invalid");
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(config("mac", keyPath))));
+      yield* fs.writeFileString(
+        keyPath,
+        keys.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      );
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(config("mac", keyPath))));
+      yield* fs.writeFileString(
+        keyPath,
+        keys.publicKey.export({ type: "spki", format: "pem" }).toString(),
+      );
+      const resources = (build: Record<string, unknown>) =>
+        (build.extraResources as { from: string; to: string }[]).filter((r) =>
+          r.to.startsWith("desktop-backend-"),
+        );
+      const mac = resources(yield* config("mac", keyPath));
+      assert.deepEqual(
+        mac.map((r) => r.to),
+        ["desktop-backend-public-key.pem", "desktop-backend-loader.cjs"],
+      );
+      assert.equal(mac[0]!.from, keyPath);
+      assert.deepEqual(resources(yield* config("mac", undefined)), []);
+      assert.deepEqual(resources(yield* config("linux", keyPath)), []);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("omits update feeds for pull request preview builds", () =>
     Effect.gen(function* () {
       const preview = yield* createBuildConfig(

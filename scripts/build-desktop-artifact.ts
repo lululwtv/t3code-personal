@@ -2861,6 +2861,31 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       }
     }
   }
+  if (platform === "mac") {
+    const publicKeyPath = yield* Config.String("T3CODE_DESKTOP_BACKEND_PUBLIC_KEY_PATH").pipe(
+      Config.option,
+    );
+    if (Option.isSome(publicKeyPath)) {
+      const from = publicKeyPath.value;
+      yield* Effect.tryPromise({
+        try: async () => {
+          if (!path.isAbsolute(from) || !(await NodeFSP.lstat(from)).isFile())
+            throw new Error("Expected absolute regular public key file");
+          const bytes = await NodeFSP.readFile(from, "utf8");
+          if (!bytes.startsWith("-----BEGIN PUBLIC KEY-----"))
+            throw new Error("Expected public key PEM; private keys must never be packaged");
+          const key = NodeCrypto.createPublicKey(bytes);
+          if (key.asymmetricKeyType !== "ed25519") throw new Error("Expected Ed25519 public key");
+        },
+        catch: (cause) => ownerResourceConfigError("Invalid desktop backend public key.", cause),
+      });
+      ownerResources.push({ from, to: "desktop-backend-public-key.pem" });
+      ownerResources.push({
+        from: path.join(yield* RepoRoot, "apps/desktop/resources/desktop-backend-loader.cjs"),
+        to: "desktop-backend-loader.cjs",
+      });
+    }
+  }
   const buildConfig: Record<string, unknown> = {
     afterPack: path.join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
     appId: DESKTOP_APP_ID,
