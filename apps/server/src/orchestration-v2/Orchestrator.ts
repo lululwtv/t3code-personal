@@ -17792,7 +17792,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
     const authority = goalRunAuthority(goal, run, projection);
-    const rootReport = authority && GoalLoop.goalLoopFinalReport(goal, run, projection);
+    const rootReport = authority ? GoalLoop.goalLoopFinalReport(goal, run, projection) : null;
     const report =
       authority === "owner" || (authority === "worker" && rootReport?.action === "complete")
         ? rootReport
@@ -17828,6 +17828,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             report?.action === "progress"
               ? report.detail
               : GoalLoop.goalLoopOutcome(projection, run.id),
+            GoalLoop.goalLoopProgressEvidence(goal, run, report, projection),
           )
         : reported;
     yield* writeGoal(command, events, thread, next, now);

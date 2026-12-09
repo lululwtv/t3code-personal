@@ -4955,13 +4955,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         completionWake: "always",
       });
       const detail = "Activation needs approval. Next: verify the protected-read fixture locally.";
-      yield* finish(first, { action: "progress", detail });
+      const evidence = "fixture-dependency-verified";
+      yield* finish(first, { action: "progress", detail, evidence }, evidence);
       yield* sync(first, "independent-proof-start");
       yield* sync(first, "independent-proof-replay");
       const continued = yield* read;
       assert.lengthOf(continued.subagents, 1);
       assert.lengthOf(continued.runs, 2);
       assert.equal(continued.thread.goalLoop?.detail, detail);
+      assert.equal(continued.thread.goalLoop?.attempts, 0);
+      assert.lengthOf(continued.thread.goalLoop?.progressEvidence ?? [], 1);
       const proof = continued.runs[1]!;
       assert.include(
         continued.messages.find((entry) => entry.id === proof.userMessageId)?.text,
