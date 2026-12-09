@@ -23201,6 +23201,17 @@
   "3c36ea74a97ae65c": "No owner instructions.",
   "689e460872fc100a": "View default owner prompt",
   "97ff0f6e97fe6236": "Use at most 64 KiB of text.",
+  "ec795f9446b8207b": "Overnight schedule cadence",
+  "7a4e5e17bc86fd03": "Start",
+  "e72a5d4b2081c99a": "End",
+  "83473e0705130255": [
+    "Pauses automatic intervals on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " during this Singapore time window. Set matching times to turn it off."
+  ],
   "3e1d28ad649d5ed7": "Empiler le message",
   "f9c2929d41e821ce": [
     "Cliquez pour empiler. Pour mettre en file d’attente, cliquez en maintenant ",

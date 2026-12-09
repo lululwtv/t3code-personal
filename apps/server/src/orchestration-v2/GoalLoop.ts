@@ -59,6 +59,7 @@ export function goalLoopPrompt(goal: OrchestrationV2GoalLoop): string {
     }),
     "```",
     "For wait, include waitFor with the exact watched PR URL, pending task ID, or enabled schedule ID that wakes this chat. Resume only the work authorized by the user.",
+    "For progress, include evidence from this turn showing a newly verified step. New evidence resets the recovery limit, so keep advancing until the goal is done. Reusing an old receipt or merely announcing the next step does not reset it.",
   ].join("\n");
 }
 
@@ -110,10 +111,22 @@ export function recoverGoalLoop(
   goal: OrchestrationV2GoalLoop,
   runId: RunId,
   outcome: string,
+  verifiedProgress?: string,
 ): OrchestrationV2GoalLoop {
   if (goal.status !== "active" || goal.lastHandledRunId === runId) return goal;
   const signature = String(Hash.string(outcome.trim().replace(/\s+/g, " ").toLowerCase()));
   const repeated = signature === goal.lastOutcome ? goal.repeated + 1 : 1;
+  const history = goal.progressEvidence ?? [];
+  if (repeated === 1 && verifiedProgress !== undefined && !history.includes(verifiedProgress)) {
+    return {
+      ...goal,
+      attempts: 0,
+      repeated,
+      lastOutcome: signature,
+      lastHandledRunId: runId,
+      progressEvidence: [...history, verifiedProgress],
+    };
+  }
   const stalled = repeated >= 3 || goal.attempts >= 8;
   return {
     ...goal,
@@ -197,6 +210,17 @@ export function goalLoopFinalReport(
   )
     return null;
   return report;
+}
+
+export function goalLoopProgressEvidence(
+  goal: OrchestrationV2GoalLoop,
+  run: OrchestrationV2Run,
+  report: OrchestrationV2GoalLoopReport | null,
+  projection: Outcomes,
+): string | undefined {
+  const evidence = report?.action === "progress" ? report.evidence?.trim() : undefined;
+  if (!evidence || !goalLoopEvidenceMatches(goal, run, evidence, projection)) return undefined;
+  return String(Hash.string(evidence.replace(/\s+/g, " ").toLowerCase()));
 }
 
 function goalLoopEvidenceMatches(
