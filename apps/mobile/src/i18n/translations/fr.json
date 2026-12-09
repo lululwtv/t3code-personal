@@ -12011,14 +12011,6 @@
     }
   ],
   "d3284a7eb4a66f1b": "Mettez à jour ce fournisseur sur la machine de l’environnement.",
-  "c44d11fba59128ae": [
-    "Appuyez longuement sur le bouton d’envoi pour utiliser l’autre option pour un seul message. Avec un clavier physique, maintenez ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " pendant l’envoi."
-  ],
   "06cd6b2977eca575": "S’applique à la zone de saisie quand un clavier physique est connecté.",
   "594e7e2af13a8e52": "Les téléphones affichent les quatre premières sections activées ; les barres latérales des tablettes Android affichent toutes les sections activées. Les sections restantes apparaissent en haut des Paramètres. Les sections masquées n’apparaissent qu’ici. Paramètres reste toujours en dernier. Enregistré sur cet appareil.",
   "e4ae57e5f7524e2b": "Choisissez les liens de navigation. Les paramètres restent toujours visibles. Enregistré sur cet appareil.",
@@ -13747,5 +13739,16 @@
   "172bd168010e1783": "Aucun modèle vocal ne correspond.",
   "15cf1e5f6faf65ee": "Aucune voix ne correspond.",
   "7d3b54508db7f7fd": "Saisissez un objectif et une condition après Done when:, ou utilisez status, pause, resume ou cancel.",
-  "f41d7d2d811c9d19": "Utiliser un modèle distinct pour les exécutions planifiées"
+  "f41d7d2d811c9d19": "Utiliser un modèle distinct pour les exécutions planifiées",
+  "d2fac3d052d07621": "Empiler",
+  "40cfb72155842245": "Votre message rejoint d’abord la file d’attente. S’il peut encore réorienter le tour en cours, il le fait. Sinon, il garde sa place dans la file.",
+  "cc83bb4187185c8f": "Mettre en file d’attente, puis réorienter si possible",
+  "b80b421d785868f9": [
+    "Appuyez longuement sur le bouton d’envoi pour choisir comment envoyer un seul message. Avec un clavier physique, maintenez ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " enfoncée pendant l’envoi."
+  ]
 }

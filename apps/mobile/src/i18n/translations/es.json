@@ -11961,14 +11961,6 @@
     }
   ],
   "d3284a7eb4a66f1b": "Actualiza este proveedor en la máquina del entorno.",
-  "c44d11fba59128ae": [
-    "Mantén pulsado el botón de enviar para usar la otra opción con un solo mensaje. Con un teclado físico, mantén ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " al enviar."
-  ],
   "06cd6b2977eca575": "Se aplica al cuadro de mensaje cuando hay un teclado físico conectado.",
   "594e7e2af13a8e52": "Los teléfonos muestran las cuatro primeras secciones activadas; las barras de las tabletas Android muestran todas las activadas. Las secciones restantes aparecen arriba en Ajustes. Las secciones ocultas solo aparecen aquí. Ajustes siempre queda al final. Se guarda en este dispositivo.",
   "e4ae57e5f7524e2b": "Elige qué enlaces aparecen en la navegación. Ajustes siempre permanece visible. Se guarda en este dispositivo.",
@@ -13702,5 +13694,16 @@
   "172bd168010e1783": "Ningún modelo de voz coincide.",
   "15cf1e5f6faf65ee": "Ninguna voz coincide.",
   "7d3b54508db7f7fd": "Escribe un objetivo y una condición con Done when:, o usa status, pause, resume o cancel.",
-  "f41d7d2d811c9d19": "Usar un modelo distinto para las ejecuciones programadas"
+  "f41d7d2d811c9d19": "Usar un modelo distinto para las ejecuciones programadas",
+  "d2fac3d052d07621": "Apilar",
+  "40cfb72155842245": "Tu mensaje se pone primero en cola. Si todavía puede redirigir el turno actual, lo hace. Si no, conserva su lugar en la cola.",
+  "cc83bb4187185c8f": "Poner en cola primero y redirigir si es posible",
+  "b80b421d785868f9": [
+    "Mantén pulsado el botón de enviar para elegir cómo enviar un solo mensaje. Con un teclado físico, mantén pulsado ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " al enviar."
+  ]
 }

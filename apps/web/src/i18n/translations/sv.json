@@ -18918,23 +18918,6 @@
   "67684646fd3d0740": "Ta även med färdigheter i kommandomenyn /. Färdigheter visas alltid när du skriver $.",
   "5330d83faeb09d76": "Återställ färdigheter i snedstrecksmenyn till standard",
   "35e215c75ee4d42c": "Uppföljningar",
-  "1f17a69cfdc736ab": [
-    "Köa uppföljningar medan agenten körs eller styr om den pågående körningen. Tryck ",
-    ["modifier"],
-    " + Enter för promptar på en rad eller ",
-    ["modifier"],
-    " + Shift + Enter för promptar på flera rader för att göra tvärtom för ett meddelande."
-  ],
-  "c799dfbe897ec20c": [
-    "Köa uppföljningar medan agenten körs eller styr om den pågående körningen. Tryck ",
-    ["modifier"],
-    " + Shift + Enter för att göra tvärtom för ett meddelande."
-  ],
-  "8c117d69555d4a8d": [
-    "Köa uppföljningar medan agenten körs eller styr om den pågående körningen. Tryck ",
-    ["modifier"],
-    " + Enter för att göra tvärtom för ett meddelande."
-  ],
   "37efd4f10442a105": "Återställ beteende för uppföljningar till standard",
   "a30cf22729b62ba6": "Köa",
   "e8b66ff2206124b3": "Styr om",
@@ -22967,5 +22950,37 @@
     " during this Singapore time window. Set matching times to turn it off."
   ],
   "ba6555ae37583977": "Använd en separat modell för schemalagda körningar",
-  "f8347334f58ab16a": "Varje körning fortsätter den här konversationen i dess arbetsyta."
+  "f8347334f58ab16a": "Varje körning fortsätter den här konversationen i dess arbetsyta.",
+  "3e1d28ad649d5ed7": "Stapla meddelandet",
+  "f9c2929d41e821ce": [
+    "Klicka för att stapla. För att köa, klicka med ",
+    ["modifier"],
+    " nedtryckt eller använd ",
+    ["shortcut"],
+    "."
+  ],
+  "8d529d7bb295553a": [
+    "Klicka för att stapla. För att köa, klicka med ",
+    ["modifier"],
+    " nedtryckt."
+  ],
+  "e610a53fdb2a977e": [
+    "Stapla lägger först meddelandet i kön och styr sedan om den pågående körningen om det går. Tryck på ",
+    ["modifier"],
+    " + Enter för instruktioner på en rad eller ",
+    ["modifier"],
+    " + Skift + Enter för instruktioner på flera rader om du vill använda den alternativa åtgärden en gång."
+  ],
+  "2a6c22a6f2228aa6": [
+    "Stapla lägger först meddelandet i kön och styr sedan om den pågående körningen om det går. Tryck på ",
+    ["modifier"],
+    " + Skift + Enter för att använda den alternativa åtgärden en gång."
+  ],
+  "dc97c9e89f3f3e5f": [
+    "Stapla lägger först meddelandet i kön och styr sedan om den pågående körningen om det går. Tryck på ",
+    ["modifier"],
+    " + Enter för att använda den alternativa åtgärden en gång."
+  ],
+  "ae0075274e8eb1dd": "Stapla",
+  "5b54bfc50ee57e3a": "Stapla"
 }

@@ -630,6 +630,14 @@ describe("thread outbox", () => {
     ).toBe(true);
   });
 
+  it("persists Stack for a queued send across a reconnect", () => {
+    const message = {
+      ...queuedMessage({ messageId: "stack", createdAt: "2026-11-03T10:00:00.000Z" }),
+      dispatchMode: "stack",
+    } satisfies QueuedThreadMessage;
+    expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(message))).toEqual(message);
+  });
+
   it("retries transport failures but drops deterministic command failures", () => {
     expect(shouldRetryThreadOutboxDelivery(new Error("Socket is not connected"))).toBe(true);
     expect(

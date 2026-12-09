@@ -41,7 +41,7 @@ describe("decodePreferences", () => {
     });
   });
 
-  it("round-trips what it writes", () => {
+  it.each(["queue", "steer", "stack"] as const)("round-trips the %s preference", (behavior) => {
     const preferences = {
       language: "de",
       theme: "light",
@@ -55,7 +55,7 @@ describe("decodePreferences", () => {
       codeWordBreak: true,
       terminalFontSize: 12.5,
       androidNavigationStyle: "one-ui",
-      followUpBehavior: "queue",
+      followUpBehavior: behavior,
       composerEnterBehavior: "newline",
       projectGroupingMode: "repository_path",
       threadListFilters: { environmentId: null, projectKey: "repo:github.com/t3/code" },

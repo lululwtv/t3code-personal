@@ -206,12 +206,14 @@ const COMPOSER_ATTACHMENT_ENTERING =
     : FadeIn.delay(COMPOSER_TRANSITION_DURATION_MS).duration(160).reduceMotion(ReduceMotion.System);
 
 const FOLLOW_UP_ACTION_LABEL = {
+  stack: msg({ context: "verb, follow-up behavior" })`Stack`,
   queue: msg({ context: "verb, send after the current turn" })`Queue`,
   steer: msg("Steer now"),
   restart: msg("Restart turn"),
 } as const;
 
 const FOLLOW_UP_ACTION_SUBTITLE = {
+  stack: msg("Queue first, then steer if possible"),
   queue: msg("Run after the current turn"),
   steer: msg("Interrupt what the agent is doing"),
   restart: msg("Start the turn over with this message"),

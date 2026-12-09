@@ -11944,14 +11944,6 @@
     }
   ],
   "d3284a7eb4a66f1b": "Atualize este provedor na máquina do ambiente.",
-  "c44d11fba59128ae": [
-    "Mantenha pressionado o botão de enviar para usar a outra opção em uma única mensagem. Com um teclado físico, segure ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ao enviar."
-  ],
   "06cd6b2977eca575": "Vale para o editor de mensagens quando um teclado físico está conectado.",
   "594e7e2af13a8e52": "Os celulares mostram as quatro primeiras seções ativadas; as barras laterais dos tablets Android mostram todas as seções ativadas. As seções restantes aparecem no topo de Configurações. As seções ocultas aparecem só aqui. Configurações sempre fica por último. Salvo neste dispositivo.",
   "e4ae57e5f7524e2b": "Escolha os links de navegação. Configurações fica sempre visível. Salvo neste dispositivo.",
@@ -13690,5 +13682,16 @@
   "172bd168010e1783": "Nenhum modelo de voz corresponde.",
   "15cf1e5f6faf65ee": "Nenhuma voz corresponde.",
   "7d3b54508db7f7fd": "Digite um objetivo e uma condição após Done when: ou use status, pause, resume ou cancel.",
-  "f41d7d2d811c9d19": "Usar um modelo separado para execuções agendadas"
+  "f41d7d2d811c9d19": "Usar um modelo separado para execuções agendadas",
+  "d2fac3d052d07621": "Empilhar",
+  "40cfb72155842245": "Sua mensagem entra primeiro na fila. Se ainda puder direcionar o turno atual, ela o faz. Caso contrário, mantém seu lugar na fila.",
+  "cc83bb4187185c8f": "Enfileirar primeiro e direcionar se possível",
+  "b80b421d785868f9": [
+    "Mantenha pressionado o botão de enviar para escolher como enviar uma única mensagem. Com um teclado físico, mantenha ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " pressionado ao enviar."
+  ]
 }

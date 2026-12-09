@@ -19023,23 +19023,6 @@
   "67684646fd3d0740": "Incluye también las skills en el menú de comandos /. Las skills siempre aparecen al escribir $.",
   "5330d83faeb09d76": "Restablecer las skills del menú de barra al valor predeterminado",
   "35e215c75ee4d42c": "Seguimientos",
-  "1f17a69cfdc736ab": [
-    "Pon en cola los seguimientos mientras el agente trabaja o redirige la ejecución actual. Pulsa ",
-    ["modifier"],
-    " + Enter en prompts de una línea o ",
-    ["modifier"],
-    " + Shift + Enter en prompts de varias líneas para hacer lo contrario con un mensaje."
-  ],
-  "c799dfbe897ec20c": [
-    "Pon en cola los seguimientos mientras el agente trabaja o redirige la ejecución actual. Pulsa ",
-    ["modifier"],
-    " + Shift + Enter para hacer lo contrario con un mensaje."
-  ],
-  "8c117d69555d4a8d": [
-    "Pon en cola los seguimientos mientras el agente trabaja o redirige la ejecución actual. Pulsa ",
-    ["modifier"],
-    " + Enter para hacer lo contrario con un mensaje."
-  ],
   "37efd4f10442a105": "Restablecer el comportamiento de los seguimientos al valor predeterminado",
   "a30cf22729b62ba6": "Poner en cola",
   "e8b66ff2206124b3": "Redirigir",
@@ -23118,5 +23101,37 @@
     " during this Singapore time window. Set matching times to turn it off."
   ],
   "ba6555ae37583977": "Usar un modelo distinto para las ejecuciones programadas",
-  "f8347334f58ab16a": "Cada ejecución continúa esta conversación en su espacio de trabajo."
+  "f8347334f58ab16a": "Cada ejecución continúa esta conversación en su espacio de trabajo.",
+  "3e1d28ad649d5ed7": "Apilar mensaje",
+  "f9c2929d41e821ce": [
+    "Haz clic para apilar. Para poner en cola, haz clic con ",
+    ["modifier"],
+    " pulsado o usa ",
+    ["shortcut"],
+    "."
+  ],
+  "8d529d7bb295553a": [
+    "Haz clic para apilar. Para poner en cola, haz clic con ",
+    ["modifier"],
+    " pulsado."
+  ],
+  "e610a53fdb2a977e": [
+    "Al apilar, el mensaje se pone primero en cola y, si es posible, redirige el turno actual. Pulsa ",
+    ["modifier"],
+    " + Enter para instrucciones de una línea o ",
+    ["modifier"],
+    " + Shift + Enter para instrucciones de varias líneas y así usar una vez la acción alternativa."
+  ],
+  "2a6c22a6f2228aa6": [
+    "Al apilar, el mensaje se pone primero en cola y, si es posible, redirige el turno actual. Pulsa ",
+    ["modifier"],
+    " + Shift + Enter para usar una vez la acción alternativa."
+  ],
+  "dc97c9e89f3f3e5f": [
+    "Al apilar, el mensaje se pone primero en cola y, si es posible, redirige el turno actual. Pulsa ",
+    ["modifier"],
+    " + Enter para usar una vez la acción alternativa."
+  ],
+  "ae0075274e8eb1dd": "Apilar",
+  "5b54bfc50ee57e3a": "Apilar"
 }

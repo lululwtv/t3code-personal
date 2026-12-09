@@ -68,17 +68,27 @@ it.effect.each(
       [true, "settled only"],
       [false, "during continuation"],
       ["question", "during delivery"],
+      ["stack", "before dispatch"],
+      ["stack", "during delivery"],
+      ["stack", "after delivery"],
     ] as const
   ).map(([kind, timing]) => ({
     mailbox: kind === true,
     question: kind === "question",
+    stack: kind === "stack",
     timing,
     label:
-      kind === "question" ? "delegated task question" : kind ? "mailbox notification" : "steering",
+      kind === "question"
+        ? "delegated task question"
+        : kind === "stack"
+          ? "stack"
+          : kind
+            ? "mailbox notification"
+            : "steering",
   })),
-)("delivers $label when completion wins $timing", ({ mailbox, question, timing }) =>
+)("delivers $label when completion wins $timing", ({ label, mailbox, question, stack, timing }) =>
   Effect.gen(function* () {
-    const cwd = yield* checkpointWorkspace(`steering-completion-${timing.replaceAll(" ", "-")}`);
+    const cwd = yield* checkpointWorkspace(`${label}-${timing}`.replaceAll(" ", "-"));
     const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
     const started: ProviderAdapter.ProviderAdapterV2TurnInput[] = [];
     const steerEntered = yield* Deferred.make<void>();
@@ -311,11 +321,12 @@ it.effect.each(
           },
         ],
         dispatchMode:
-          mailbox || question
+          mailbox || question || stack
             ? { type: "queue_after_active" }
             : { type: "steer_active", targetRunId: first.runId },
         createdBy: mailbox || question ? "agent" : "user",
         creationSource: mailbox || question ? "server" : "web",
+        ...(stack ? { stack: true as const } : {}),
         ...(question
           ? {
               notification: {
@@ -335,7 +346,17 @@ it.effect.each(
             }
           : {}),
       });
-      if (timing !== "before dispatch") yield* dispatchSteer;
+      if (timing !== "before dispatch") {
+        const result = yield* dispatchSteer;
+        if (stack) {
+          const queued = result.storedEvents.find(
+            ({ event }) =>
+              event.type === "run.created" && event.payload.userMessageId === messageId,
+          )?.event;
+          assert.equal(queued?.type === "run.created" && queued.payload.status, "queued");
+          assert.isTrue((yield* dispatchSteer).replayed);
+        }
+      }
       if (timing === "during continuation") {
         const projection = yield* orchestrator.getThreadProjection(threadId);
         const turn = projection.providerTurns[0]!;
@@ -407,13 +428,28 @@ it.effect.each(
         assert.isNull(item?.startedAt);
         assert.isNull(item?.completedAt);
       }
-      if (timing === "before dispatch") yield* dispatchSteer;
+      if (timing === "before dispatch") {
+        yield* dispatchSteer;
+        if (stack) assert.isTrue((yield* dispatchSteer).replayed);
+      }
       yield* worker.drain();
       yield* orchestrator.resumeQueuedRuns;
       yield* worker.drain();
       if (timing === "after delivery") {
         assert.equal(steerCalls, 1);
         assert.equal(started.length, 1);
+        if (stack) {
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          assert.lengthOf(
+            projection.messages.filter((message) => message.id === messageId),
+            1,
+          );
+          const userItems = projection.turnItems.filter(
+            (item) => item.type === "user_message" && item.messageId === messageId,
+          );
+          assert.lengthOf(userItems, 1);
+          assert.include(userItems[0], { inputIntent: "promoted_queued_to_steer" });
+        }
         if (mailbox) {
           const delivered = yield* orchestrator.getThreadProjection(threadId);
           assert.equal(delivered.subagents[0]?.completionDelivery?.state, "delivered");
@@ -901,7 +937,7 @@ it.effect("sends a selected held message once and preserves the remaining queue 
 
 it.effect.each(
   (["preparing", "starting", "running"] as const).flatMap((status) =>
-    [false, true].map((direct) => ({ status, direct })),
+    [false, true, "stack", "stack-behind-queue"].map((direct) => ({ status, direct })),
   ),
 )("delivers a deferred steer for a $status run (direct: $direct)", ({ status, direct }) =>
   Effect.gen(function* () {
@@ -969,7 +1005,7 @@ it.effect.each(
         assert.deepEqual(compact.modelSelection, composerSelection);
         assert.equal(compact.queuePosition, edited.queuePosition);
       }
-      if (direct) {
+      if (direct === true || direct === "stack-behind-queue") {
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make("earlier-queue"),
@@ -991,13 +1027,23 @@ it.effect.each(
         text: "steer after setup",
         attachments: [],
         dispatchMode: { type: "queue_after_active" },
-        ...(direct ? { deliveryIntent: "steer" as const } : {}),
+        ...(direct === "stack" || direct === "stack-behind-queue"
+          ? { stack: true as const }
+          : direct
+            ? { deliveryIntent: "steer" as const }
+            : {}),
         createdBy: "user",
         creationSource: "web",
       });
       const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
         (candidate) => candidate.userMessageId === MessageId.make("message:steer-after-setup"),
       )!;
+      if (direct === "stack-behind-queue") {
+        assert.equal(queued.status, "queued");
+        assert.isUndefined(queued.steerWhenReadyRunId);
+        assert.deepEqual(steered, []);
+        return;
+      }
       assert.deepEqual(
         queued.modelSelection,
         status === "preparing" && !direct ? composerSelection : runSelection,

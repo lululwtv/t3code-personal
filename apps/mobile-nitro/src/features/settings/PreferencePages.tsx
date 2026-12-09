@@ -187,6 +187,13 @@ const FOLLOW_UP_OPTIONS: ReadonlyArray<{
   readonly description: string | Msg;
 }> = [
   {
+    behavior: "stack",
+    title: msg({ context: "verb, follow-up behavior" })`Stack`,
+    description: msg(
+      "Your message joins the queue first. If it can still steer the current turn, it does. Otherwise it keeps its place.",
+    ),
+  },
+  {
     behavior: "queue",
     title: msg({ context: "verb, follow-up behavior" })`Queue`,
     description: msg("Your message waits and runs after the current turn finishes."),

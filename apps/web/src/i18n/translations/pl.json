@@ -20470,23 +20470,6 @@
   "67684646fd3d0740": "Uwzględnij też umiejętności w menu poleceń /. Umiejętności pojawiają się zawsze, gdy wpisujesz $.",
   "5330d83faeb09d76": "Zresetuj umiejętności w menu slash do domyślnych",
   "35e215c75ee4d42c": "Kontynuacje",
-  "1f17a69cfdc736ab": [
-    "Kolejkuj kontynuacje, gdy agent pracuje, albo steruj bieżącym uruchomieniem. Naciśnij ",
-    ["modifier"],
-    " + Enter dla promptów jednolinijkowych lub ",
-    ["modifier"],
-    " + Shift + Enter dla wielowierszowych, aby zrobić odwrotność dla jednej wiadomości."
-  ],
-  "c799dfbe897ec20c": [
-    "Kolejkuj kontynuacje, gdy agent pracuje, albo steruj bieżącym uruchomieniem. Naciśnij ",
-    ["modifier"],
-    " + Shift + Enter, aby zrobić odwrotność dla jednej wiadomości."
-  ],
-  "8c117d69555d4a8d": [
-    "Kolejkuj kontynuacje, gdy agent pracuje, albo steruj bieżącym uruchomieniem. Naciśnij ",
-    ["modifier"],
-    " + Enter, aby zrobić odwrotność dla jednej wiadomości."
-  ],
   "37efd4f10442a105": "Zresetuj zachowanie kontynuacji do domyślnego",
   "a30cf22729b62ba6": "Kolejkuj",
   "e8b66ff2206124b3": "Steruj",
@@ -24760,5 +24743,37 @@
     " during this Singapore time window. Set matching times to turn it off."
   ],
   "ba6555ae37583977": "Używaj osobnego modelu do zaplanowanych uruchomień",
-  "f8347334f58ab16a": "Każde uruchomienie kontynuuje tę rozmowę w jej obszarze roboczym."
+  "f8347334f58ab16a": "Każde uruchomienie kontynuuje tę rozmowę w jej obszarze roboczym.",
+  "3e1d28ad649d5ed7": "Ułóż wiadomość",
+  "f9c2929d41e821ce": [
+    "Kliknij, aby ułożyć. Aby dodać do kolejki, kliknij z wciśniętym klawiszem ",
+    ["modifier"],
+    " lub użyj skrótu ",
+    ["shortcut"],
+    "."
+  ],
+  "8d529d7bb295553a": [
+    "Kliknij, aby ułożyć. Aby dodać do kolejki, kliknij z wciśniętym klawiszem ",
+    ["modifier"],
+    "."
+  ],
+  "e610a53fdb2a977e": [
+    "Układanie najpierw dodaje wiadomość do kolejki, a potem, jeśli to możliwe, zmienia przebieg bieżącej tury. Naciśnij ",
+    ["modifier"],
+    " + Enter w przypadku jednowierszowych poleceń lub ",
+    ["modifier"],
+    " + Shift + Enter w przypadku wielowierszowych poleceń, aby raz wykonać alternatywną akcję."
+  ],
+  "2a6c22a6f2228aa6": [
+    "Układanie najpierw dodaje wiadomość do kolejki, a potem, jeśli to możliwe, zmienia przebieg bieżącej tury. Naciśnij ",
+    ["modifier"],
+    " + Shift + Enter, aby raz wykonać alternatywną akcję."
+  ],
+  "dc97c9e89f3f3e5f": [
+    "Układanie najpierw dodaje wiadomość do kolejki, a potem, jeśli to możliwe, zmienia przebieg bieżącej tury. Naciśnij ",
+    ["modifier"],
+    " + Enter, aby raz wykonać alternatywną akcję."
+  ],
+  "ae0075274e8eb1dd": "Układaj",
+  "5b54bfc50ee57e3a": "Układaj"
 }

@@ -1373,10 +1373,10 @@ export function ChatSettingsPanel() {
           {...setting("follow-up-behavior")}
           description={
             settings.sendShortcut === "mod-enter-multiline"
-              ? gt`Queue follow-ups while the agent runs or steer the current run. Press ${{ modifier: modifierLabel }} + Enter for single-line prompts or ${{ modifier: modifierLabel }} + Shift + Enter for multiline prompts to do the opposite for one message.`
+              ? gt`Stack queues the message first, then steers if it can. Press ${{ modifier: modifierLabel }} + Enter for single-line prompts or ${{ modifier: modifierLabel }} + Shift + Enter for multiline prompts to use the alternate action once.`
               : settings.sendShortcut === "mod-enter"
-                ? gt`Queue follow-ups while the agent runs or steer the current run. Press ${{ modifier: modifierLabel }} + Shift + Enter to do the opposite for one message.`
-                : gt`Queue follow-ups while the agent runs or steer the current run. Press ${{ modifier: modifierLabel }} + Enter to do the opposite for one message.`
+                ? gt`Stack queues the message first, then steers if it can. Press ${{ modifier: modifierLabel }} + Shift + Enter to use the alternate action once.`
+                : gt`Stack queues the message first, then steers if it can. Press ${{ modifier: modifierLabel }} + Enter to use the alternate action once.`
           }
           resetAction={
             settings.followUpBehavior !== DEFAULT_UNIFIED_SETTINGS.followUpBehavior ? (
@@ -1394,7 +1394,7 @@ export function ChatSettingsPanel() {
             <Select
               value={settings.followUpBehavior}
               onValueChange={(value) => {
-                if (value === "queue" || value === "steer") {
+                if (value === "stack" || value === "steer" || value === "queue") {
                   updateSettings({ followUpBehavior: value });
                 }
               }}
@@ -1405,15 +1405,22 @@ export function ChatSettingsPanel() {
                 aria-label={gt`Follow-up behavior`}
               >
                 <SelectValue>
-                  {settings.followUpBehavior === "queue" ? gt`Queue` : gt`Steer`}
+                  {settings.followUpBehavior === "stack"
+                    ? gt`Stack`
+                    : settings.followUpBehavior === "steer"
+                      ? gt`Steer`
+                      : gt`Queue`}
                 </SelectValue>
               </SelectTrigger>
               <SelectPopup align="end" alignItemWithTrigger={false}>
-                <SelectItem value="queue">
-                  <T>Queue</T>
+                <SelectItem value="stack">
+                  <T>Stack</T>
                 </SelectItem>
                 <SelectItem value="steer">
                   <T>Steer</T>
+                </SelectItem>
+                <SelectItem value="queue">
+                  <T>Queue</T>
                 </SelectItem>
               </SelectPopup>
             </Select>

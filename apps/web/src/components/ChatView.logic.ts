@@ -1515,7 +1515,10 @@ export function planComposerTurn(input: {
     !input.keepFullHistory &&
     !COMPACT_COMMAND_PATTERN.test(input.messageText);
   const dispatchMode =
-    input.freshContext && (input.dispatchMode === "steer" || input.dispatchMode === "restart")
+    input.freshContext &&
+    (input.dispatchMode === "stack" ||
+      input.dispatchMode === "steer" ||
+      input.dispatchMode === "restart")
       ? "queue"
       : input.dispatchMode;
   return {
@@ -1540,7 +1543,7 @@ export function planComposerTurn(input: {
     shouldQueueBehindActiveRun:
       compactBeforeSend ||
       input.sendQueuesBehindSetup ||
-      (input.phase === "running" && dispatchMode === "queue"),
+      (input.phase === "running" && (dispatchMode === "queue" || dispatchMode === "stack")),
   };
 }
 

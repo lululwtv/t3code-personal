@@ -19,6 +19,13 @@ const FOLLOW_UP_OPTIONS: ReadonlyArray<{
   readonly description: string;
 }> = [
   {
+    behavior: "stack",
+    label: msg({ context: "verb, follow-up behavior" })`Stack`,
+    description: msg(
+      "Your message joins the queue first. If it can still steer the current turn, it does. Otherwise it keeps its place.",
+    ),
+  },
+  {
     behavior: "queue",
     label: msg({ context: "verb, follow-up behavior" })`Queue`,
     description: msg("Your message waits and runs after the current turn finishes."),
@@ -66,7 +73,7 @@ export function SettingsFollowUpRouteScreen() {
       </SettingsSection>
       <Text className="px-2 text-sm text-foreground-muted">
         <T>
-          Long-press the send button to use the other option for a single message. With a hardware
+          Long-press the send button to choose how to send a single message. With a hardware
           keyboard, hold <Var>{Platform.OS === "android" ? "Ctrl" : "Command"}</Var> while sending.
         </T>
       </Text>
