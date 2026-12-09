@@ -80,11 +80,15 @@ import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts
 // would for a local child.
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
-const box = descriptorOf("environment-box", "Box");
+const box = descriptorOf("environment-box", "Box", { linkedLaunchModelTarget: true });
 const boxProject = ProjectId.make("project:box");
 const instanceId = ProviderInstanceId.make("codex");
 const driver = ProviderDriverKind.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.4" };
+const boxDefaultModel = {
+  ...modelSelection,
+  options: [{ id: "serviceTier", value: "default" }],
+};
 
 type LaunchedWith = Pick<
   ThreadLaunch.ThreadLaunchInput,
@@ -229,7 +233,7 @@ const boxProjects: ReadonlyArray<Project> = [
         remoteUrl: "git@github.com:acme/app.git",
       },
     },
-    defaultModelSelection: null,
+    defaultModelSelection: boxDefaultModel,
     scripts: [],
     createdAt: "2026-10-01T00:00:00.000Z",
     updatedAt: "2026-10-01T00:00:00.000Z",
@@ -671,7 +675,17 @@ const boxToolkitLayer = (thread: BoxThread) => {
     ),
     Layer.provide(
       Layer.mock(ProviderRegistry.ProviderRegistry)({
-        getProviders: Effect.succeed([boxClaude]),
+        getProviders: Effect.succeed([
+          boxClaude,
+          {
+            ...boxClaude,
+            instanceId,
+            driver,
+            models: [
+              { slug: boxDefaultModel.model, name: "Codex", isCustom: false, capabilities: null },
+            ],
+          },
+        ]),
       }),
     ),
     Layer.provide(
@@ -699,7 +713,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
     ),
     Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
     Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(ServerSettings.layerTest({ defaultModelSelection: boxDefaultModel })),
     Layer.provide(NodeServices.layer),
   );
 };
@@ -717,7 +731,7 @@ const mcpClient = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
-/** The box's only provider: a Claude instance, under its own id. */
+/** The box's Claude instance has its own id. */
 const boxClaude: ServerProvider = {
   instanceId: ProviderInstanceId.make("claude-box"),
   driver: ProviderDriverKind.make("claudeAgent"),
@@ -1431,7 +1445,7 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a task named only by environment inherits the parent's model, within the link", () =>
+it.effect("a task named only by environment uses the destination default, within the link", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const thread = yield* makeBoxThread;
@@ -1443,7 +1457,7 @@ it.effect("a task named only by environment inherits the parent's model, within 
       const a = yield* makeLaptop(database, offers);
       // The parent runs with full access; the link allows less.
       yield* linkTo(a.links, b, "auto-accept-edits");
-      // An explicit Standard must survive, or a Daybreak default there would replace it.
+      // The parent's active options belong to that thread.
       const parentModelSelection = {
         ...modelSelection,
         options: [
@@ -1458,9 +1472,9 @@ it.effect("a task named only by environment inherits the parent's model, within 
         target: { environmentId: box.environmentId },
       });
       expect(result.isError, JSON.stringify(result.content)).toBe(false);
-      // The parent's model and options, and the link's modes rather than the parent's.
+      // The destination model and the link's approved modes.
       expect(yield* Ref.get(thread.launchedWith)).toEqual({
-        modelSelection: parentModelSelection,
+        modelSelection: boxDefaultModel,
         runtimeMode: "auto-accept-edits",
         interactionMode: "default",
       });
@@ -1480,33 +1494,35 @@ it.effect("a task named only by environment inherits the parent's model, within 
 it.effect.each([
   { access: "auto-accept-edits", keepsMode: false },
   { access: "full-access", keepsMode: true },
-] as const)(
-  "a task inheriting over a $access link carries the parent's agent mode: $keepsMode",
-  ({ access, keepsMode }) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const thread = yield* makeBoxThread;
-        const b = yield* serveBox(thread);
-        const offers = yield* SubscriptionRef.make<
-          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
-        >([]);
-        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-        const a = yield* makeLaptop(database, offers);
-        yield* linkTo(a.links, b, access);
-        const effort = { id: "reasoningEffort", value: "high" };
-        const mode = { id: "_t3/session-mode", value: "yolo" };
-        yield* seedParent(a, { ...modelSelection, options: [effort, mode] });
+] as const)("a tier-only override on a $access link uses the destination model", ({ access }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, access);
+      const effort = { id: "reasoningEffort", value: "high" };
+      const mode = { id: "_t3/session-mode", value: "yolo" };
+      yield* seedParent(a, { ...modelSelection, options: [effort, mode] });
 
-        const result = yield* a.call("delegate_task", {
-          task: "Run the suite on the box.",
-          target: { environmentId: box.environmentId },
-        });
-        expect(result.isError, JSON.stringify(result.content)).toBe(false);
-        expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual(
-          keepsMode ? [effort, mode] : [effort],
-        );
-      }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+      const result = yield* a.call("delegate_task", {
+        task: "Run the suite on the box.",
+        target: {
+          environmentId: box.environmentId,
+          options: [{ id: "serviceTier", value: "fast" }],
+        },
+      });
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+        ...boxDefaultModel,
+        options: [{ id: "serviceTier", value: "fast" }],
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a task naming another driver there never runs its model on the parent's instance", () =>

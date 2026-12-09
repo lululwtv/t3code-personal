@@ -4,6 +4,7 @@ import {
   MessageId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProjectId,
+  type ModelSelection,
   ScheduledTask,
   ScheduledTaskError,
   ScheduledTaskId,
@@ -63,6 +64,8 @@ import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { withDefaultServiceTier } from "@t3tools/shared/model";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   currentFixedTimeSlot,
@@ -92,6 +95,27 @@ import { withLocalTracing } from "@t3tools/shared/relayTracing";
 import { routineSpan } from "@t3tools/shared/observability";
 
 export const WEBHOOK_ROUTE_PREFIX = "/api/hooks";
+
+export function scheduledDefaultModelSelection(selection: ModelSelection): ModelSelection {
+  // Apply model tuning from the project default. A bound turn retains its own runtime policy.
+  const options = selection.options?.filter(
+    ({ id }) => id === "serviceTier" || id === "fastMode" || id === "reasoningEffort",
+  );
+  return {
+    instanceId: selection.instanceId,
+    model: selection.model,
+    ...(options === undefined ? {} : { options }),
+  };
+}
+
+function scheduledModelWithDefaultTier(
+  selection: ModelSelection,
+  defaultSelection: ModelSelection | null,
+) {
+  if (defaultSelection?.instanceId !== selection.instanceId) return selection;
+  const options = withDefaultServiceTier(selection.options, defaultSelection.options);
+  return options === undefined ? selection : { ...selection, options };
+}
 
 /** The task a create carrying this idempotency key writes, and rewrites when the key is replayed. */
 export const scheduledTaskIdForCommand = (commandId: CommandId) =>
@@ -1153,14 +1177,12 @@ export const layer = Layer.effect(
         ) {
           return { task: active, threadId: null, dispatchFailed: false };
         }
-        if (
-          trigger === "scheduled" &&
-          active.schedule.type === "interval" &&
-          Option.isSome(settings)
-        ) {
-          const policy = yield* settings.value.getSettings.pipe(
-            Effect.mapError((cause) => taskError("Could not read schedule settings.", { cause })),
-          );
+        const policy = Option.isSome(settings)
+          ? yield* settings.value.getSettings.pipe(
+              Effect.mapError((cause) => taskError("Could not read schedule settings.", { cause })),
+            )
+          : undefined;
+        if (trigger === "scheduled" && policy !== undefined) {
           const deferred = overnightScheduleDeferral(active, startedAt, policy.overnightSchedule);
           if (deferred !== null) {
             yield* rescheduleMissedRun(
@@ -1247,8 +1269,18 @@ export const layer = Layer.effect(
           threadId: ThreadId,
           projectId: ProjectId,
           retries: number,
-        ): ReturnType<typeof threadManagement.sendToThread> =>
-          threadManagement
+        ): ReturnType<typeof threadManagement.sendToThread> => {
+          const defaultSelection =
+            policy === undefined
+              ? null
+              : resolveProjectSettings(policy, projectId).settings.defaultModelSelection;
+          const modelSelection =
+            active.boundModelOverride !== undefined
+              ? scheduledModelWithDefaultTier(active.boundModelOverride, defaultSelection)
+              : defaultSelection === null
+                ? null
+                : scheduledDefaultModelSelection(defaultSelection);
+          return threadManagement
             .sendToThread({
               projectId,
               commandId,
@@ -1258,9 +1290,7 @@ export const layer = Layer.effect(
               text: prompt,
               attachments: [],
               mode: "queue",
-              ...(active.boundModelOverride === undefined
-                ? {}
-                : { modelSelection: active.boundModelOverride }),
+              ...(modelSelection === null ? {} : { modelSelection }),
               ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
               createdBy: active.createdBy,
               creationSource: active.creationSource,
@@ -1281,6 +1311,7 @@ export const layer = Layer.effect(
                       ),
               }),
             );
+        };
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
         const result =
@@ -1293,7 +1324,13 @@ export const layer = Layer.effect(
                       projectId: active.projectId,
                       title: active.title,
                       titleRenamed: true,
-                      modelSelection: active.modelSelection,
+                      modelSelection: scheduledModelWithDefaultTier(
+                        active.modelSelection,
+                        policy === undefined
+                          ? null
+                          : resolveProjectSettings(policy, active.projectId).settings
+                              .defaultModelSelection,
+                      ),
                       runtimeMode: active.runtimeMode,
                       interactionMode: active.interactionMode,
                       workspaceStrategy,

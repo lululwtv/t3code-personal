@@ -815,7 +815,9 @@ const make = Effect.gen(function* () {
                 commandId: command.commandId,
                 instanceId: (command.modelSelection ?? projection.thread.modelSelection).instanceId,
               },
-              command.threadId,
+              command.scheduledTaskId !== undefined && command.modelSelection !== undefined
+                ? undefined
+                : command.threadId,
             ),
           ),
         );

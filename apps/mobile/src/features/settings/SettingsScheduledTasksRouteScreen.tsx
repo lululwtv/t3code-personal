@@ -1,3 +1,4 @@
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import * as Dialog from "../../components/ui/Dialog";
@@ -768,12 +769,16 @@ function TaskForm({
   const config = useEnvironmentServerConfig(environmentId);
   const destinationLabel = useScheduledTaskDestinationLabel(environmentId, draft.threadId);
   const boundThread = useScheduledTaskThread(environmentId, draft.threadId);
-  // Bound runs use the thread's current model, so the locked row shows that one.
   const offersBoundModel = config?.environment.capabilities.scheduledTaskBoundModel === true;
   const canPickModel = draft.threadId === null || (offersBoundModel && draft.overrideBoundModel);
-  const shownSelection = canPickModel
-    ? draft.modelSelection
-    : (boundThread?.modelSelection ?? null);
+  const boundDefault =
+    (config?.environment.capabilities.scheduledTaskProjectModelDefault
+      ? resolveProjectSettings(config.settings, draft.projectId || null).settings
+          .defaultModelSelection
+      : null) ??
+    boundThread?.modelSelection ??
+    null;
+  const shownSelection = canPickModel ? draft.modelSelection : boundDefault;
   const modelOptions = buildModelOptions(config, null, undefined, draft.projectId);
   // Existing webhook tasks keep the option so they can still switch to a timer.
   const webhookDenial = managedCapabilityDenial(config?.managedPolicy, "webhookTasks", m);
@@ -1032,9 +1037,7 @@ function TaskForm({
                     ...current,
                     overrideBoundModel,
                     modelSelection:
-                      overrideBoundModel && boundThread
-                        ? boundThread.modelSelection
-                        : current.modelSelection,
+                      overrideBoundModel && boundDefault ? boundDefault : current.modelSelection,
                   }))
                 }
               />

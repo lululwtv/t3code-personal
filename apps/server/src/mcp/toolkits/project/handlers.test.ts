@@ -405,40 +405,87 @@ it.effect("a launch steps an inherited mode down to the provider's, and refuses 
   }),
 );
 
-it.effect("a worker launched by a thread starts with that thread's tool overrides", () =>
-  Effect.gen(function* () {
-    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
-    const toolOverrides = { mcpServers: { github: true }, skills: { "grill-me": false } };
-    const { projectId, modelSelection, dependencies } = clientLaunchHarness({
-      runtimeModeCeiling: "full-access",
-      launched,
-      callerThread: {
-        id: ThreadId.make("thread:bot"),
-        projectId: ProjectId.make("project:client-target"),
-        modelSelection: {
-          instanceId: ProviderInstanceId.make("claudeAgent"),
-          model: "claude-opus",
-        },
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        toolOverrides,
-        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-        activeRunId: "run:bot",
-        archivedAt: null,
-        deletedAt: null,
-      } as unknown as OrchestrationV2ThreadShell,
-    });
-    const toolkit = yield* ProjectToolkit.pipe(
-      Effect.provide(
-        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
-      ),
-    );
-    yield* toolkit
-      .handle("t3_thread_launch", { projectId, title: "Worker", modelSelection })
-      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+it.effect.each(["default", "manual-model", "manual-tier"] as const)(
+  "launch uses configured model or explicit override and keeps tools (%s)",
+  (scenario) =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const toolOverrides = { mcpServers: { github: true }, skills: { "grill-me": false } };
+      const configured = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-6.2-sol",
+        options: [{ id: "serviceTier", value: "default" }],
+      };
+      const manual = {
+        instanceId: configured.instanceId,
+        model: "gpt-6.2-astra",
+        options: [{ id: "serviceTier", value: "fast" }],
+      };
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        overrideModel: configured,
+        providers: [
+          {
+            instanceId: configured.instanceId,
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            installed: true,
+            status: "ready",
+            version: null,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-01-01T00:00:00Z",
+            models: [configured.model, manual.model].map((slug) => ({
+              slug,
+              name: slug,
+              isCustom: false,
+              capabilities: null,
+            })),
+            slashCommands: [],
+            skills: [],
+          },
+        ],
+        callerThread: {
+          id: ThreadId.make("thread:bot"),
+          projectId: ProjectId.make("project:client-target"),
+          modelSelection: manual,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          toolOverrides,
+          providerInstanceId: manual.instanceId,
+          activeRunId: "run:bot",
+          archivedAt: null,
+          deletedAt: null,
+        } as unknown as OrchestrationV2ThreadShell,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      yield* toolkit
+        .handle("t3_thread_launch", {
+          projectId,
+          title: "Worker",
+          ...(scenario === "manual-tier"
+            ? { modelSelection: manual }
+            : scenario === "manual-model"
+              ? { modelSelection: { instanceId: manual.instanceId, model: manual.model } }
+              : {}),
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
 
-    expect(launched[0]?.toolOverrides).toEqual(toolOverrides);
-  }),
+      expect(launched[0]?.modelSelection).toEqual(
+        scenario === "manual-tier"
+          ? manual
+          : scenario === "manual-model"
+            ? { ...manual, options: configured.options }
+            : configured,
+      );
+      expect(launched[0]?.toolOverrides).toEqual(toolOverrides);
+    }),
 );
 
 it.effect("a launch with a model its provider does not advertise creates no thread", () =>

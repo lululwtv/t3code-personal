@@ -1,3 +1,4 @@
+import { withDefaultServiceTier } from "@t3tools/shared/model";
 import {
   CommandId,
   linkOriginIsFenced,
@@ -334,9 +335,52 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 ),
               }
             : input.workspaceStrategy;
-        let validatedModelSelection = input.modelSelection;
-        if (!replaying && input.modelSelection !== undefined) {
-          const requestedSelection = input.modelSelection;
+        const projectSettings =
+          replaying || project === undefined
+            ? undefined
+            : yield* ServerSettings.ServerSettingsService.pipe(
+                Effect.flatMap((settings) => settings.getSettings),
+                Effect.mapError(unavailable),
+                Effect.map(
+                  (settings) => resolveProjectSettings(settings, projectId, project).settings,
+                ),
+              );
+        const configured = projectSettings?.defaultModelSelection;
+        let explicit = input.modelSelection;
+        if (!replaying && input.modelTarget !== undefined) {
+          if (scope.client?.linked !== true || explicit !== undefined)
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "A partial model target is only for linked delegation.",
+            });
+          const target = input.modelTarget;
+          const instanceId = target.instanceId ?? configured?.instanceId;
+          const provider =
+            instanceId === undefined
+              ? undefined
+              : (yield* (yield* ProviderRegistry.ProviderRegistry).getProviders).find(
+                  (candidate) => candidate.instanceId === instanceId,
+                );
+          const model =
+            target.model ??
+            (configured?.instanceId === instanceId ? configured?.model : undefined) ??
+            provider?.models.find((candidate) => candidate.isDefault)?.slug ??
+            provider?.models[0]?.slug;
+          if (instanceId === undefined || model === undefined)
+            return yield* new OrchestratorMcpFailure({
+              code: "model_unavailable",
+              message: "The destination project has no model for this target.",
+            });
+          const options =
+            target.options ??
+            (configured?.instanceId === instanceId && configured.model === model
+              ? configured.options
+              : undefined);
+          explicit = { instanceId, model, ...(options === undefined ? {} : { options }) };
+        }
+        const requestedSelection = explicit ?? (caller === undefined ? undefined : configured);
+        let validatedModelSelection = requestedSelection ?? undefined;
+        if (!replaying && requestedSelection != null) {
           const { instanceId, model } = requestedSelection;
           const registry = yield* ProviderRegistry.ProviderRegistry;
           // The thread runs in this folder, whose own provider config can add models.
@@ -350,11 +394,23 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
               (candidate) => candidate.instanceId === instanceId,
             );
+            const descriptors = providerOptionDescriptors(provider);
+            const configuredTier =
+              explicit !== undefined &&
+              requestedSelection.options?.length !== 0 &&
+              configured?.instanceId === instanceId
+                ? configured.options?.filter(
+                    ({ id }) =>
+                      descriptors.some((descriptor) => descriptor.id === id) ||
+                      provider?.models.every((candidate) => candidate.capabilities == null),
+                  )
+                : undefined;
+            const picked = withDefaultServiceTier(requestedSelection.options, configuredTier);
             // Checked with the same provider snapshot that validates the options below.
             yield* refuseAgentModePick({
               callerRuntimeMode: context.limits.runtimeMode,
-              picked: requestedSelection.options,
-              descriptors: providerOptionDescriptors(provider),
+              picked,
+              descriptors,
               held:
                 caller?.modelSelection.instanceId === instanceId
                   ? caller.modelSelection.options
@@ -364,7 +420,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             const optionCatalogModel = OrchestrationMcp.modelCatalogSwitchedByOptions(
               provider,
               model,
-              requestedSelection.options,
+              picked,
             );
             if (optionCatalogModel === undefined) {
               yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
@@ -372,7 +428,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             const options = yield* OrchestrationMcp.validateModelOptions(
               provider,
               model,
-              requestedSelection.options,
+              picked,
               optionCatalogModel,
             );
             return options === undefined || options === requestedSelection.options
@@ -396,16 +452,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 ),
               );
         }
-        const projectSettings =
-          replaying || project === undefined
-            ? undefined
-            : yield* ServerSettings.ServerSettingsService.pipe(
-                Effect.flatMap((settings) => settings.getSettings),
-                Effect.mapError(unavailable),
-                Effect.map(
-                  (settings) => resolveProjectSettings(settings, projectId, project).settings,
-                ),
-              );
         // An outside caller that names no workspace follows the new-threads-in-a-worktree
         // default, as the composer does.
         const requestedStrategy =
@@ -477,11 +523,23 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             : runtimeMode;
         if (!replaying) {
           const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+          const provider = providers.find(
+            (candidate) => candidate.instanceId === modelSelection.instanceId,
+          );
+          if (requestedSelection == null) {
+            yield* refuseAgentModePick({
+              callerRuntimeMode: context.limits.runtimeMode,
+              picked: modelSelection.options,
+              descriptors: providerOptionDescriptors(provider),
+              held:
+                caller?.modelSelection.instanceId === modelSelection.instanceId
+                  ? caller.modelSelection.options
+                  : undefined,
+            });
+          }
           startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
             modelSelection,
-            supportedRuntimeModes: providers.find(
-              (provider) => provider.instanceId === modelSelection.instanceId,
-            )?.supportedRuntimeModes,
+            supportedRuntimeModes: provider?.supportedRuntimeModes,
           });
         }
         const result = yield* ThreadMessageIntake.launchThread({

@@ -127,13 +127,6 @@ export function refuseAgentModePick(input: {
       );
 }
 
-/** `options` without the agent's own mode, for work that starts where only full access may pick one. */
-export const withoutAgentModePicks = (
-  options: ReadonlyArray<ProviderOptionSelection> | undefined,
-  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
-): ReadonlyArray<ProviderOptionSelection> | undefined =>
-  options?.filter((selection) => !isAgentModePick(selection, descriptors));
-
 /** Every option a provider instance advertises, across its models. */
 export const providerOptionDescriptors = (
   provider:

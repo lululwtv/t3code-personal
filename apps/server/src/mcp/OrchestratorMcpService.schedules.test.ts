@@ -91,67 +91,89 @@ it.effect("an MCP edit cannot recreate a concurrently deleted schedule", () =>
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect("fires the child's own schedule back into the child thread", () =>
-  Effect.gen(function* () {
-    const id = ThreadId.make("thread:delegated-task:review");
-    const child = {
-      ...liveThreadShell(id),
-      lineage: {
-        rootThreadId: ThreadId.make("project-main"),
-        parentThreadId: ThreadId.make("project-main"),
-        relationshipToParent: "subagent" as const,
-      },
-    };
-    const scope = {
-      ...client,
-      client: undefined,
-      thread: {
-        threadId: id,
-        providerSessionId: "review",
-        providerInstanceId: child.providerInstanceId,
-        subagent: true,
-      },
-    };
-    const deliveries: ThreadId[] = [];
-    const services = Layer.mergeAll(
-      dependencies,
-      Layer.mock(Projects.ProjectService)({
-        getById: (projectId) =>
-          Effect.succeedSome({
-            id: projectId,
-            title: "Fixture",
-            workspaceRoot: "/fixture",
-            defaultModelSelection: null,
-            scripts: [],
-            deletedAt: null,
-            createdAt: "2026-01-01T00:00:00Z",
-            updatedAt: "2026-01-01T00:00:00Z",
-          }),
-      }),
-      Layer.mock(Threads.ThreadManagementService)({
-        getThreadRecords: () => Effect.succeed(idleThreadProjection(child)),
-        getThreadShell: (threadId) => Effect.succeed(threadId === id ? child : null),
-        sendToThread: (input) =>
-          Effect.sync(() => {
-            deliveries.push(input.threadId);
-            return {} as Threads.ThreadManagementSendResult;
-          }),
-      }),
-    );
-    yield* Effect.gen(function* () {
-      const mcp = yield* Mcp.OrchestratorMcpService;
-      const schedules = yield* Schedules.ScheduledTaskService;
-      const created = yield* mcp.scheduleTask(scope, {
-        prompt: "Check",
-        schedule: { type: "interval", everyMs: 60000 },
-      });
-      expect(created.boundThreadId).toBe(id);
-      expect((yield* schedules.runNow({ id: created.scheduledTaskId })).threadId).toBe(id);
-      expect(deliveries).toEqual([id]);
-      yield* mcp.deleteScheduledTask(scope, { scheduledTaskId: created.scheduledTaskId });
-      expect((yield* schedules.list()).tasks).toEqual([]);
-    }).pipe(
-      Effect.provide(Mcp.layer.pipe(Layer.provideMerge(Schedules.layer), Layer.provide(services))),
-    );
-  }),
+it.effect(
+  "fires a bound child schedule with the configured model unless explicitly overridden",
+  () =>
+    Effect.gen(function* () {
+      const id = ThreadId.make("thread:delegated-task:review");
+      const child = {
+        ...liveThreadShell(id),
+        lineage: {
+          rootThreadId: ThreadId.make("project-main"),
+          parentThreadId: ThreadId.make("project-main"),
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      const scope = {
+        ...client,
+        client: undefined,
+        thread: {
+          threadId: id,
+          providerSessionId: "review",
+          providerInstanceId: child.providerInstanceId,
+          subagent: true,
+        },
+      };
+      const deliveries: Array<{ threadId: ThreadId; modelSelection?: unknown }> = [];
+      const standard = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-6.2-sol",
+        options: [{ id: "serviceTier", value: "default" }],
+      };
+      const fast = {
+        ...standard,
+        model: "gpt-6.2-astra",
+        options: [{ id: "serviceTier", value: "fast" }],
+      };
+      const services = Layer.mergeAll(
+        dependencies,
+        ServerSettings.layerTest({ defaultModelSelection: standard }),
+        Layer.mock(Projects.ProjectService)({
+          getById: (projectId) =>
+            Effect.succeedSome({
+              id: projectId,
+              title: "Fixture",
+              workspaceRoot: "/fixture",
+              defaultModelSelection: null,
+              scripts: [],
+              deletedAt: null,
+              createdAt: "2026-01-01T00:00:00Z",
+              updatedAt: "2026-01-01T00:00:00Z",
+            }),
+        }),
+        Layer.mock(Threads.ThreadManagementService)({
+          getThreadRecords: () => Effect.succeed(idleThreadProjection(child)),
+          getThreadShell: (threadId) => Effect.succeed(threadId === id ? child : null),
+          sendToThread: (input) =>
+            Effect.sync(() => {
+              deliveries.push(input);
+              return {} as Threads.ThreadManagementSendResult;
+            }),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const mcp = yield* Mcp.OrchestratorMcpService;
+        const schedules = yield* Schedules.ScheduledTaskService;
+        const created = yield* mcp.scheduleTask(scope, {
+          prompt: "Check",
+          schedule: { type: "interval", everyMs: 60000 },
+        });
+        expect(created.boundThreadId).toBe(id);
+        expect((yield* schedules.runNow({ id: created.scheduledTaskId })).threadId).toBe(id);
+        expect(deliveries).toMatchObject([{ threadId: id, modelSelection: standard }]);
+        const {
+          tasks: [task],
+        } = yield* schedules.list();
+        if (task === undefined) throw new Error("Missing scheduled fixture");
+        yield* schedules.upsert({ ...task, boundModelOverride: fast });
+        yield* schedules.runNow({ id: task.id });
+        expect(deliveries.at(-1)).toMatchObject({ threadId: id, modelSelection: fast });
+        yield* mcp.deleteScheduledTask(scope, { scheduledTaskId: created.scheduledTaskId });
+        expect((yield* schedules.list()).tasks).toEqual([]);
+      }).pipe(
+        Effect.provide(
+          Mcp.layer.pipe(Layer.provideMerge(Schedules.layer), Layer.provide(services)),
+        ),
+      );
+    }),
 );

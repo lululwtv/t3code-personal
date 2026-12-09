@@ -1,3 +1,4 @@
+import { withDefaultServiceTier } from "@t3tools/shared/model";
 import {
   CommandId,
   ProviderDriverKind,
@@ -1486,21 +1487,6 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const projectDefaultModelSelection = Effect.fn(
-    "OrchestratorMcpService.projectDefaultModelSelection",
-  )(function* (project: Effect.Success<ReturnType<typeof requireProject>>) {
-    const settings = yield* serverSettings.getSettings.pipe(
-      Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
-    );
-    const selection = resolveProjectSettings(settings, project.id, project).settings
-      .defaultModelSelection;
-    if (selection === null)
-      return yield* failure(
-        "invalid_request",
-        `Project ${project.id} has no default model, so this caller cannot pick one for it.`,
-      );
-    return selection;
-  });
   const secretRequests = yield* SecretRequests.SecretRequests;
 
   const requireCapability = (scope: McpInvocationScope) =>
@@ -1790,7 +1776,7 @@ const make = Effect.gen(function* () {
     const instanceId =
       input.target?.providerInstanceId ??
       (input.target?.driverKind === undefined
-        ? input.parent.thread.modelSelection.instanceId
+        ? (input.defaultSelection?.instanceId ?? input.parent.thread.modelSelection.instanceId)
         : undefined);
     const resolved = resolveTarget({
       ...input,
@@ -1819,8 +1805,7 @@ const make = Effect.gen(function* () {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
-    /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
-    readonly roleDefault?: ModelSelection | null;
+    readonly defaultSelection?: ModelSelection | null;
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
     readonly skipAgentModeRefusal?: boolean;
@@ -1873,7 +1858,8 @@ const make = Effect.gen(function* () {
         );
       }
     }
-    instanceId ??= input.parent.thread.modelSelection.instanceId;
+    instanceId ??=
+      input.defaultSelection?.instanceId ?? input.parent.thread.modelSelection.instanceId;
 
     const provider = input.providers.find((candidate) => candidate.instanceId === instanceId);
     if (provider === undefined) {
@@ -1900,10 +1886,10 @@ const make = Effect.gen(function* () {
     }
 
     const inheritedSelection =
-      input.roleDefault === undefined
+      input.defaultSelection === undefined
         ? input.parent.thread.modelSelection
-        : input.roleDefault?.instanceId === instanceId
-          ? input.roleDefault
+        : input.defaultSelection?.instanceId === instanceId
+          ? input.defaultSelection
           : undefined;
     const requestedModel = input.target?.model;
     const antigravityTarget =
@@ -1913,7 +1899,7 @@ const make = Effect.gen(function* () {
       requestedModel ??
       (instanceId === inheritedSelection?.instanceId
         ? inheritedSelection.model
-        : ((input.roleDefault !== undefined
+        : ((input.defaultSelection !== undefined
             ? provider.models.find((candidate) => candidate.isDefault)?.slug
             : undefined) ?? provider.models[0]?.slug));
     if (model === undefined) {
@@ -1937,17 +1923,6 @@ const make = Effect.gen(function* () {
       input.target?.options,
       optionCatalogModel,
     );
-    if (input.skipAgentModeRefusal !== true) {
-      yield* refuseAgentModePick({
-        callerRuntimeMode: input.parent.thread.runtimeMode,
-        picked: requestedOptions,
-        descriptors: descriptors ?? [],
-        held:
-          instanceId === input.parent.thread.modelSelection.instanceId
-            ? input.parent.thread.modelSelection.options
-            : undefined,
-      });
-    }
 
     const inheritsOptions =
       instanceId === inheritedSelection?.instanceId &&
@@ -1960,11 +1935,13 @@ const make = Effect.gen(function* () {
         )
       : undefined;
     if (requestedOptions !== undefined || antigravityTarget !== undefined) {
+      const explicitTier = requestedOptions?.some(
+        ({ id }) => id === "serviceTier" || id === "fastMode",
+      );
       const selections = new Map(
-        (requestedOptions?.length === 0 ? [] : (options ?? [])).map((selection) => [
-          selection.id,
-          selection,
-        ]),
+        (requestedOptions?.length === 0 ? [] : (options ?? []))
+          .filter(({ id }) => !explicitTier || (id !== "serviceTier" && id !== "fastMode"))
+          .map((selection) => [selection.id, selection]),
       );
       if (antigravityTarget !== undefined && requestedOptions?.length !== 0) {
         selections.set(antigravityTarget.thinking.id, antigravityTarget.thinking);
@@ -1974,6 +1951,24 @@ const make = Effect.gen(function* () {
       }
       options = [...selections.values()];
     }
+    if (input.defaultSelection?.instanceId === instanceId && requestedOptions?.length !== 0) {
+      options = withDefaultServiceTier(
+        options,
+        knownOptions(input.defaultSelection.options, descriptors),
+      );
+    }
+    if (input.skipAgentModeRefusal !== true) {
+      yield* refuseAgentModePick({
+        callerRuntimeMode: input.parent.thread.runtimeMode,
+        picked: input.defaultSelection == null ? requestedOptions : options,
+        descriptors: descriptors ?? [],
+        held:
+          instanceId === input.parent.thread.modelSelection.instanceId
+            ? input.parent.thread.modelSelection.options
+            : undefined,
+      });
+    }
+
     return {
       modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
       supportedRuntimeModes: provider.supportedRuntimeModes,
@@ -2616,8 +2611,21 @@ const make = Effect.gen(function* () {
             : "bindToCurrentThread binds to this thread, which belongs to a different project.",
         );
       }
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      );
+      const configuredModel = resolveProjectSettings(settings, projectId, project).settings
+        .defaultModelSelection;
       const modelSelection =
-        parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
+        configuredModel === null
+          ? parent?.thread.modelSelection
+          : ScheduledTaskService.scheduledDefaultModelSelection(configuredModel);
+      if (modelSelection === undefined) {
+        return yield* failure(
+          "invalid_request",
+          `Project ${projectId} has no default model, so this caller cannot pick one for it.`,
+        );
+      }
       const derivedTitle = promptTitle(input.prompt);
       const title =
         firstLineTitle(input.title) ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
@@ -3141,19 +3149,19 @@ const make = Effect.gen(function* () {
       const coordinator =
         settings.globalMainThreadId === parent.thread.id ||
         settings.projectMainThreadIds[parent.thread.projectId] === parent.thread.id;
+      const defaultSelection = resolveProjectSettings(settings, parent.thread.projectId).settings
+        .defaultModelSelection;
       const roleDriver =
-        coordinator && !input.target && (input.role === "implementation" || input.role === "review")
+        defaultSelection === null &&
+        coordinator &&
+        !input.target &&
+        (input.role === "implementation" || input.role === "review")
           ? ProviderDriverKind.make(input.role === "implementation" ? "codex" : "claudeAgent")
           : undefined;
       const target = yield* resolveTargetRechecking({
         parent,
         target: roleDriver ? { driverKind: roleDriver } : input.target,
-        ...(roleDriver
-          ? {
-              roleDefault: resolveProjectSettings(settings, parent.thread.projectId).settings
-                .defaultModelSelection,
-            }
-          : {}),
+        ...(defaultSelection !== null || roleDriver ? { defaultSelection } : {}),
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
@@ -3551,6 +3559,11 @@ const make = Effect.gen(function* () {
         const parentNodeId = parentRun.rootNodeId;
         const providers = yield* loadProviders;
         const cwd = yield* parentWorkspaceCwd(parent);
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+        );
+        const defaultSelection = resolveProjectSettings(settings, parent.thread.projectId).settings
+          .defaultModelSelection;
         const key = yield* requestKey(input.clientRequestId);
         const created = yield* Effect.forEach(
           input.threads,
@@ -3582,6 +3595,7 @@ const make = Effect.gen(function* () {
                         ...request.target,
                         providerInstanceId: committedThread.modelSelection.instanceId,
                       },
+                ...(defaultSelection === null ? {} : { defaultSelection }),
                 providers,
                 cwd,
                 skipProjectEnablementFilter: isRetryOfAcceptedCreation,

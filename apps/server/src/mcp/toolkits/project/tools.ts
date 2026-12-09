@@ -3,6 +3,8 @@ import {
   clampedPositiveInt,
   NonNegativeInt,
   ModelSelection,
+  ProviderInstanceId,
+  OrchestratorMcpTargetOptions,
   TrimmedNonEmptyString,
   ThreadId,
   RunId,
@@ -136,7 +138,7 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Create a top-level thread in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
+    "Create a top-level thread in its workspace before starting. Task in `message`. Omitted model uses project defaults. Omit modes to inherit yours; modes cannot exceed yours. Outside a thread, pass `projectId` or `scratch`. On error or lost reply, reuse `clientRequestId`. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -149,6 +151,14 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     title: TrimmedNonEmptyString,
     generateTitle: Schema.optional(Schema.Boolean),
     modelSelection: Schema.optional(ModelSelection),
+    // Partial choices forwarded by linked delegation resolve against this project's settings.
+    modelTarget: Schema.optional(
+      Schema.Struct({
+        instanceId: Schema.optional(ProviderInstanceId),
+        model: Schema.optional(TrimmedNonEmptyString),
+        options: Schema.optional(OrchestratorMcpTargetOptions),
+      }),
+    ),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
     workspaceStrategy: Schema.optional(

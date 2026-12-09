@@ -251,6 +251,17 @@ const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
       const resolved = yield* links.resolve(input.environmentId);
+      if (
+        input.tool === "t3_thread_launch" &&
+        input.arguments.modelTarget !== undefined &&
+        resolved.capabilities.linkedLaunchModelTarget !== true
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "This linked environment needs an update for partial model overrides. Pass both a provider instance and model.",
+        });
+      }
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };

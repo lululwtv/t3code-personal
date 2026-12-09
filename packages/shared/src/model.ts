@@ -14,6 +14,16 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { copySorted } from "./Array.ts";
 
+/** An explicit model choice can still leave the service tier at its configured default. */
+export function withDefaultServiceTier(
+  options: ReadonlyArray<ProviderOptionSelection> | undefined,
+  defaultOptions: ReadonlyArray<ProviderOptionSelection> | undefined,
+) {
+  if (options?.some(({ id }) => id === "serviceTier" || id === "fastMode")) return options;
+  const tier = defaultOptions?.find(({ id }) => id === "serviceTier" || id === "fastMode");
+  return tier === undefined ? options : [...(options ?? []), tier];
+}
+
 const DEFAULT_PROVIDER_DRIVER_KIND = ProviderDriverKind.make("codex");
 
 export const GLOBAL_COORDINATOR_EFFORT = "medium";
