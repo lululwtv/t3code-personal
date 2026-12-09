@@ -13694,6 +13694,7 @@
   "172bd168010e1783": "Ningún modelo de voz coincide.",
   "15cf1e5f6faf65ee": "Ninguna voz coincide.",
   "7d3b54508db7f7fd": "Escribe un objetivo y una condición con Done when:, o usa status, pause, resume o cancel.",
+  "f41d7d2d811c9d19": "Usar un modelo distinto para las ejecuciones programadas",
   "d2fac3d052d07621": "Apilar",
   "40cfb72155842245": "Tu mensaje se pone primero en cola. Si todavía puede redirigir el turno actual, lo hace. Si no, conserva su lugar en la cola.",
   "cc83bb4187185c8f": "Poner en cola primero y redirigir si es posible",

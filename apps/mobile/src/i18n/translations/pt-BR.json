@@ -13682,6 +13682,7 @@
   "172bd168010e1783": "Nenhum modelo de voz corresponde.",
   "15cf1e5f6faf65ee": "Nenhuma voz corresponde.",
   "7d3b54508db7f7fd": "Digite um objetivo e uma condição após Done when: ou use status, pause, resume ou cancel.",
+  "f41d7d2d811c9d19": "Usar um modelo separado para execuções agendadas",
   "d2fac3d052d07621": "Empilhar",
   "40cfb72155842245": "Sua mensagem entra primeiro na fila. Se ainda puder direcionar o turno atual, ela o faz. Caso contrário, mantém seu lugar na fila.",
   "cc83bb4187185c8f": "Enfileirar primeiro e direcionar se possível",

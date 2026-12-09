@@ -497,8 +497,11 @@ function ScheduledTaskEditor(props: {
   const destinationLabel = useScheduledTaskDestinationLabel(environmentId, draft.threadId);
   const boundThread = useScheduledTaskThread(environmentId, draft.threadId);
   // Bound runs use the thread's current model, so the locked row shows that one.
-  const shownSelection =
-    draft.threadId === null ? draft.modelSelection : (boundThread?.modelSelection ?? null);
+  const offersBoundModel = config?.environment.capabilities.scheduledTaskBoundModel === true;
+  const canPickModel = draft.threadId === null || (offersBoundModel && draft.overrideBoundModel);
+  const shownSelection = canPickModel
+    ? draft.modelSelection
+    : (boundThread?.modelSelection ?? null);
   const modelOptions = buildModelOptions(config, shownSelection, draft.projectId);
   const modelLabel =
     findModelOption(config, modelOptions, shownSelection)?.label ??
@@ -547,6 +550,7 @@ function ScheduledTaskEditor(props: {
         threadId: null,
         modelSelection: nextModel,
         modelSelectionIsExplicit: false,
+        overrideBoundModel: false,
         baseRef: "",
         checkoutPath: "",
       },
@@ -638,13 +642,23 @@ function ScheduledTaskEditor(props: {
       enabled: currentDraft.enabled,
       schedule: planned,
       projectId: ProjectId.make(currentDraft.projectId),
-      modelSelection: withImplicitFastModeSelection(
-        currentDraft.modelSelection,
-        config?.providers ?? [],
-      ),
+      modelSelection:
+        (currentDraft.threadId === null ? undefined : task?.modelSelection) ??
+        withImplicitFastModeSelection(currentDraft.modelSelection, config?.providers ?? []),
       threadId: currentDraft.threadId,
       ...(currentDraft.threadId === null && task?.threadId != null ? { unbindThread: true } : {}),
       ...(offersThreadModes ? { threadMode: currentDraft.threadMode } : {}),
+      ...(offersBoundModel
+        ? {
+            boundModelOverride:
+              currentDraft.threadId !== null && currentDraft.overrideBoundModel
+                ? withImplicitFastModeSelection(
+                    currentDraft.modelSelection,
+                    config?.providers ?? [],
+                  )
+                : null,
+          }
+        : {}),
       workspaceStrategy:
         currentDraft.workspace === "root"
           ? { type: "root" }
@@ -818,12 +832,42 @@ function ScheduledTaskEditor(props: {
             )
           }
         />
+        {offersBoundModel && draft.threadId !== null ? (
+          <View
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 12,
+              minHeight: 52,
+              paddingLeft: 18,
+              paddingRight: 18,
+            }}
+          >
+            <Text fontSize={17} color={theme.foreground} layout={{ flex: 1 }}>
+              {m(msg("Use a separate model for scheduled runs"))}
+            </Text>
+            <Switch
+              value={draft.overrideBoundModel}
+              disabled={disabled}
+              onChange={(overrideBoundModel) =>
+                updateDraft((current) => ({
+                  ...current,
+                  overrideBoundModel,
+                  modelSelection:
+                    overrideBoundModel && boundThread
+                      ? boundThread.modelSelection
+                      : current.modelSelection,
+                }))
+              }
+            />
+          </View>
+        ) : null}
         <ValueRow
           label={m(msg("Model"))}
           value={modelLabel}
           chevron="right"
           // The saved selection only seeds new threads; bound runs use the thread's own model.
-          disabled={disabled || draft.threadId !== null}
+          disabled={disabled || !canPickModel}
           onPress={() =>
             openModelPickerForDraft({
               environmentId,

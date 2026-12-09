@@ -216,6 +216,11 @@ const decodeWorkspaceStrategyJson = Schema.decodeUnknownEffect(
 const decodeModelSelectionJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ScheduledTask.fields.modelSelection),
 );
+const decodeBoundModelOverrideJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({ boundModelOverride: ScheduledTask.fields.boundModelOverride }),
+  ),
+);
 const HeadersJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 const MissingFieldsJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeHeadersJson = Schema.decodeUnknownOption(HeadersJson);
@@ -435,6 +440,7 @@ const decodeRow = Effect.fnUntraced(
     const webhook = schedule.type === "webhook" ? webhookEndpoint(row, origin) : undefined;
     const workspaceStrategy = yield* decodeWorkspaceStrategyJson(row.workspace_strategy_json);
     const modelSelection = yield* decodeModelSelectionJson(row.model_selection_json);
+    const { boundModelOverride } = yield* decodeBoundModelOverrideJson(row.model_selection_json);
     return yield* decodeTask({
       id: row.task_id,
       title: row.title,
@@ -446,6 +452,7 @@ const decodeRow = Effect.fnUntraced(
       threadMode: row.thread_mode,
       workspaceStrategy,
       modelSelection,
+      ...(boundModelOverride === undefined ? {} : { boundModelOverride }),
       runtimeMode: row.runtime_mode,
       interactionMode: row.interaction_mode,
       createdBy: row.created_by,
@@ -731,7 +738,7 @@ export const layer = Layer.effect(
           ${task.threadId},
           ${scheduledTaskThreadMode(task)},
           ${JSON.stringify(task.workspaceStrategy)},
-          ${JSON.stringify(task.modelSelection)},
+          ${JSON.stringify({ ...task.modelSelection, boundModelOverride: task.boundModelOverride })},
           ${task.runtimeMode},
           ${task.interactionMode},
           ${task.createdBy},
@@ -1251,6 +1258,9 @@ export const layer = Layer.effect(
               text: prompt,
               attachments: [],
               mode: "queue",
+              ...(active.boundModelOverride === undefined
+                ? {}
+                : { modelSelection: active.boundModelOverride }),
               ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
               createdBy: active.createdBy,
               creationSource: active.creationSource,
@@ -1304,8 +1314,6 @@ export const layer = Layer.effect(
                 ),
               )
             : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
                 sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
                   Effect.as(ThreadId.make(active.threadId)),
                 ),
@@ -1838,6 +1846,10 @@ export const layer = Layer.effect(
         isSameSchedule(existingTask.schedule, schedule);
       if (!scheduleUnchanged)
         yield* requireFutureOnce({ enabled: input.enabled, schedule }, now, id);
+      const boundModelOverride =
+        threadId === null || input.boundModelOverride === null
+          ? undefined
+          : (input.boundModelOverride ?? existingTask?.boundModelOverride);
       const task: ScheduledTask = {
         id,
         title: input.title,
@@ -1849,6 +1861,7 @@ export const layer = Layer.effect(
         threadMode,
         workspaceStrategy,
         modelSelection: input.modelSelection,
+        ...(boundModelOverride === undefined ? {} : { boundModelOverride }),
         runtimeMode: input.runtimeMode,
         interactionMode: input.interactionMode,
         createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",

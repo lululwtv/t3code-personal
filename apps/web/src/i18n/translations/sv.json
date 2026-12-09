@@ -18526,7 +18526,6 @@
   "1855d5d0f7f62b9e": "Varje körning startar en ny tråd med arbetsytan och modellen nedan.",
   "30cac4300861b79b": "Den första körningen startar en tråd med arbetsytan och modellen nedan. Senare körningar fortsätter den konversationen.",
   "407884d418462d6c": "Den första körningen startar en tråd med arbetsytan och modellen nedan. Senare körningar skriver där, var och en i en ny session utan kontext från tidigare körningar.",
-  "245d7f75e82193d6": "Varje körning fortsätter den här konversationen, i dess arbetsyta och med dess aktuella modell.",
   "a75a0689bcb3fae9": "Varje körning startar en ny session i den här tråden, utan kontext från tidigare körningar.",
   "1a1bbef01a4c2aaf": "Mål",
   "5c4e7c23312b0d86": "Måltråd",
@@ -22950,6 +22949,8 @@
     },
     " during this Singapore time window. Set matching times to turn it off."
   ],
+  "ba6555ae37583977": "Använd en separat modell för schemalagda körningar",
+  "f8347334f58ab16a": "Varje körning fortsätter den här konversationen i dess arbetsyta.",
   "3e1d28ad649d5ed7": "Stapla meddelandet",
   "f9c2929d41e821ce": [
     "Klicka för att stapla. För att köa, klicka med ",

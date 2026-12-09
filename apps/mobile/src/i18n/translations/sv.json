@@ -13552,6 +13552,7 @@
   "172bd168010e1783": "Ingen talmodell matchar.",
   "15cf1e5f6faf65ee": "Ingen röst matchar.",
   "7d3b54508db7f7fd": "Ange ett mål och ett slutvillkor efter Done when: eller använd status, pause, resume eller cancel.",
+  "f41d7d2d811c9d19": "Använd en separat modell för schemalagda körningar",
   "d2fac3d052d07621": "Stapla",
   "40cfb72155842245": "Ditt meddelande läggs först i kön. Om det fortfarande kan styra om den pågående körningen gör det det. Annars behåller det sin plats i kön.",
   "cc83bb4187185c8f": "Köa först och styr sedan om det går",

@@ -148,6 +148,7 @@ export interface DraftState {
   readonly startFromOrigin: boolean;
   readonly existingWorktreePath: string;
   readonly modelSelection: ModelSelection | null;
+  readonly overrideBoundModel: boolean;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly signatureEnabled: boolean;
@@ -351,7 +352,8 @@ export function taskToDraft(task: ScheduledTask): DraftState {
       task.workspaceStrategy.type === "existing_worktree"
         ? task.workspaceStrategy.worktreePath
         : "",
-    modelSelection: task.modelSelection,
+    modelSelection: task.boundModelOverride ?? task.modelSelection,
+    overrideBoundModel: task.boundModelOverride !== undefined,
     runtimeMode: task.runtimeMode,
     interactionMode: task.interactionMode,
     ...(schedule.type === "webhook" && schedule.signature !== null
@@ -396,6 +398,7 @@ export function unbindDraftFromThread(draft: DraftState): DraftState {
   return {
     ...draft,
     threadId: "",
+    overrideBoundModel: false,
     ...(draft.workspaceMode === "root"
       ? { workspaceMode: "worktree" as const, startFromOrigin: true }
       : {}),

@@ -13732,6 +13732,7 @@
   "172bd168010e1783": "Kein Sprachmodell passt.",
   "15cf1e5f6faf65ee": "Keine Stimme passt.",
   "7d3b54508db7f7fd": "Ziel und Abschlussbedingung mit Done when: eingeben oder status, pause, resume oder cancel verwenden.",
+  "f41d7d2d811c9d19": "Separates Modell für geplante Ausführungen verwenden",
   "d2fac3d052d07621": "Stapeln",
   "40cfb72155842245": "Deine Nachricht wird zuerst eingereiht. Wenn sie die aktuelle Runde noch umlenken kann, tut sie das. Andernfalls behält sie ihren Platz in der Warteschlange.",
   "cc83bb4187185c8f": "Zuerst einreihen, dann wenn möglich umlenken",
