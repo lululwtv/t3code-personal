@@ -288,7 +288,7 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Send a message to any thread. Include handoverContext when steering affected commitments. The target cannot run with broader modes than yours. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `steer`: mid-turn update. `restart`: interrupt and restart. A send to a finished child thread starts a fresh task and returns its `taskId`. In your reply, name it as its `link` verbatim.",
+    "Send to a T3 thread. Default and `auto`: start if idle or queue behind active work. Use `steer` for an intentional live correction and include handoverContext for affected commitments. `restart` interrupts the turn. Target modes cannot exceed yours. A send to a finished child starts a new task and returns its `taskId`. Refer to the thread by its `link`.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,
