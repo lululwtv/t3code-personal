@@ -121,7 +121,6 @@ import { AsyncResult } from "effect/reactivity";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { prepareTurnAttachments } from "../lib/attachmentUpload";
 import { DEFAULT_FOLLOW_UP_BEHAVIOR } from "../lib/followUpBehavior";
-import { mobilePreferencesAtom } from "./preferences";
 import { environmentThreadDetails } from "./threads";
 import {
   endQueuedRunEdit,
@@ -338,10 +337,7 @@ export function useThreadComposerState(input: {
     );
   })();
 
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
-  const followUpBehavior = AsyncResult.isSuccess(preferencesResult)
-    ? (preferencesResult.value.followUpBehavior ?? DEFAULT_FOLLOW_UP_BEHAVIOR)
-    : DEFAULT_FOLLOW_UP_BEHAVIOR;
+  const followUpBehavior = DEFAULT_FOLLOW_UP_BEHAVIOR;
   const queueWorkflow = useAtomValue(
     selectedThreadDetailRef === null
       ? EMPTY_QUEUE_WORKFLOW_ATOM
@@ -627,7 +623,7 @@ export function useThreadComposerState(input: {
   };
 
   const onSendMessage = async (
-    followUpOverride?: ActiveTurnComposerAction,
+    _followUpOverride?: ActiveTurnComposerAction,
     beforeDispatch?: (
       text: string,
       hasAttachmentsOrContext: boolean,
@@ -882,7 +878,7 @@ export function useThreadComposerState(input: {
     const activeTurnDefault = beforeDispatch !== undefined ? "steer" : followUpBehavior;
     const followUpAction = resolveComposerDispatchMode({
       running: activeThreadBusy && canSteerActiveTurn,
-      alternateModifier: followUpOverride !== undefined && followUpOverride !== activeTurnDefault,
+
       activeTurnDefault,
     });
     const setupRunning = [selectedThreadActivityRun?.status, selectedThreadRuntime?.status].some(

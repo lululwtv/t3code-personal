@@ -2,4 +2,4 @@ import type { ActiveTurnComposerAction } from "@t3tools/client-runtime/state/com
 
 export type FollowUpBehavior = Exclude<ActiveTurnComposerAction, "restart">;
 
-export const DEFAULT_FOLLOW_UP_BEHAVIOR: FollowUpBehavior = "steer";
+export const DEFAULT_FOLLOW_UP_BEHAVIOR: FollowUpBehavior = "stack";

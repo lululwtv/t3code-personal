@@ -37,14 +37,11 @@ See [images and videos](#images-and-videos-in-messages) for previewing and savin
 
 ## Send while the agent is working
 
-Choose your default follow-up behavior in **Settings → Chat → Follow-up behavior** (per client):
-
-- **Queue**: Holds the message on the server for the next turn.
-- **Steer**: Injects the message into the running turn (when supported by the agent).
+**Stack** appends your message and steers the same running turn when the provider accepts it. The agent keeps its current job and context. If the message cannot be delivered yet, the message stays pending.
 
 Shortcuts while a turn is running:
 
-- **Opposite action**: `Cmd+Enter` (macOS) or `Ctrl+Enter` (Windows/Linux) uses the non-default action. If your send shortcut already requires `Cmd/Ctrl+Enter`, add `Shift`. On mobile, long-press the send button or use `Cmd/Ctrl+Return` on a hardware keyboard.
+- **Stack a follow-up**: Use your send shortcut or press `Cmd+Enter` (macOS) or `Ctrl+Enter` (Windows/Linux). If your send shortcut already uses that combination, add `Shift` for the extra binding.
 - **Send oldest queued message now**: `Ctrl+Enter` sends the first queued message immediately outside the terminal and other text inputs (including while typing in the composer on macOS, or when the composer is empty on Windows/Linux). `Cmd+Shift+Enter` (macOS) or `Ctrl+Shift+Enter` (Windows/Linux) works from anywhere outside the terminal, including while typing in the composer. Remap `thread.steerQueuedMessage` in **Settings → Keybindings**.
 
 - **Edit most recently queued message**: `Option+Up` (macOS) or `Alt+Up` (Windows/Linux) at the start of the composer (`thread.editQueuedMessage`).

@@ -1385,7 +1385,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (approval) => !heldRequestIds.has(approval.requestId),
   )
     ? "steer"
-    : settings.followUpBehavior;
+    : "stack";
   const composerSuggestionsVisible = composerMenuOpen;
   const composerSuggestionListVisible = composerSuggestionsVisible && composerMenuItems.length > 0;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
@@ -2475,7 +2475,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         dispatchMode ??
         resolveComposerDispatchMode({
           running: phase === "running" || phase === "connecting",
-          alternateModifier: false,
+
           activeTurnDefault: followUpBehavior,
           canSteer,
         });
@@ -2596,7 +2596,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           dispatchMode ??
             resolveComposerDispatchMode({
               running: phase === "running" || phase === "connecting",
-              alternateModifier: false,
+
               activeTurnDefault: followUpBehavior,
               canSteer,
             }),
@@ -2640,7 +2640,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         undefined,
         resolveComposerDispatchMode({
           running: phase === "running" || phase === "connecting",
-          alternateModifier: intent === "alternate",
+
           canSteer,
           activeTurnDefault: followUpBehavior,
         }),
@@ -2651,16 +2651,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const handleSubmitMessage = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
     const running = phase === "running" || phase === "connecting";
-    const alternateModifier = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
     submitComposer(
       event,
       resolveComposerDispatchMode({
         running,
-        alternateModifier,
+
         activeTurnDefault: followUpBehavior,
         canSteer,
       }),
-      running && alternateModifier ? "alternate" : undefined,
     );
   };
   const handleSubmitMessageStable = useStableCallback(handleSubmitMessage);
@@ -2669,7 +2667,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       undefined,
       resolveComposerDispatchMode({
         running: phase === "running" || phase === "connecting",
-        alternateModifier: false,
+
         activeTurnDefault: followUpBehavior,
         canSteer,
       }),
@@ -4168,19 +4166,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
     />
   ) : null;
-  // Resolved outside the footer's JSX: inline, the prompt becomes a dependency of the whole footer and every typed character rebuilds it.
-  const alternateSendShortcutLabel = shortcutLabelForCommand(
-    keybindings,
-    "composer.sendAlternate",
-    {
-      context: {
-        composerFocus: true,
-        draftThreadRoute: routeKind === "draft",
-        turnRunning: true,
-        composerRequiresModifier: composerRequiresModifier(settings.sendShortcut, prompt),
-      },
-    },
-  );
   return (
     <form
       ref={composerFormRef}
@@ -4645,7 +4630,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     runId={activeThread?.runtime?.activeRunId ?? null}
                     followUpBehavior={followUpBehavior}
                     canSteer={canSteer}
-                    alternateShortcutLabel={alternateSendShortcutLabel}
                     voiceInputActive={voiceInputActive}
                     isSendBusy={isSendBusy}
                     isSendHeld={composerSendHeld}

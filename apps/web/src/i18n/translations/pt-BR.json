@@ -9659,22 +9659,6 @@
   "dfbb301a7642e809": "Ambiente desconectado",
   "a8ecaafbda7d8e05": "Atualizando a mensagem na fila",
   "14d579e8d08575cc": "Enviando a mensagem",
-  "3faf4beb96e42f0d": [
-    "Clique para direcionar, ",
-    ["modifier"],
-    "-clique ou ",
-    ["shortcut"],
-    " para enfileirar"
-  ],
-  "4af9786a4a690041": ["Clique para direcionar, ", ["modifier"], "-clique para enfileirar"],
-  "1d299a360bcea728": [
-    "Clique para enfileirar, ",
-    ["modifier"],
-    "-clique ou ",
-    ["shortcut"],
-    " para direcionar"
-  ],
-  "6535a3ef7ba9a4f6": ["Clique para enfileirar, ", ["modifier"], "-clique para direcionar"],
   "5bd30d8401172eb3": ["Resumir ", ["tokens"], " tokens do histórico e enviar"],
   "b0ddc339e97e7f96": ["Compactar ", ["tokens"], " tokens do histórico antes de enviar"],
   "5f76b92791b4a117": ["O próximo envio mantém todos os ", ["tokens"], " tokens."],
@@ -17311,7 +17295,6 @@
   "f5293dc1049d47c1": "Editor de mensagens",
   "356ea4cc1804d63c": "Pré-visualização e diff",
   "4b286598d9c558e5": "Outros",
-  "4a8e8711b4bc9801": "Editor: ação oposta de enfileirar ou direcionar",
   "e576e5296c0e150a": "Editor: iniciar em segundo plano",
   "306462f7543ee037": "Editor: enviar e iniciar nova thread",
   "bc2de252931791fe": "Editor: enviar e ir para a próxima thread",
@@ -19000,7 +18983,6 @@
   "086390aaf8ac8864": "Mostrar skills no menu de barra",
   "a8b9148b7c375981": "Editor de texto formatado",
   "707775b217e0ff0b": "Atalho de envio",
-  "606a5e428d8689d7": "Comportamento de mensagens de acompanhamento",
   "a31a6194d7041928": "Abrir subagentes e chats paralelos em",
   "9ef3a733ac26bb62": "Chamadas de ferramentas no chat",
   "a9790e6e86fd66cb": "Anúncios do leitor de tela",
@@ -19052,10 +19034,6 @@
   "9258c0e31a62c306": "Redefinir o atalho de envio para o padrão",
   "67684646fd3d0740": "Inclui também as skills no menu de comandos /. As skills sempre aparecem quando você digita $.",
   "5330d83faeb09d76": "Redefinir as skills no menu de barra para o padrão",
-  "35e215c75ee4d42c": "Mensagens de acompanhamento",
-  "37efd4f10442a105": "Redefinir o comportamento das mensagens de acompanhamento para o padrão",
-  "a30cf22729b62ba6": "Enfileirar",
-  "e8b66ff2206124b3": "Direcionar",
   "1559fec0d1a30de3": "Subagentes e chats paralelos",
   "0b70e2dcdd9de738": [
     "Onde um clique abre um subagente, um chat paralelo ou uma thread de um ambiente vinculado. ",
@@ -19154,8 +19132,6 @@
   "3fc130f1e8170073": "O modo \"Manter pressionado\" também sai ao pressionar duas vezes rapidamente.",
   "72c7fda6ae301e6d": "\"Padrão do sistema\" usa o idioma do navegador ou do sistema operacional.",
   "b9ebecdb8db71466": "\"Padrão do sistema\" usa o formato de horário do navegador ou do sistema operacional.",
-  "62f8a7774dc1ffb7": "Enfileirar",
-  "c711b55bc1500f08": "Direcionar",
   "e79128045796685d": "Painel lateral",
   "d81dc62319ba223e": "Visualização principal",
   "54139af0114a2729": "Vermelho e verde (padrão)",
@@ -21079,7 +21055,6 @@
   "4a474a930795b92a": "menu de comandos cifrão $ barra /",
   "6f260bda07e34519": "editor de mensagens rich text tiptap negrito itálico markdown estilizado wysiwyg",
   "6aa85bf2d9d5f5e1": "enter return command ctrl várias linhas prompt nova linha editor de mensagens",
-  "f4746c09bca05263": "fila enfileirar direcionar turno em execução enviar comportamento padrão editor de mensagens",
   "638e14382e89a758": "subagente chat paralelo thread vinculada clique painel direito painel lateral visualização principal comando ctrl clique do meio",
   "dc537c6650e2c7b3": "cli instaladas versões mais novas disponíveis codex claude cursor grok fx kiro opencode",
   "e53f6cbec5550e10": "retomar em execução ativo interrompido trabalho reiniciar reboot máquina falha atualização do desktop automaticamente",
@@ -23118,36 +23093,5 @@
   ],
   "ba6555ae37583977": "Usar um modelo separado para execuções agendadas",
   "f8347334f58ab16a": "Cada execução continua esta conversa em seu espaço de trabalho.",
-  "3e1d28ad649d5ed7": "Empilhar mensagem",
-  "f9c2929d41e821ce": [
-    "Clique para empilhar. Para enfileirar, clique com ",
-    ["modifier"],
-    " pressionado ou use ",
-    ["shortcut"],
-    "."
-  ],
-  "8d529d7bb295553a": [
-    "Clique para empilhar. Para enfileirar, clique com ",
-    ["modifier"],
-    " pressionado."
-  ],
-  "e610a53fdb2a977e": [
-    "Ao empilhar, a mensagem entra primeiro na fila e, se possível, direciona o turno atual. Pressione ",
-    ["modifier"],
-    " + Enter para instruções de uma linha ou ",
-    ["modifier"],
-    " + Shift + Enter para instruções de várias linhas para usar a ação alternativa uma vez."
-  ],
-  "2a6c22a6f2228aa6": [
-    "Ao empilhar, a mensagem entra primeiro na fila e, se possível, direciona o turno atual. Pressione ",
-    ["modifier"],
-    " + Shift + Enter para usar a ação alternativa uma vez."
-  ],
-  "dc97c9e89f3f3e5f": [
-    "Ao empilhar, a mensagem entra primeiro na fila e, se possível, direciona o turno atual. Pressione ",
-    ["modifier"],
-    " + Enter para usar a ação alternativa uma vez."
-  ],
-  "ae0075274e8eb1dd": "Empilhar",
-  "5b54bfc50ee57e3a": "Empilhar"
+  "3e1d28ad649d5ed7": "Empilhar mensagem"
 }

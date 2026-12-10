@@ -30,7 +30,6 @@ import { Atom } from "effect/reactivity";
 import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { randomUUID } from "../platform/native.ts";
 import { environmentCatalog, environmentPresentations, environmentShell } from "./environments.ts";
-import { readPreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
 
 export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
@@ -171,8 +170,8 @@ export function sendMessage(
       ? input.followUp
       : resolveComposerDispatchMode({
           running,
-          alternateModifier: false,
-          activeTurnDefault: readPreferences().followUpBehavior,
+
+          activeTurnDefault: "stack",
           ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
         });
   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;

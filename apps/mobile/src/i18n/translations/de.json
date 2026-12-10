@@ -2500,12 +2500,7 @@
   "bd96d1be6b0a3e4e": "Neue Threads",
   "9b342b6e545956b2": "Letztes Projekt verwenden",
   "79f104850584367f": "Neue Threads im zuletzt auf diesem Gerät verwendeten Projekt starten.",
-  "0dba4d3b48f689c8": "Einreihen",
-  "956651298f452ba0": "Deine Nachricht wartet und wird nach der aktuellen Runde ausgeführt.",
-  "e36ec1053d6d6d48": "Umlenken",
-  "4f45df35356752d3": "Deine Nachricht erreicht den Agenten sofort und ändert, woran er arbeitet.",
   "c6b68b5251170cac": "Während der Agent läuft",
-  "d0d51de28c6c1199": "Langes Drücken auf Senden, das einmalig die andere Option verwendet, ist noch nicht verfügbar.",
   "b752d257b98e76e8": "Git-Repository",
   "bf3283f05a785a2d": "Ordner",
   "e9e59cea46148bff": "Fehlt",
@@ -13735,13 +13730,5 @@
   "f41d7d2d811c9d19": "Separates Modell für geplante Ausführungen verwenden",
   "d2fac3d052d07621": "Stapeln",
   "40cfb72155842245": "Deine Nachricht wird zuerst eingereiht. Wenn sie die aktuelle Runde noch umlenken kann, tut sie das. Andernfalls behält sie ihren Platz in der Warteschlange.",
-  "cc83bb4187185c8f": "Zuerst einreihen, dann wenn möglich umlenken",
-  "b80b421d785868f9": [
-    "Halte die Senden-Schaltfläche gedrückt, um die Sendeart für eine einzelne Nachricht zu wählen. Halte mit einer Hardware-Tastatur beim Senden ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " gedrückt."
-  ]
+  "cc83bb4187185c8f": "Zuerst einreihen, dann wenn möglich umlenken"
 }

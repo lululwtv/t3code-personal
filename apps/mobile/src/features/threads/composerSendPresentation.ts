@@ -1,7 +1,4 @@
-import {
-  alternateComposerDispatchAction,
-  type ActiveTurnComposerAction,
-} from "@t3tools/client-runtime/state/composer-dispatch";
+import { type ActiveTurnComposerAction } from "@t3tools/client-runtime/state/composer-dispatch";
 import { msg, type Msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -59,12 +56,11 @@ export function resolveComposerSendPresentation(
     };
   }
   const action: ActiveTurnComposerAction = input.canSteer ? input.followUpBehavior : "queue";
-  const alternate = alternateComposerDispatchAction(action);
   return {
     label: resolve(ACTION_LABEL[action]),
     icon: action === "steer" || action === "stack" ? "arrow.turn.left.up" : "list.number",
     action,
-    alternate: input.canSteer ? alternate : null,
-    offersFollowUpChoice: input.canSteer,
+    alternate: null,
+    offersFollowUpChoice: false,
   };
 }

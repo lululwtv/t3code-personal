@@ -9476,10 +9476,6 @@
   "dfbb301a7642e809": "Environment disconnected",
   "a8ecaafbda7d8e05": "Updating queued message",
   "14d579e8d08575cc": "Submitting message",
-  "3faf4beb96e42f0d": ["Click to steer, ", ["modifier"], "-click or ", ["shortcut"], " to queue"],
-  "4af9786a4a690041": ["Click to steer, ", ["modifier"], "-click to queue"],
-  "1d299a360bcea728": ["Click to queue, ", ["modifier"], "-click or ", ["shortcut"], " to steer"],
-  "6535a3ef7ba9a4f6": ["Click to queue, ", ["modifier"], "-click to steer"],
   "5bd30d8401172eb3": ["Summarize ", ["tokens"], " tokens of history, then send"],
   "b0ddc339e97e7f96": ["Compact ", ["tokens"], " tokens of history before sending"],
   "5f76b92791b4a117": ["Next send keeps all ", ["tokens"], " tokens."],
@@ -17072,7 +17068,6 @@
   "f5293dc1049d47c1": "Composer",
   "356ea4cc1804d63c": "Preview & diff",
   "4b286598d9c558e5": "Other",
-  "4a8e8711b4bc9801": "Composer: Opposite Queue or Steer Action",
   "e576e5296c0e150a": "Composer: Start in Background",
   "306462f7543ee037": "Composer: Send and Start New Thread",
   "bc2de252931791fe": "Composer: Send and Go to Next Thread",
@@ -18750,7 +18745,6 @@
   "086390aaf8ac8864": "Show skills in slash menu",
   "a8b9148b7c375981": "Rich text composer",
   "707775b217e0ff0b": "Send shortcut",
-  "606a5e428d8689d7": "Follow-up behavior",
   "a31a6194d7041928": "Open subagents and side chats in",
   "9ef3a733ac26bb62": "Tool calls in chat",
   "a9790e6e86fd66cb": "Screen reader announcements",
@@ -18802,10 +18796,6 @@
   "9258c0e31a62c306": "Reset send shortcut to default",
   "67684646fd3d0740": "Also include skills in the / command menu. Skills always appear when you type $.",
   "5330d83faeb09d76": "Reset skills in slash menu to default",
-  "35e215c75ee4d42c": "Follow-ups",
-  "37efd4f10442a105": "Reset follow-up behavior to default",
-  "a30cf22729b62ba6": "Queue",
-  "e8b66ff2206124b3": "Steer",
   "1559fec0d1a30de3": "Subagents and side chats",
   "0b70e2dcdd9de738": [
     "Where a click opens a subagent, a side chat, or a thread on a linked environment. ",
@@ -18904,8 +18894,6 @@
   "3fc130f1e8170073": "Hold mode also quits on two quick presses.",
   "72c7fda6ae301e6d": "System default follows your browser or OS language.",
   "b9ebecdb8db71466": "System default follows your browser or OS clock preference.",
-  "62f8a7774dc1ffb7": "Queue",
-  "c711b55bc1500f08": "Steer",
   "e79128045796685d": "Side panel",
   "d81dc62319ba223e": "Main view",
   "54139af0114a2729": "Red & green (default)",
@@ -20795,7 +20783,6 @@
   "4a474a930795b92a": "command menu dollar $ slash /",
   "6f260bda07e34519": "composer rich text tiptap bold italic markdown styled wysiwyg",
   "6aa85bf2d9d5f5e1": "enter return command ctrl multiline prompt new line composer",
-  "f4746c09bca05263": "queue steer running turn send default behavior composer",
   "638e14382e89a758": "subagent side chat linked thread click right panel side panel main view command ctrl middle click",
   "dc537c6650e2c7b3": "installed cli versions newer available codex claude cursor grok fx kiro opencode",
   "e53f6cbec5550e10": "resume running active interrupted work restart reboot machine crash desktop update automatically",
@@ -22817,26 +22804,5 @@
   ],
   "ba6555ae37583977": "Use a separate model for scheduled runs",
   "f8347334f58ab16a": "Each run continues this conversation in its workspace.",
-  "3e1d28ad649d5ed7": "Stack message",
-  "f9c2929d41e821ce": ["Click to stack, ", ["modifier"], "-click or ", ["shortcut"], " to queue"],
-  "8d529d7bb295553a": ["Click to stack, ", ["modifier"], "-click to queue"],
-  "e610a53fdb2a977e": [
-    "Stack queues the message first, then steers if it can. Press ",
-    ["modifier"],
-    " + Enter for single-line prompts or ",
-    ["modifier"],
-    " + Shift + Enter for multiline prompts to use the alternate action once."
-  ],
-  "2a6c22a6f2228aa6": [
-    "Stack queues the message first, then steers if it can. Press ",
-    ["modifier"],
-    " + Shift + Enter to use the alternate action once."
-  ],
-  "dc97c9e89f3f3e5f": [
-    "Stack queues the message first, then steers if it can. Press ",
-    ["modifier"],
-    " + Enter to use the alternate action once."
-  ],
-  "ae0075274e8eb1dd": "Stack",
-  "5b54bfc50ee57e3a": "Stack"
+  "3e1d28ad649d5ed7": "Stack message"
 }

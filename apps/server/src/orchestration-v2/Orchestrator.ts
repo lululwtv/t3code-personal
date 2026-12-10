@@ -7134,6 +7134,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly idleCompaction?: OrchestrationV2ConversationMessage["idleCompaction"];
     readonly delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"];
     readonly notification?: OrchestrationV2ConversationMessage["notification"];
+    readonly steerWithoutRestart?: boolean;
     readonly forceRestart: boolean;
   }) {
     const targetRun = input.projection.runs.find((candidate) => candidate.id === input.targetRunId);
@@ -7377,6 +7378,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         forceRestart: input.forceRestart || selectionMustApplyNow || attachmentsNeedRestart,
       }),
     );
+
+    if (input.steerWithoutRestart && steeringPolicy !== "active_steering") {
+      return yield* new OrchestratorDispatchError({
+        commandId: input.command.commandId,
+        commandType: input.command.type,
+        cause: "Stack cannot steer this turn without restarting it.",
+      });
+    }
 
     if (steeringPolicy === "active_steering") {
       yield* refuseAboveDispatchModeLimit(
@@ -13274,6 +13283,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Queued run ${command.queuedRunId} is not queued.`,
       });
     }
+    const steerWithoutRestart =
+      stackedEvents !== undefined || queuedRun.steerWithoutRestart === true;
     const queuedRootNode =
       queuedRun.rootNodeId === null
         ? undefined
@@ -13472,7 +13483,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: queuedRootNode.id,
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, steerWhenReadyRunId: target.id },
+        payload: {
+          ...queuedRun,
+          steerWhenReadyRunId: target.id,
+          ...(steerWithoutRestart ? { steerWithoutRestart: true as const } : {}),
+        },
       });
       return;
     }
@@ -13543,6 +13558,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : { idleCompaction: queuedMessage.idleCompaction }),
       forceRestart: false,
+      steerWithoutRestart,
     });
   });
 
@@ -13866,7 +13882,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }) ||
         (yield* limitForbidsParkedSteer))
     ) {
-      const { steerWhenReadyRunId: _, ...queued } = updatedRun;
+      const { steerWhenReadyRunId: _, steerWithoutRestart: __, ...queued } = updatedRun;
       updatedRun = queued;
     }
     if (updatedRun !== queuedRun) {

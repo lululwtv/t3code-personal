@@ -2543,12 +2543,7 @@
   "bd96d1be6b0a3e4e": "Nouveaux fils",
   "9b342b6e545956b2": "Utiliser le dernier projet",
   "79f104850584367f": "Démarre les nouveaux fils dans le dernier projet utilisé sur cet appareil.",
-  "0dba4d3b48f689c8": "Mettre en file d’attente",
-  "956651298f452ba0": "Votre message attend et s’exécute une fois le tour actuel terminé.",
-  "e36ec1053d6d6d48": "Réorienter",
-  "4f45df35356752d3": "Votre message parvient immédiatement à l’agent et modifie ce sur quoi il travaille.",
   "c6b68b5251170cac": "Pendant que l’agent travaille",
-  "d0d51de28c6c1199": "L’appui long sur Envoyer, qui utilise l’autre option une seule fois, n’est pas encore disponible.",
   "b752d257b98e76e8": "Dépôt Git",
   "bf3283f05a785a2d": "Dossier",
   "e9e59cea46148bff": "Introuvable",
@@ -13742,13 +13737,5 @@
   "f41d7d2d811c9d19": "Utiliser un modèle distinct pour les exécutions planifiées",
   "d2fac3d052d07621": "Empiler",
   "40cfb72155842245": "Votre message rejoint d’abord la file d’attente. S’il peut encore réorienter le tour en cours, il le fait. Sinon, il garde sa place dans la file.",
-  "cc83bb4187185c8f": "Mettre en file d’attente, puis réorienter si possible",
-  "b80b421d785868f9": [
-    "Appuyez longuement sur le bouton d’envoi pour choisir comment envoyer un seul message. Avec un clavier physique, maintenez ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " enfoncée pendant l’envoi."
-  ]
+  "cc83bb4187185c8f": "Mettre en file d’attente, puis réorienter si possible"
 }

@@ -9709,22 +9709,6 @@
   "dfbb301a7642e809": "Umgebung getrennt",
   "a8ecaafbda7d8e05": "Nachricht in der Warteschlange wird aktualisiert",
   "14d579e8d08575cc": "Nachricht wird gesendet",
-  "3faf4beb96e42f0d": [
-    "Klicken zum Umlenken, ",
-    ["modifier"],
-    "-Klick oder ",
-    ["shortcut"],
-    " zum Einreihen"
-  ],
-  "4af9786a4a690041": ["Klicken zum Umlenken, ", ["modifier"], "-Klick zum Einreihen"],
-  "1d299a360bcea728": [
-    "Klicken zum Einreihen, ",
-    ["modifier"],
-    "-Klick oder ",
-    ["shortcut"],
-    " zum Umlenken"
-  ],
-  "6535a3ef7ba9a4f6": ["Klicken zum Einreihen, ", ["modifier"], "-Klick zum Umlenken"],
   "5bd30d8401172eb3": [["tokens"], " Tokens Verlauf zusammenfassen, dann senden"],
   "b0ddc339e97e7f96": [["tokens"], " Tokens Verlauf vor dem Senden komprimieren"],
   "5f76b92791b4a117": ["Beim nächsten Senden bleiben alle ", ["tokens"], " Tokens erhalten."],
@@ -17359,7 +17343,6 @@
   "f5293dc1049d47c1": "Eingabefeld",
   "356ea4cc1804d63c": "Vorschau & Diff",
   "4b286598d9c558e5": "Sonstiges",
-  "4a8e8711b4bc9801": "Eingabefeld: Gegenteilige Aktion (Einreihen oder Umlenken)",
   "e576e5296c0e150a": "Eingabefeld: Im Hintergrund starten",
   "306462f7543ee037": "Eingabefeld: Senden und neuen Thread starten",
   "bc2de252931791fe": "Eingabefeld: Senden und zum nächsten Thread wechseln",
@@ -19035,7 +19018,6 @@
   "086390aaf8ac8864": "Skills im Slash-Menü anzeigen",
   "a8b9148b7c375981": "Rich-Text-Eingabefeld",
   "707775b217e0ff0b": "Tastenkürzel zum Senden",
-  "606a5e428d8689d7": "Verhalten bei Folgenachrichten",
   "a31a6194d7041928": "Subagenten und Nebenchats öffnen in",
   "9ef3a733ac26bb62": "Tool-Aufrufe im Chat",
   "a9790e6e86fd66cb": "Screenreader-Ansagen",
@@ -19087,10 +19069,6 @@
   "9258c0e31a62c306": "Tastenkürzel zum Senden auf Standard zurücksetzen",
   "67684646fd3d0740": "Skills auch im /-Befehlsmenü anzeigen. Skills erscheinen immer, wenn du $ tippst.",
   "5330d83faeb09d76": "Skills im Slash-Menü auf Standard zurücksetzen",
-  "35e215c75ee4d42c": "Folgenachrichten",
-  "37efd4f10442a105": "Verhalten bei Folgenachrichten auf Standard zurücksetzen",
-  "a30cf22729b62ba6": "Einreihen",
-  "e8b66ff2206124b3": "Umlenken",
   "1559fec0d1a30de3": "Subagenten und Nebenchats",
   "0b70e2dcdd9de738": [
     "Wo ein Klick einen Subagenten, einen Nebenchat oder einen Thread in einer verknüpften Umgebung öffnet. ",
@@ -19189,8 +19167,6 @@
   "3fc130f1e8170073": "Bei „Gedrückt halten“ beendet auch zweimaliges schnelles Drücken die App.",
   "72c7fda6ae301e6d": "Systemstandard folgt der Sprache deines Browsers oder Betriebssystems.",
   "b9ebecdb8db71466": "Systemstandard folgt dem Uhrzeitformat deines Browsers oder Betriebssystems.",
-  "62f8a7774dc1ffb7": "Einreihen",
-  "c711b55bc1500f08": "Umlenken",
   "e79128045796685d": "Seitenleiste",
   "d81dc62319ba223e": "Hauptansicht",
   "54139af0114a2729": "Rot & Grün (Standard)",
@@ -21129,7 +21105,6 @@
   "4a474a930795b92a": "befehlsmenü dollar $ slash /",
   "6f260bda07e34519": "eingabefeld rich text tiptap fett kursiv markdown formatiert wysiwyg",
   "6aa85bf2d9d5f5e1": "enter return befehl strg ctrl mehrzeilig prompt neue zeile eingabefeld",
-  "f4746c09bca05263": "warteschlange einreihen umlenken laufende runde senden standardverhalten eingabefeld",
   "638e14382e89a758": "subagent nebenchat verknüpfter thread klick rechte leiste seitenleiste hauptansicht befehl strg mittelklick",
   "dc537c6650e2c7b3": "installierte cli versionen neuer verfügbar codex claude cursor grok fx kiro opencode",
   "e53f6cbec5550e10": "fortsetzen laufende aktive unterbrochene arbeit neustart rechner absturz desktop update automatisch",
@@ -23177,32 +23152,5 @@
   ],
   "ba6555ae37583977": "Separates Modell für geplante Ausführungen verwenden",
   "f8347334f58ab16a": "Jede Ausführung setzt diese Unterhaltung in ihrem Arbeitsbereich fort.",
-  "3e1d28ad649d5ed7": "Nachricht stapeln",
-  "f9c2929d41e821ce": [
-    "Klicken zum Stapeln, ",
-    ["modifier"],
-    "-Klick oder ",
-    ["shortcut"],
-    " zum Einreihen"
-  ],
-  "8d529d7bb295553a": ["Klicken zum Stapeln, ", ["modifier"], "-Klick zum Einreihen"],
-  "e610a53fdb2a977e": [
-    "Beim Stapeln wird die Nachricht zuerst eingereiht und lenkt dann, wenn möglich, die aktuelle Runde um. Drücke ",
-    ["modifier"],
-    " + Enter bei einzeiligen Eingaben oder ",
-    ["modifier"],
-    " + Shift + Enter bei mehrzeiligen Eingaben, um einmal die alternative Aktion zu verwenden."
-  ],
-  "2a6c22a6f2228aa6": [
-    "Beim Stapeln wird die Nachricht zuerst eingereiht und lenkt dann, wenn möglich, die aktuelle Runde um. Drücke ",
-    ["modifier"],
-    " + Shift + Enter, um einmal die alternative Aktion zu verwenden."
-  ],
-  "dc97c9e89f3f3e5f": [
-    "Beim Stapeln wird die Nachricht zuerst eingereiht und lenkt dann, wenn möglich, die aktuelle Runde um. Drücke ",
-    ["modifier"],
-    " + Enter, um einmal die alternative Aktion zu verwenden."
-  ],
-  "ae0075274e8eb1dd": "Stapeln",
-  "5b54bfc50ee57e3a": "Stapeln"
+  "3e1d28ad649d5ed7": "Nachricht stapeln"
 }

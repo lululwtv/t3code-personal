@@ -898,12 +898,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("enter return command ctrl multiline prompt new line composer")],
   },
   {
-    id: "follow-up-behavior",
-    title: msg("Follow-up behavior"),
-    to: "/settings/chat",
-    searchTerms: [msg("queue steer running turn send default behavior composer")],
-  },
-  {
     id: "side-thread-open-target",
     title: msg("Open subagents and side chats in"),
     to: "/settings/chat",
