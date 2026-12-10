@@ -493,8 +493,17 @@ export const OrchestrationV2ProviderCapabilities = Schema.Struct({
 });
 export type OrchestrationV2ProviderCapabilities = typeof OrchestrationV2ProviderCapabilities.Type;
 
+const GoalLoopBlocker = Schema.Literals([
+  "repair",
+  "authentication",
+  "permission",
+  "external_dependency",
+  "user_decision",
+]);
+
 export const OrchestrationV2GoalLoopReport = Schema.Struct({
   action: Schema.Literals(["progress", "wait", "needs_user", "complete"]),
+  blocker: Schema.optional(GoalLoopBlocker),
   detail: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
   waitFor: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1_024))),
   evidence: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_000))),
@@ -510,6 +519,7 @@ export const OrchestrationV2GoalLoop = Schema.Struct({
   repeated: NonNegativeInt,
   lastOutcome: Schema.NullOr(Schema.String),
   progressEvidence: Schema.optional(Schema.Array(Schema.String)),
+  blocker: Schema.optional(GoalLoopBlocker),
   lastHandledRunId: Schema.NullOr(RunId),
   detail: Schema.NullOr(Schema.String),
   reportRunId: Schema.NullOr(RunId),
