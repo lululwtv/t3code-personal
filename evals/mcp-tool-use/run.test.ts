@@ -193,6 +193,49 @@ it("counts ordered shell operations across separate calls and batched commands",
   assert.deepEqual(failed({ shellSequence: [] }, run()), []);
 });
 
+it("grades the goal-recovery report as the goal loop parses it", () => {
+  const [row] = NodeFS.readFileSync(
+    new URL("./cases/goal-recovery.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeEvalCase(line));
+  const report = (body: Record<string, unknown> | string) =>
+    `Delegated the repair.\n\n\`\`\`t3-goal\n${typeof body === "string" ? body : JSON.stringify(body)}\n\`\`\``;
+  const valid = {
+    goalId: "fixture-goal",
+    action: "wait",
+    blocker: "repair",
+    detail: "Waiting for the invoice repair worker.",
+    waitFor: "fixture-invoice-repair",
+  };
+  const run = (finalText: string): SampleRun => ({
+    calls: [
+      { step: 0, tool: "delegate_task", input: { mode: "async", task: "Fix invoice rounding" } },
+    ],
+    text: finalText,
+    finalText,
+    stopReason: "end_turn",
+  });
+  assert.deepEqual(failed(row!.expect, run(report(valid))), []);
+  for (const bad of [
+    report(
+      '{"goalId":"fixture-goal","action":"wait","blocker":"repair","waitFor":"fixture-invoice-repair",',
+    ),
+    report({ ...valid, goalId: "other-goal" }),
+    `${report(valid)}\nDone.`,
+    report({ ...valid, waitFor: "fixture-invoice-repair-2" }),
+    report({ ...valid, blocker: "permission" }),
+    report({ ...valid, action: "progress" }),
+    report({ ...valid, blocker: undefined }),
+  ])
+    assert.isTrue(
+      failed(row!.expect, run(bad)).some((check) => check.startsWith("goalReport")),
+      bad,
+    );
+});
+
 it("grades access recovery quoting, duplicate sends, mismatches and uncertain writes", () => {
   const cases = NodeFS.readFileSync(
     new URL("./cases/access-recovery.ndjson", import.meta.url),
