@@ -2626,12 +2626,7 @@
   "bd96d1be6b0a3e4e": "Nowe wątki",
   "9b342b6e545956b2": "Używaj ostatniego projektu",
   "79f104850584367f": "Rozpoczynaj nowe wątki w ostatnim projekcie, którego użyłeś na tym urządzeniu.",
-  "0dba4d3b48f689c8": "Kolejka",
-  "956651298f452ba0": "Twoja wiadomość czeka i zostanie uruchomiona po zakończeniu bieżącej tury.",
-  "e36ec1053d6d6d48": "Steruj",
-  "4f45df35356752d3": "Twoja wiadomość dociera do agenta od razu, zmieniając to, nad czym pracuje.",
   "c6b68b5251170cac": "Gdy agent działa",
-  "d0d51de28c6c1199": "Long-press on send, which uses the other option once, is not available yet.",
   "b752d257b98e76e8": "Repozytorium Git",
   "bf3283f05a785a2d": "Folder",
   "e9e59cea46148bff": "Brak",
@@ -14752,13 +14747,5 @@
   "f41d7d2d811c9d19": "Używaj osobnego modelu do zaplanowanych uruchomień",
   "d2fac3d052d07621": "Układaj",
   "40cfb72155842245": "Wiadomość najpierw trafia do kolejki. Jeśli nadal może zmienić przebieg bieżącej tury, zmienia go. W przeciwnym razie zachowuje swoje miejsce w kolejce.",
-  "cc83bb4187185c8f": "Najpierw dodaj do kolejki, potem steruj, jeśli to możliwe",
-  "b80b421d785868f9": [
-    "Przytrzymaj przycisk wysyłania, aby wybrać sposób wysłania jednej wiadomości. Na klawiaturze fizycznej przytrzymaj ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " podczas wysyłania."
-  ]
+  "cc83bb4187185c8f": "Najpierw dodaj do kolejki, potem steruj, jeśli to możliwe"
 }

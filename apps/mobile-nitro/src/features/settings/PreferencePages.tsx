@@ -8,7 +8,7 @@ import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { SUPPORTED_LOCALES, useMessages } from "../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
-import type { ComposerEnterBehavior, FollowUpBehavior } from "../../state/preferences.logic.ts";
+import type { ComposerEnterBehavior } from "../../state/preferences.logic.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { openCommandPalette } from "../keyboard/CommandPalette.tsx";
 import { ActionRow, ChoiceRow, Note, SettingsPage, ToggleRow } from "./controls.tsx";
@@ -181,49 +181,19 @@ export function LanguageScreen() {
   );
 }
 
-const FOLLOW_UP_OPTIONS: ReadonlyArray<{
-  readonly behavior: FollowUpBehavior;
-  readonly title: string | Msg;
-  readonly description: string | Msg;
-}> = [
-  {
-    behavior: "stack",
-    title: msg({ context: "verb, follow-up behavior" })`Stack`,
-    description: msg(
-      "Your message joins the queue first. If it can still steer the current turn, it does. Otherwise it keeps its place.",
-    ),
-  },
-  {
-    behavior: "queue",
-    title: msg({ context: "verb, follow-up behavior" })`Queue`,
-    description: msg("Your message waits and runs after the current turn finishes."),
-  },
-  {
-    behavior: "steer",
-    title: msg({ context: "verb, follow-up behavior" })`Steer`,
-    description: msg("Your message reaches the agent right away, changing what it is working on."),
-  },
-];
-
 export function ChatScreen() {
   const m = useMessages();
-  const preferences = useAtomValue(preferencesAtom);
   return (
     <SettingsPage>
       <GroupedSection title={m(msg("While the agent is running"))}>
-        {FOLLOW_UP_OPTIONS.map((option) => (
-          <ChoiceRow
-            key={option.behavior}
-            title={m(option.title)}
-            description={m(option.description)}
-            selected={preferences.followUpBehavior === option.behavior}
-            onPress={() => void savePreferences({ followUpBehavior: option.behavior })}
-          />
-        ))}
+        <Note>
+          {m(
+            msg(
+              "Your message joins the queue first. If it can still steer the current turn, it does. Otherwise it keeps its place.",
+            ),
+          )}
+        </Note>
       </GroupedSection>
-      <Note>
-        {m(msg("Long-press on send, which uses the other option once, is not available yet."))}
-      </Note>
     </SettingsPage>
   );
 }

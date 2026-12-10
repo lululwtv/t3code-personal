@@ -19,17 +19,13 @@ import { useEnvironmentIdentificationMode } from "~/hooks/useSettings";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import type { MessageResolver } from "~/i18n/messages";
 import { formatContextWindowTokens } from "~/lib/contextWindow";
-import { cn, isMacPlatform } from "~/lib/utils";
-import { useShortcutModifierState } from "../../shortcutModifierState";
+import { cn } from "~/lib/utils";
 import { StageBackdropButtonArt, useSidebarStageBackdropVariant } from "../SidebarStageBackdrop";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import {
-  alternateComposerDispatchAction,
-  resolveComposerDispatchMode,
-} from "@t3tools/client-runtime/state/composer-dispatch";
+import { resolveComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
 
 interface PendingActionState {
   questionIndex: number;
@@ -50,7 +46,6 @@ interface ComposerPrimaryActionsProps {
   runId?: string | null;
   followUpBehavior?: "stack" | "steer" | "queue";
   canSteer?: boolean;
-  alternateShortcutLabel?: string | null;
   /** Dictation is running; Send finishes it and submits once the transcript lands. */
   voiceInputActive?: boolean;
   isSendBusy: boolean;
@@ -243,7 +238,6 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   runId = null,
   followUpBehavior = "steer",
   canSteer = true,
-  alternateShortcutLabel = null,
   voiceInputActive = false,
   isSendBusy,
   isSendHeld = false,
@@ -271,17 +265,12 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     ? { onPointerDown: preventPointerFocus }
     : undefined;
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
-  const shortcutModifiers = useShortcutModifierState();
   const dispatchAction = resolveComposerDispatchMode({
     running: isRunning,
     activeTurnDefault: followUpBehavior,
     canSteer,
-    alternateModifier: isMacPlatform(navigator.platform)
-      ? shortcutModifiers.metaKey
-      : shortcutModifiers.ctrlKey,
   });
   const isQueuing = !isEditingQueuedMessage && dispatchAction === "queue";
-  const alternateAction = alternateComposerDispatchAction(followUpBehavior);
   const isSendDisabled = !canOperateThread || sendDisabledReason !== null;
   const stageBackdropVariant = useSidebarStageBackdropVariant(environmentIdentificationMode);
 
@@ -417,26 +406,11 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
               ? gt`Updating queued message`
               : gt`Submitting message`
             : null));
-  const modifier = isMacPlatform(navigator.platform) ? "⌘" : "Ctrl";
-  const dispatchTooltip =
-    followUpBehavior === "stack"
-      ? alternateShortcutLabel
-        ? gt`Click to stack, ${{ modifier }}-click or ${{ shortcut: alternateShortcutLabel }} to queue`
-        : gt`Click to stack, ${{ modifier }}-click to queue`
-      : alternateAction === "queue"
-        ? alternateShortcutLabel
-          ? gt`Click to steer, ${{ modifier }}-click or ${{ shortcut: alternateShortcutLabel }} to queue`
-          : gt`Click to steer, ${{ modifier }}-click to queue`
-        : alternateShortcutLabel
-          ? gt`Click to queue, ${{ modifier }}-click or ${{ shortcut: alternateShortcutLabel }} to steer`
-          : gt`Click to queue, ${{ modifier }}-click to steer`;
   const submitTooltip =
     submitStatus ??
     (compactsBeforeSend
       ? gt`Summarize ${{ tokens: compactTokens }} tokens of history, then send`
-      : isRunning && !isEditingQueuedMessage && canSteer
-        ? dispatchTooltip
-        : submitLabel);
+      : submitLabel);
 
   const isBusyOrHeld = isSendBusy || isSendHeld;
   const sendButton = (

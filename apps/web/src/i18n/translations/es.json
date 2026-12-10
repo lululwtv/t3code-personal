@@ -9619,22 +9619,6 @@
   "dfbb301a7642e809": "Entorno desconectado",
   "a8ecaafbda7d8e05": "Actualizando el mensaje en cola",
   "14d579e8d08575cc": "Enviando el mensaje",
-  "3faf4beb96e42f0d": [
-    "Clic para redirigir, ",
-    ["modifier"],
-    "-clic o ",
-    ["shortcut"],
-    " para poner en cola"
-  ],
-  "4af9786a4a690041": ["Clic para redirigir, ", ["modifier"], "-clic para poner en cola"],
-  "1d299a360bcea728": [
-    "Clic para poner en cola, ",
-    ["modifier"],
-    "-clic o ",
-    ["shortcut"],
-    " para redirigir"
-  ],
-  "6535a3ef7ba9a4f6": ["Clic para poner en cola, ", ["modifier"], "-clic para redirigir"],
   "5bd30d8401172eb3": ["Resumir ", ["tokens"], " tokens del historial y enviar"],
   "b0ddc339e97e7f96": ["Compactar ", ["tokens"], " tokens del historial antes de enviar"],
   "5f76b92791b4a117": ["El próximo envío conserva los ", ["tokens"], " tokens."],
@@ -17268,7 +17252,6 @@
   "f5293dc1049d47c1": "Cuadro de mensaje",
   "356ea4cc1804d63c": "Vista previa y diff",
   "4b286598d9c558e5": "Otros",
-  "4a8e8711b4bc9801": "Cuadro de mensaje: acción contraria a poner en cola o redirigir",
   "e576e5296c0e150a": "Cuadro de mensaje: iniciar en segundo plano",
   "306462f7543ee037": "Cuadro de mensaje: enviar e iniciar un hilo nuevo",
   "bc2de252931791fe": "Cuadro de mensaje: enviar e ir al hilo siguiente",
@@ -18970,7 +18953,6 @@
   "086390aaf8ac8864": "Mostrar skills en el menú de barra",
   "a8b9148b7c375981": "Cuadro de mensaje con texto enriquecido",
   "707775b217e0ff0b": "Atajo de envío",
-  "606a5e428d8689d7": "Comportamiento de los seguimientos",
   "a31a6194d7041928": "Abrir subagentes y chats laterales en",
   "9ef3a733ac26bb62": "Llamadas a herramientas en el chat",
   "a9790e6e86fd66cb": "Anuncios del lector de pantalla",
@@ -19022,10 +19004,6 @@
   "9258c0e31a62c306": "Restablecer el atajo de envío al valor predeterminado",
   "67684646fd3d0740": "Incluye también las skills en el menú de comandos /. Las skills siempre aparecen al escribir $.",
   "5330d83faeb09d76": "Restablecer las skills del menú de barra al valor predeterminado",
-  "35e215c75ee4d42c": "Seguimientos",
-  "37efd4f10442a105": "Restablecer el comportamiento de los seguimientos al valor predeterminado",
-  "a30cf22729b62ba6": "Poner en cola",
-  "e8b66ff2206124b3": "Redirigir",
   "1559fec0d1a30de3": "Subagentes y chats laterales",
   "0b70e2dcdd9de738": [
     "Dónde abre un clic un subagente, un chat lateral o un hilo de un entorno vinculado. ",
@@ -19124,8 +19102,6 @@
   "3fc130f1e8170073": "El modo mantener también sale con dos pulsaciones rápidas.",
   "72c7fda6ae301e6d": "Con «Del sistema» se usa el idioma de tu navegador o sistema operativo.",
   "b9ebecdb8db71466": "Con «Del sistema» se usa el formato de hora de tu navegador o sistema operativo.",
-  "62f8a7774dc1ffb7": "Poner en cola",
-  "c711b55bc1500f08": "Redirigir",
   "e79128045796685d": "Panel lateral",
   "d81dc62319ba223e": "Vista principal",
   "54139af0114a2729": "Rojo y verde (predeterminado)",
@@ -21041,7 +21017,6 @@
   "4a474a930795b92a": "menú de comandos dólar $ barra /",
   "6f260bda07e34519": "cuadro mensaje compositor texto enriquecido tiptap negrita cursiva markdown con estilo wysiwyg",
   "6aa85bf2d9d5f5e1": "enter intro comando ctrl multilínea prompt nueva línea cuadro mensaje compositor",
-  "f4746c09bca05263": "cola redirigir turno en ejecución enviar comportamiento predeterminado cuadro mensaje compositor",
   "638e14382e89a758": "subagente chat lateral hilo vinculado clic panel derecho panel lateral vista principal comando ctrl clic central",
   "dc537c6650e2c7b3": "instalado cli versiones más recientes disponibles codex claude cursor grok fx kiro opencode",
   "e53f6cbec5550e10": "reanudar en ejecución activo interrumpido trabajo reiniciar máquina fallo actualización de escritorio automáticamente",
@@ -23102,36 +23077,5 @@
   ],
   "ba6555ae37583977": "Usar un modelo distinto para las ejecuciones programadas",
   "f8347334f58ab16a": "Cada ejecución continúa esta conversación en su espacio de trabajo.",
-  "3e1d28ad649d5ed7": "Apilar mensaje",
-  "f9c2929d41e821ce": [
-    "Haz clic para apilar. Para poner en cola, haz clic con ",
-    ["modifier"],
-    " pulsado o usa ",
-    ["shortcut"],
-    "."
-  ],
-  "8d529d7bb295553a": [
-    "Haz clic para apilar. Para poner en cola, haz clic con ",
-    ["modifier"],
-    " pulsado."
-  ],
-  "e610a53fdb2a977e": [
-    "Al apilar, el mensaje se pone primero en cola y, si es posible, redirige el turno actual. Pulsa ",
-    ["modifier"],
-    " + Enter para instrucciones de una línea o ",
-    ["modifier"],
-    " + Shift + Enter para instrucciones de varias líneas y así usar una vez la acción alternativa."
-  ],
-  "2a6c22a6f2228aa6": [
-    "Al apilar, el mensaje se pone primero en cola y, si es posible, redirige el turno actual. Pulsa ",
-    ["modifier"],
-    " + Shift + Enter para usar una vez la acción alternativa."
-  ],
-  "dc97c9e89f3f3e5f": [
-    "Al apilar, el mensaje se pone primero en cola y, si es posible, redirige el turno actual. Pulsa ",
-    ["modifier"],
-    " + Enter para usar una vez la acción alternativa."
-  ],
-  "ae0075274e8eb1dd": "Apilar",
-  "5b54bfc50ee57e3a": "Apilar"
+  "3e1d28ad649d5ed7": "Apilar mensaje"
 }

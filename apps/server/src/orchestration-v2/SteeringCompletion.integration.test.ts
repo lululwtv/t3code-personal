@@ -1180,6 +1180,43 @@ it.effect.each(
   }),
 );
 
+it.effect("keeps Stack pending when steering would restart the active provider turn", () =>
+  Effect.gen(function* () {
+    const { started, steered, interrupted, layer, startFirstTurn } =
+      yield* nextTurnSelectionHarness("stack-no-restart", true, false);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      const active = before.runs[0]!;
+      const messageId = MessageId.make("message:no-restart");
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("stack-no-restart"),
+        threadId,
+        messageId,
+        text: "Keep the first task going.",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        stack: true,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(after.runs.find((run) => run.userMessageId === messageId)?.status, "queued");
+      assert.equal(
+        after.runs.find((run) => run.id === active.id)?.activeAttemptId,
+        active.activeAttemptId,
+      );
+      assert.lengthOf(interrupted, 0);
+      assert.lengthOf(steered, 0);
+      assert.lengthOf(started, 1);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect("force sends multiple queued messages and can force send a requeued message again", () =>
   Effect.gen(function* () {
     const { started, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(

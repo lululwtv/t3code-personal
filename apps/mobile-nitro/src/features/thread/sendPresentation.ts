@@ -1,7 +1,4 @@
-import {
-  type ActiveTurnComposerAction,
-  alternateComposerDispatchAction,
-} from "@t3tools/client-runtime/state/composer-dispatch";
+import { type ActiveTurnComposerAction } from "@t3tools/client-runtime/state/composer-dispatch";
 import { msg, type Msg } from "gt-i18n";
 
 import { m as mNow, type MessageResolver } from "../../i18n/messages.ts";
@@ -74,6 +71,6 @@ export function resolveComposerSendPresentation(
     label: resolve(ACTION_LABEL[action]),
     icon: action === "steer" || action === "stack" ? "arrow.turn.left.up" : "list.number",
     action,
-    alternate: input.canSteer ? alternateComposerDispatchAction(action) : null,
+    alternate: null,
   };
 }

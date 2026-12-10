@@ -21,7 +21,8 @@ describe("resolveComposerSendPresentation", () => {
 
     expect(presentation.label).toBe("Stack");
     expect(presentation.action).toBe("stack");
-    expect(presentation.alternate).toBe("queue");
+    expect(presentation.alternate).toBeNull();
+    expect(presentation.offersFollowUpChoice).toBe(false);
   });
 
   it("never promises steering the provider cannot do", () => {

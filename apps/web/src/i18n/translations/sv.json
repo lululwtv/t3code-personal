@@ -9575,22 +9575,6 @@
   "dfbb301a7642e809": "Miljön är frånkopplad",
   "a8ecaafbda7d8e05": "Uppdaterar köat meddelande",
   "14d579e8d08575cc": "Skickar meddelande",
-  "3faf4beb96e42f0d": [
-    "Klicka för att styra om, ",
-    ["modifier"],
-    "-klicka eller ",
-    ["shortcut"],
-    " för att köa"
-  ],
-  "4af9786a4a690041": ["Klicka för att styra om, ", ["modifier"], "-klicka för att köa"],
-  "1d299a360bcea728": [
-    "Klicka för att köa, ",
-    ["modifier"],
-    "-klicka eller ",
-    ["shortcut"],
-    " för att styra om"
-  ],
-  "6535a3ef7ba9a4f6": ["Klicka för att köa, ", ["modifier"], "-klicka för att styra om"],
   "5bd30d8401172eb3": ["Sammanfatta ", ["tokens"], " token historik och skicka sedan"],
   "b0ddc339e97e7f96": ["Komprimera ", ["tokens"], " token historik innan du skickar"],
   "5f76b92791b4a117": ["Nästa sändning behåller alla ", ["tokens"], " token."],
@@ -17184,7 +17168,6 @@
   "f5293dc1049d47c1": "Inmatningsfält",
   "356ea4cc1804d63c": "Förhandsvisning och diff",
   "4b286598d9c558e5": "Övrigt",
-  "4a8e8711b4bc9801": "Inmatningsfält: motsatt köa- eller styr om-åtgärd",
   "e576e5296c0e150a": "Inmatningsfält: starta i bakgrunden",
   "306462f7543ee037": "Inmatningsfält: skicka och starta ny tråd",
   "bc2de252931791fe": "Inmatningsfält: skicka och gå till nästa tråd",
@@ -18865,7 +18848,6 @@
   "086390aaf8ac8864": "Visa färdigheter i snedstrecksmenyn",
   "a8b9148b7c375981": "Inmatningsfält med formaterad text",
   "707775b217e0ff0b": "Kortkommando för att skicka",
-  "606a5e428d8689d7": "Beteende för uppföljningar",
   "a31a6194d7041928": "Öppna subagenter och sidochattar i",
   "9ef3a733ac26bb62": "Verktygsanrop i chatten",
   "a9790e6e86fd66cb": "Uppläsningar för skärmläsare",
@@ -18917,10 +18899,6 @@
   "9258c0e31a62c306": "Återställ kortkommando för att skicka till standard",
   "67684646fd3d0740": "Ta även med färdigheter i kommandomenyn /. Färdigheter visas alltid när du skriver $.",
   "5330d83faeb09d76": "Återställ färdigheter i snedstrecksmenyn till standard",
-  "35e215c75ee4d42c": "Uppföljningar",
-  "37efd4f10442a105": "Återställ beteende för uppföljningar till standard",
-  "a30cf22729b62ba6": "Köa",
-  "e8b66ff2206124b3": "Styr om",
   "1559fec0d1a30de3": "Subagenter och sidochattar",
   "0b70e2dcdd9de738": [
     "Var ett klick öppnar en subagent, en sidochatt eller en tråd i en länkad miljö. ",
@@ -19019,8 +18997,6 @@
   "3fc130f1e8170073": "Läget Håll ned avslutar också vid två snabba tryck.",
   "72c7fda6ae301e6d": "Systemstandard följer webbläsarens eller operativsystemets språk.",
   "b9ebecdb8db71466": "Systemstandard följer webbläsarens eller operativsystemets klockinställning.",
-  "62f8a7774dc1ffb7": "Köa",
-  "c711b55bc1500f08": "Styr om",
   "e79128045796685d": "Sidopanel",
   "d81dc62319ba223e": "Huvudvy",
   "54139af0114a2729": "Rött och grönt (standard)",
@@ -20946,7 +20922,6 @@
   "4a474a930795b92a": "kommandomeny dollar $ snedstreck /",
   "6f260bda07e34519": "inmatningsfält formaterad text tiptap fet kursiv markdown formaterad wysiwyg",
   "6aa85bf2d9d5f5e1": "enter retur command ctrl flera rader prompt ny rad inmatningsfält",
-  "f4746c09bca05263": "kö styr om pågående omgång skicka standardbeteende inmatningsfält",
   "638e14382e89a758": "subagent sidochatt länkad tråd klick högerpanel sidopanel huvudvy kommando ctrl mittenklick",
   "dc537c6650e2c7b3": "installerade cli versioner nyare tillgänglig codex claude cursor grok fx kiro opencode",
   "e53f6cbec5550e10": "återuppta pågående aktiv avbrutet arbete omstart starta om dator krasch skrivbord uppdatering automatiskt",
@@ -22951,36 +22926,5 @@
   ],
   "ba6555ae37583977": "Använd en separat modell för schemalagda körningar",
   "f8347334f58ab16a": "Varje körning fortsätter den här konversationen i dess arbetsyta.",
-  "3e1d28ad649d5ed7": "Stapla meddelandet",
-  "f9c2929d41e821ce": [
-    "Klicka för att stapla. För att köa, klicka med ",
-    ["modifier"],
-    " nedtryckt eller använd ",
-    ["shortcut"],
-    "."
-  ],
-  "8d529d7bb295553a": [
-    "Klicka för att stapla. För att köa, klicka med ",
-    ["modifier"],
-    " nedtryckt."
-  ],
-  "e610a53fdb2a977e": [
-    "Stapla lägger först meddelandet i kön och styr sedan om den pågående körningen om det går. Tryck på ",
-    ["modifier"],
-    " + Enter för instruktioner på en rad eller ",
-    ["modifier"],
-    " + Skift + Enter för instruktioner på flera rader om du vill använda den alternativa åtgärden en gång."
-  ],
-  "2a6c22a6f2228aa6": [
-    "Stapla lägger först meddelandet i kön och styr sedan om den pågående körningen om det går. Tryck på ",
-    ["modifier"],
-    " + Skift + Enter för att använda den alternativa åtgärden en gång."
-  ],
-  "dc97c9e89f3f3e5f": [
-    "Stapla lägger först meddelandet i kön och styr sedan om den pågående körningen om det går. Tryck på ",
-    ["modifier"],
-    " + Enter för att använda den alternativa åtgärden en gång."
-  ],
-  "ae0075274e8eb1dd": "Stapla",
-  "5b54bfc50ee57e3a": "Stapla"
+  "3e1d28ad649d5ed7": "Stapla meddelandet"
 }

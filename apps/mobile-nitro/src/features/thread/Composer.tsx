@@ -483,7 +483,7 @@ export function Composer(props: {
   const [usageOpenedAt, setUsageOpenedAt] = useState<number | null>(null);
   const [resuming, setResuming] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const { followUpBehavior, composerEnterBehavior } = useAtomValue(preferencesAtom);
+  const { composerEnterBehavior } = useAtomValue(preferencesAtom);
   // The draft's fitted text height, whether it has its own row above the controls (apps/mobile's
   // expanded editor), and the width it had inline, so a draft that fits there collapses again.
   const [textSize, setTextSize] = useState({
@@ -678,7 +678,7 @@ export function Composer(props: {
       editingQueuedMessage: queuedEdit !== null,
       running: controls?.busy === true && !draftRunsLocally,
       canSteer: controls?.canSteer === true,
-      followUpBehavior: redirectsApproval ? "steer" : followUpBehavior,
+      followUpBehavior: redirectsApproval ? "steer" : "stack",
       deliveryDeferred: !draftRunsLocally && (!connected || (controls?.queuedCount ?? 0) > 0),
     },
     m,

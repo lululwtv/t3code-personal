@@ -2508,12 +2508,7 @@
   "bd96d1be6b0a3e4e": "Nya trådar",
   "9b342b6e545956b2": "Använd senaste projekt",
   "79f104850584367f": "Starta nya trådar i det senaste projekt du använde på den här enheten.",
-  "0dba4d3b48f689c8": "Köa",
-  "956651298f452ba0": "Ditt meddelande väntar och körs när den aktuella omgången är klar.",
-  "e36ec1053d6d6d48": "Styr om",
-  "4f45df35356752d3": "Ditt meddelande når agenten direkt och ändrar det den arbetar med.",
   "c6b68b5251170cac": "Medan agenten körs",
-  "d0d51de28c6c1199": "Långtryck på skicka, som använder det andra alternativet en gång, är inte tillgängligt än.",
   "b752d257b98e76e8": "Git-repo",
   "bf3283f05a785a2d": "Mapp",
   "e9e59cea46148bff": "Saknas",
@@ -13555,13 +13550,5 @@
   "f41d7d2d811c9d19": "Använd en separat modell för schemalagda körningar",
   "d2fac3d052d07621": "Stapla",
   "40cfb72155842245": "Ditt meddelande läggs först i kön. Om det fortfarande kan styra om den pågående körningen gör det det. Annars behåller det sin plats i kön.",
-  "cc83bb4187185c8f": "Köa först och styr sedan om det går",
-  "b80b421d785868f9": [
-    "Håll ned skicka-knappen för att välja hur ett enskilt meddelande ska skickas. På ett fysiskt tangentbord håller du ned ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " när du skickar."
-  ]
+  "cc83bb4187185c8f": "Köa först och styr sedan om det går"
 }
