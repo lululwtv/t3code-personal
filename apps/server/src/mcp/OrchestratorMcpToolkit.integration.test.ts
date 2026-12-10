@@ -585,7 +585,7 @@ describe("orchestrator MCP toolkit", () => {
           threadId: localChild(delegated.childThreadId),
           message: queuedFollowupPrompt,
           ...(handover ? { handoverContext: handover } : {}),
-          mode: "queue",
+          ...(handover ? { mode: "auto" as const } : {}),
           clientRequestId: "delegated-child-replay-queued-1",
         });
         const queuedFollowup = yield* decodeThreadSendResult(
