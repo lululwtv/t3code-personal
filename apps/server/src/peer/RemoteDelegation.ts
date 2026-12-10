@@ -36,19 +36,16 @@ import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentPro
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import {
-  providerOptionDescriptors,
   resolveInteractionMode,
   resolveRuntimeMode,
   taskPrompt,
   validateRemotePrompt,
-  withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
@@ -160,7 +157,6 @@ const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
-  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
@@ -302,48 +298,20 @@ const make = Effect.gen(function* () {
             'A task in a linked environment runs in that project\'s checkout; isolation "worktree" is not supported there. Omit isolation, or use t3_thread_launch with environmentId and a worktree workspaceStrategy.',
         });
       }
-      // The provider and model inherit as they do for a task here. Another
-      // provider there has no model to inherit, so the caller names one.
-      const inherited = parent.thread.modelSelection;
       const instanceId =
         target.driverKind === undefined
-          ? (target.providerInstanceId ?? inherited.instanceId)
+          ? target.providerInstanceId
           : yield* resolveRemoteInstance(scope, target.environmentId, {
               driverKind: target.driverKind,
               providerInstanceId: target.providerInstanceId,
-              inheritedInstanceId: inherited.instanceId,
+              inheritedInstanceId: parent.thread.modelSelection.instanceId,
             });
-      const model =
-        target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
-      if (model === undefined) {
-        return yield* new OrchestratorMcpFailure({
-          code: "target_required",
-          message: "Pass target.model from orchestrator_capabilities with this environmentId.",
-        });
-      }
-      const inheritedOptions =
-        instanceId === inherited.instanceId && model === inherited.model
-          ? inherited.options
-          : undefined;
-      // Only full access may pick an agent's own mode there, and the other side cannot see
-      // that this thread already runs in one. Below that the task starts in the agent's default.
-      const options =
-        target.options ??
-        (inheritedOptions === undefined ||
-        (parent.thread.runtimeMode === "full-access" &&
-          (yield* links.get(target.environmentId).pipe(
-            Effect.map((link) => Option.getOrUndefined(link)?.access === "full-access"),
-            Effect.orElseSucceed(() => false),
-          )))
-          ? inheritedOptions
-          : withoutAgentModePicks(
-              inheritedOptions,
-              providerOptionDescriptors(
-                (yield* providerRegistry.getProviders).find(
-                  (provider) => provider.instanceId === instanceId,
-                ),
-              ),
-            ));
+      const modelTarget = {
+        ...(instanceId === undefined ? {} : { instanceId }),
+        ...(target.model === undefined ? {} : { model: target.model }),
+        ...(target.options === undefined ? {} : { options: target.options }),
+      };
+      const hasModelTarget = Object.keys(modelTarget).length > 0;
       // Modes asked for are checked against this thread. Omitted ones are left
       // to the other side, which inherits this thread's modes capped by the
       // link's access, so a narrower link still takes the task.
@@ -374,7 +342,17 @@ const make = Effect.gen(function* () {
         {
           projectId,
           title,
-          modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+          ...(instanceId !== undefined && target.model !== undefined
+            ? {
+                modelSelection: {
+                  instanceId,
+                  model: target.model,
+                  ...(target.options === undefined ? {} : { options: target.options }),
+                },
+              }
+            : hasModelTarget
+              ? { modelTarget }
+              : {}),
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
           message: task,

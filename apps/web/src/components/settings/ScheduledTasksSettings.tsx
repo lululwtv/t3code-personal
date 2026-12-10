@@ -1,3 +1,4 @@
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
@@ -1670,8 +1671,15 @@ function ScheduledTaskEditorForm({
   );
   const usesBoundOverride = offersBoundModel && draft.threadId !== "" && draft.overrideBoundModel;
   const canPickModel = draft.threadId === "" || usesBoundOverride;
+  const boundDefault =
+    (environment?.serverConfig?.environment.capabilities.scheduledTaskProjectModelDefault &&
+    selectedProject
+      ? resolveProjectSettings(settings, selectedProject.id).settings.defaultModelSelection
+      : null) ??
+    boundThread?.modelSelection ??
+    null;
   const shownSelection = !canPickModel
-    ? (boundThread?.modelSelection ?? null)
+    ? boundDefault
     : { instanceId: activeInstanceId, model: activeModel };
   const shownInstanceId = shownSelection?.instanceId ?? activeInstanceId;
   const shownModel = shownSelection?.model ?? "";
@@ -2041,9 +2049,7 @@ function ScheduledTaskEditorForm({
                     setDraft((current) => ({
                       ...current,
                       overrideBoundModel,
-                      modelSelection: overrideBoundModel
-                        ? (boundThread?.modelSelection ?? activeSelection)
-                        : null,
+                      modelSelection: overrideBoundModel ? (boundDefault ?? activeSelection) : null,
                     }))
                   }
                 />

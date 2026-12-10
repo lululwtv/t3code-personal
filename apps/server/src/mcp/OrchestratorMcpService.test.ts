@@ -2392,19 +2392,26 @@ describe("OrchestratorMcpService provider resolution", () => {
       ),
   );
 
-  it.effect.each(["implementation", "review"] as const)(
-    "coordinator delegates %s with the provider's own model",
-    (role) =>
+  it.effect.each([
+    { role: "implementation", configured: false, explicit: false },
+    { role: "review", configured: false, explicit: false },
+    { role: "review", configured: true, explicit: false },
+    { role: "review", configured: true, explicit: true },
+  ] as const)(
+    "coordinator resolves configured defaults and explicit targets: %j",
+    ({ role, configured, explicit }) =>
       Effect.gen(function* () {
         const claude = ProviderInstanceId.make("claudeAgent");
-        const expected = role === "review" ? claude : codexInstanceId;
+        const expected = explicit || (!configured && role === "review") ? claude : codexInstanceId;
+        const standard = [{ id: "serviceTier", value: "default" }];
+        const selection = { instanceId: codexInstanceId, model: "gpt-6.2-sol", options: standard };
         const task = {
           id: taskId,
           threadId: parentThreadId,
           origin: "app_owned",
           childThreadId,
           providerInstanceId: expected,
-          model: "child-model",
+          model: expected === claude || !configured ? "child-model" : selection.model,
           status: "running",
           result: null,
         };
@@ -2412,13 +2419,17 @@ describe("OrchestratorMcpService provider resolution", () => {
         const dependencies = Layer.mergeAll(
           NodeServices.layer,
           NodeCrypto.layer,
-          ServerSettings.layerTest({ globalMainThreadId: parentThreadId }),
+          ServerSettings.layerTest({
+            globalMainThreadId: parentThreadId,
+            ...(configured ? { defaultModelSelection: selection } : {}),
+          }),
           providerRegistryLayer(
             [codexInstanceId, claude].map((instanceId) =>
               providerSnapshot({
                 instanceId,
                 driver: ProviderDriverKind.make(instanceId),
-                model: "child-model",
+                model:
+                  configured && instanceId === codexInstanceId ? selection.model : "child-model",
               }),
             ),
           ),
@@ -2436,8 +2447,8 @@ describe("OrchestratorMcpService provider resolution", () => {
                 id === parentThreadId
                   ? parentProjection(commands.length ? [task] : [], {
                       instanceId: codexInstanceId,
-                      model: "gpt-6.2-sol",
-                      options: [{ id: "reasoningEffort", value: "medium" }],
+                      model: "gpt-6.2-astra",
+                      options: [{ id: "serviceTier", value: "fast" }],
                     })
                   : childProjection,
               ),
@@ -2453,10 +2464,16 @@ describe("OrchestratorMcpService provider resolution", () => {
         );
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          yield* service.delegateTask(scope, { task: "Check", role, mode: "async" });
+          yield* service.delegateTask(scope, {
+            task: "Check",
+            role,
+            mode: "async",
+            ...(explicit ? { target: { providerInstanceId: claude, model: "child-model" } } : {}),
+          });
           assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, {
             instanceId: expected,
-            model: "child-model",
+            model: task.model,
+            ...(configured && !explicit ? { options: standard } : {}),
           });
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
       }),
@@ -2796,6 +2813,23 @@ describe("OrchestratorMcpService provider resolution", () => {
           const before = yield* orchestrator.getThreadProjection(child.threadId);
           assert.deepEqual(before.runs[0]?.modelSelection, selection);
           assert.equal(before.messages.length, 1);
+
+          const configured = {
+            instanceId: altInstanceId,
+            model: "gpt-5.5",
+            options: [{ id: "serviceTier", value: "default" }],
+          };
+          yield* settings.updateSettings({ defaultModelSelection: configured });
+          const defaulted = yield* service.createThreads(scope, {
+            threads: [{ prompt: "Use the configured selection" }],
+            clientRequestId: "configured-default",
+          });
+          const defaultedProjection = yield* orchestrator.getThreadProjection(
+            defaulted.threads[0]!.threadId,
+          );
+          assert.deepEqual(defaultedProjection.runs[0]?.modelSelection, configured);
+          yield* settings.updateSettings({ defaultModelSelection: null });
+
           const empty = yield* service.createThreads(scope, {
             ...request,
             clientRequestId: "empty",

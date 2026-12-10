@@ -1,3 +1,4 @@
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { useAtomValue } from "@effect/atom-react";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import {
@@ -496,12 +497,16 @@ function ScheduledTaskEditor(props: {
 
   const destinationLabel = useScheduledTaskDestinationLabel(environmentId, draft.threadId);
   const boundThread = useScheduledTaskThread(environmentId, draft.threadId);
-  // Bound runs use the thread's current model, so the locked row shows that one.
   const offersBoundModel = config?.environment.capabilities.scheduledTaskBoundModel === true;
   const canPickModel = draft.threadId === null || (offersBoundModel && draft.overrideBoundModel);
-  const shownSelection = canPickModel
-    ? draft.modelSelection
-    : (boundThread?.modelSelection ?? null);
+  const boundDefault =
+    (config?.environment.capabilities.scheduledTaskProjectModelDefault
+      ? resolveProjectSettings(config.settings, draft.projectId || null).settings
+          .defaultModelSelection
+      : null) ??
+    boundThread?.modelSelection ??
+    null;
+  const shownSelection = canPickModel ? draft.modelSelection : boundDefault;
   const modelOptions = buildModelOptions(config, shownSelection, draft.projectId);
   const modelLabel =
     findModelOption(config, modelOptions, shownSelection)?.label ??
@@ -854,9 +859,7 @@ function ScheduledTaskEditor(props: {
                   ...current,
                   overrideBoundModel,
                   modelSelection:
-                    overrideBoundModel && boundThread
-                      ? boundThread.modelSelection
-                      : current.modelSelection,
+                    overrideBoundModel && boundDefault ? boundDefault : current.modelSelection,
                 }))
               }
             />

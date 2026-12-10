@@ -2922,8 +2922,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
       const modelSelection =
-        globalCoordinatorSelection(settings, threadId) ??
-        queuedRunModelSelection(projection, storedQueuedRun);
+        (queuedMessage?.scheduledTaskId === undefined
+          ? globalCoordinatorSelection(settings, threadId)
+          : undefined) ?? queuedRunModelSelection(projection, storedQueuedRun);
       const queuedRun = {
         ...storedQueuedRun,
         modelSelection,
@@ -7970,7 +7971,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
     const coordinatorModel = yield* coordinatorSelection(command.threadId);
-    if (coordinatorModel) command = { ...command, modelSelection: coordinatorModel };
+    if (
+      coordinatorModel &&
+      (command.scheduledTaskId === undefined || command.modelSelection === undefined)
+    )
+      command = { ...command, modelSelection: coordinatorModel };
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
       command.manualContinuationOfRunId,
@@ -18341,7 +18346,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const nextRun = selectedRun ?? queuedRunsInDeliveryOrder(projection)[0];
         const queueSettings = yield* serverSettings.getSettings.pipe(Effect.orDie);
         const nextInstanceId =
-          globalCoordinatorSelection(queueSettings, command.threadId)?.instanceId ??
+          (projection.messages.find((message) => message.id === nextRun?.userMessageId)
+            ?.scheduledTaskId === undefined
+            ? globalCoordinatorSelection(queueSettings, command.threadId)?.instanceId
+            : undefined) ??
           (nextRun === undefined
             ? projection.thread.providerInstanceId
             : queuedRunModelSelection(projection, nextRun).instanceId);
