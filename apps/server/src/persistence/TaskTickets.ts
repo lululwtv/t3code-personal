@@ -17,12 +17,8 @@ import {
 } from "./Errors.ts";
 
 /**
- * - `creating`: a create may have reached the tracker; reconcile by marker before writing again.
- * - `unverified`: the tracker returned a ticket, but its readback has not yet proved the exact
- *   scope, assignee, priority and marker; it is never returned or closed until it does.
- * - `open`: the ticket exists and is linked to the task.
- * - `closing`: one completion holds `closeAttempt` and may have closed it; re-read before acting.
- * - `closed`: closed on verified completion.
+ * `creating`/`unverified` are reconciled by marker before any write; `closing` is re-read before
+ * acting. Only a verified readback reaches `open`, and only a verified completion `closed`.
  */
 export const TaskTicketPhase = Schema.Literals([
   "creating",

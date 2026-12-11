@@ -65,7 +65,7 @@ export interface TicketActions {
 }
 
 /** What durable owner state asks of the tracker now; repeated calls ask the same. */
-export const ticketActions = (state: OwnerWorkState, projectId: ProjectId): TicketActions => {
+const ticketActions = (state: OwnerWorkState, projectId: ProjectId): TicketActions => {
   const starts: Array<TaskTicketLifecycle.TaskStartedEvent> = [];
   const completions: Array<TicketActions["completions"][number]> = [];
   for (const item of state.items) {

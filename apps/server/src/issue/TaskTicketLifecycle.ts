@@ -259,9 +259,6 @@ const make = Effect.gen(function* () {
   });
 });
 
-/** No project is bound until configuration lists it. */
-export const layerSettingsDisabled = Layer.succeed(TaskTicketLifecycleSettings, { bindings: [] });
-
 /** JSON array of `TaskTicketProjectBinding`; unset means no project is bound. */
 export const TASK_TICKET_BINDINGS_ENV = "T3CODE_TASK_TICKET_BINDINGS";
 

@@ -101,14 +101,14 @@ export type CompleteTaskTicketResult =
     };
 
 /** Stable for one task in one destination: the same key on every retry and restart. */
-export const taskTicketIdempotencyKey = (taskId: string, destination: string) =>
+const taskTicketIdempotencyKey = (taskId: string, destination: string) =>
   `t3tt${NodeCrypto.createHash("sha256").update(`${destination}\n${taskId}`).digest("hex").slice(0, 32)}`;
 
 /** Alphanumeric only, so Markdown, Jira wiki and HTML escaping all read it back unchanged. */
-export const taskTicketMarker = (idempotencyKey: string) => idempotencyKey;
+const taskTicketMarker = (idempotencyKey: string) => idempotencyKey;
 
 /** How long a close claim excludes other completions before one may re-read and take it over. */
-export const CLOSE_LEASE_MS = 5 * 60_000;
+const CLOSE_LEASE_MS = 5 * 60_000;
 
 const LOOKBACK = 20;
 

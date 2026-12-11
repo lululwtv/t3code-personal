@@ -49,8 +49,6 @@ const host = (fields: Record<string, string>) =>
     }),
   );
 
-// --- Jira: an in-memory site --------------------------------------------------------------------
-
 const jiraUser = (accountId: string, displayName: string) => ({ accountId, displayName });
 const JIRA_ME = jiraUser("acc_me", "Me");
 /** Two people with one display name: only the account id tells them apart. */
@@ -148,8 +146,6 @@ const fakeJira = () => {
   );
   return { api, issues, creates, moves, moveTargets };
 };
-
-// --- Linear: an in-memory workspace -------------------------------------------------------------
 
 const linearUser = (id: string, displayName: string) => ({
   id,
@@ -279,8 +275,6 @@ const fakeLinear = () => {
   const api = LinearDriver.make.pipe(Effect.provide(Layer.merge(http(answer), host({}))));
   return { api, issues, creates, faults, updateTargets };
 };
-
-// --- Lifecycle wiring ---------------------------------------------------------------------------
 
 const lifecycle = (
   api: IssueTrackerApi,
