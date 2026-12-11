@@ -97,6 +97,25 @@ export interface TrackerIssueDetail extends TrackerIssueSummary {
   readonly commentsUnavailable?: boolean;
   readonly events: ReadonlyArray<IssueEvent>;
   readonly linkedPullRequests: ReadonlyArray<IssueLinkedPullRequest>;
+  /**
+   * Stable identities for exact verification: the container's id (repository, Linear team, Jira
+   * project) and each assignee's account id. Absent when the tracker cannot report them, in which
+   * case server-owned writes that depend on exact identity fail closed.
+   */
+  readonly identity?:
+    | {
+        readonly scopeId: string;
+        /** The issue's own stable id (GitHub node id, Linear issue id, Jira issue id). */
+        readonly issueId?: string | undefined;
+        readonly assigneeIds: ReadonlyArray<string>;
+        /** The current status's stable id, where the tracker has one (Jira). */
+        readonly stateId?: string | undefined;
+        /** Moves this account may make now, by stable id, with their destination's stable id. */
+        readonly transitions?:
+          | ReadonlyArray<{ readonly id: string; readonly toStateId: string }>
+          | undefined;
+      }
+    | undefined;
 }
 
 /**
@@ -106,6 +125,14 @@ export interface TrackerIssueDetail extends TrackerIssueSummary {
 export type IssueInvolvementFilter =
   | { readonly involvement: "all" }
   | { readonly involvement: Exclude<IssueInvolvement, "all">; readonly viewer: string };
+
+/** What a server-owned state write must still find, by stable id, right before it writes. */
+export interface IssueWriteExpectation {
+  readonly issueId: string;
+  readonly scopeId: string;
+  /** Present for tickets the server filed: the body must still carry it. */
+  readonly marker?: string | undefined;
+}
 
 export interface IssueTrackerApi {
   readonly kind: IssueTrackerKind;
@@ -156,6 +183,18 @@ export interface IssueTrackerApi {
       readonly body: string;
       readonly labels: ReadonlyArray<string>;
       readonly assignees: ReadonlyArray<string>;
+      /**
+       * Stable across retries of one logical create. A tracker with native idempotency passes it
+       * through so a retried create returns the first ticket; others may ignore it.
+       */
+      readonly idempotencyKey?: string | undefined;
+      /**
+       * The scope's stable id, as `listCandidates` reported it. When given, the tracker creates
+       * against exactly that scope or fails; it never falls back to resolving `scope` by name.
+       */
+      readonly scopeId?: string | undefined;
+      /** Stable account ids for `assignees`, in the same order; required alongside `scopeId`. */
+      readonly assigneeIds?: ReadonlyArray<string> | undefined;
     },
   ) => Effect.Effect<IssueCreateResult, IssueTrackerError>;
 
@@ -185,8 +224,31 @@ export interface IssueTrackerApi {
    * name comes from a client, so the tracker is what proves it.
    */
   readonly setState?: (
-    input: IssueTarget & { readonly state: string },
+    input: IssueTarget & {
+      readonly state: string;
+      readonly expected?: IssueWriteExpectation | undefined;
+    },
   ) => Effect.Effect<void, IssueTrackerError>;
+
+  /**
+   * Makes exactly the move `transitionId`, and only while it is offered and still leads to
+   * `toStateId`. For trackers whose closed states do not say whether the work was done (Jira), so
+   * success is a configured move rather than anything inferred from a category.
+   */
+  readonly transition?: (
+    input: IssueTarget & {
+      readonly transitionId: string;
+      readonly toStateId: string;
+      readonly expected?: IssueWriteExpectation | undefined;
+    },
+  ) => Effect.Effect<void, IssueTrackerError>;
+
+  /**
+   * True when `setState` and `transition` honor `expected`: they re-read the issue right before
+   * the write and refuse unless it is still that exact issue, in that scope, carrying the marker.
+   * Server-owned closes refuse a tracker without it.
+   */
+  readonly verifiesExpected?: true;
 
   /**
    * Adds a reaction or takes it back. `subjectId` is a comment id as the detail carried it;

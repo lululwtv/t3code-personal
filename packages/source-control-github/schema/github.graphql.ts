@@ -87,6 +87,16 @@ export const FileViewedState = Schema.Literals(["DISMISSED", "UNVIEWED", "VIEWED
 export type FileViewedState = typeof FileViewedState.Type
 
 /**
+ * The possible state reasons of a closed issue.
+ *
+ * - `COMPLETED`: An issue that has been closed as completed
+ * - `DUPLICATE`: An issue that has been closed as a duplicate
+ * - `NOT_PLANNED`: An issue that has been closed as not planned
+ */
+export const IssueClosedStateReason = Schema.Literals(["COMPLETED", "DUPLICATE", "NOT_PLANNED"])
+export type IssueClosedStateReason = typeof IssueClosedStateReason.Type
+
+/**
  * The possible states of an issue.
  *
  * - `CLOSED`: An issue that has been closed
