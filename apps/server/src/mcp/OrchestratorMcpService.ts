@@ -2,7 +2,7 @@ import { withDefaultServiceTier } from "@t3tools/shared/model";
 import {
   CommandId,
   ProviderDriverKind,
-  type RunId,
+  RunId,
   idleCompactionOf,
   isProviderAvailable,
   MessageId,
@@ -153,6 +153,11 @@ import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlTo
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as OwnerWorkIngress from "../orchestration-v2/OwnerWorkIngress.ts";
+import * as OwnerWorkLoop from "../orchestration-v2/OwnerWorkLoop.ts";
+
+/** The run handle of a peer send held as owner work, before its message has a run. */
+const OWNER_WORK_HANDLE_PREFIX = "owner-work:";
 
 // Return recoverable handles before common MCP client timeouts expire.
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
@@ -2401,6 +2406,64 @@ const make = Effect.gen(function* () {
     } satisfies OrchestratorMcpDelegateTaskResult;
   });
 
+  /**
+   * The real run of a held peer send once its message was delivered, or null while it is still
+   * held. An unknown handle comes back unchanged, so the wait reports it as not found.
+   */
+  const resolveHeldHandle = Effect.fn("OrchestratorMcpService.resolveHeldHandle")(function* (
+    threadId: ThreadId,
+    handle: RunId,
+  ) {
+    const ownerWork = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+    if (Option.isNone(ownerWork)) return handle;
+    const itemId = handle.slice(OWNER_WORK_HANDLE_PREFIX.length);
+    const state = yield* ownerWork.value
+      .list(threadId)
+      .pipe(
+        Effect.mapError((error) =>
+          failure("orchestration_error", `Unable to read queued work: ${error.message}`),
+        ),
+      );
+    const item = state.items.find((entry) => entry.id === itemId);
+    const messageId = item?.source?.messageId;
+    if (item === undefined || messageId === undefined) return handle;
+    const { runs } = yield* threadManagement
+      .getThreadRecords(threadId, ["runs"])
+      .pipe(Effect.mapError(threadManagementFailure));
+    const started = runs.find((run) => run.userMessageId === messageId);
+    if (started !== undefined) return started.id;
+    // Cancelled, superseded or withdrawn before delivery: nothing will ever run it.
+    return item.status === "cancelled" || item.status === "superseded" ? handle : null;
+  });
+
+  /**
+   * Waits up to `timeoutMs` for a held owner-work handle to resolve: woken by the target's run
+   * events, so it returns as soon as the held message starts its run. None when still held.
+   */
+  const waitForHeldHandle = Effect.fn("OrchestratorMcpService.waitForHeldHandle")(
+    function* (threadId: ThreadId, handle: RunId, _timeoutMs: number) {
+      // The cursor precedes the first read, so a delivery between the two still wakes the wait.
+      const afterSequence = yield* threadManagement
+        .getThreadEventSequence(threadId)
+        .pipe(Effect.mapError(threadManagementFailure));
+      const initial = yield* resolveHeldHandle(threadId, handle);
+      if (initial !== null) return Option.some(initial);
+      return yield* Stream.mergeAll(
+        (["run.created", "run.updated"] as const).map((eventType) =>
+          threadManagement.streamStoredEventsFrom({ threadId, afterSequence, eventType }),
+        ),
+        { concurrency: "unbounded" },
+      ).pipe(
+        Stream.mapError(threadManagementFailure),
+        Stream.mapEffect(() => resolveHeldHandle(threadId, handle)),
+        Stream.filter((resolved): resolved is RunId => resolved !== null),
+        Stream.runHead,
+      );
+    },
+    (effect, _threadId, _handle, timeoutMs) =>
+      effect.pipe(Effect.timeoutOption(Duration.millis(timeoutMs)), Effect.map(Option.flatten)),
+  );
+
   const waitForTask = Effect.fn("OrchestratorMcpService.waitForTask")(
     function* (scope: McpThreadInvocationScope, taskId: NodeId, _timeoutMs: number) {
       const streamError = (error: unknown) =>
@@ -4003,39 +4066,67 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
-      const result = yield* threadManagement
-        .sendToThread({
-          projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
-          threadId: input.threadId,
-          ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
-          // A linked environment's agent has no thread here; the link names it.
-          ...(parent === undefined && scope.client?.senderThread !== undefined
-            ? { linkedSender: scope.client.senderThread }
-            : {}),
-          messageId,
-          text: withHandoverContext(input.message, input.handoverContext),
-          attachments: [],
-          mode,
-          ...(input.freshContext ? { freshContext: true } : {}),
-          ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-          createdBy: "agent",
-          creationSource: "mcp",
-        })
-        .pipe(
-          Effect.mapError((error) =>
-            isThreadManagementError(error)
-              ? threadManagementFailure(error)
-              : failure(
-                  "orchestration_error",
-                  `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                ),
+      const commandId = stableCommandId({
+        scope,
+        requestKey: key,
+        operation: "thread-send",
+      });
+      const ownerWork = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+      const sendInput: ThreadManagementService.ThreadManagementSendInput = {
+        projectId: target.thread.projectId,
+        commandId,
+        threadId: input.threadId,
+        ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
+        // A linked environment's agent has no thread here; the link names it.
+        ...(parent === undefined && scope.client?.senderThread !== undefined
+          ? { linkedSender: scope.client.senderThread }
+          : {}),
+        messageId,
+        text: withHandoverContext(input.message, input.handoverContext),
+        attachments: [],
+        mode,
+        ...(input.freshContext ? { freshContext: true } : {}),
+        ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+        createdBy: "agent",
+        creationSource: "mcp",
+      };
+      const result = yield* threadManagement.sendToThread(sendInput).pipe(
+        (send) =>
+          OwnerWorkIngress.withPeerIngress(
+            ownerWork,
+            {
+              senderThreadId: parent?.thread.id,
+              senderIsDelegate: scope.thread?.subagent === true,
+              target: target.thread,
+              targetThreadId: input.threadId,
+              mode,
+              commandId,
+              messageId,
+              message: input.message,
+              envelope: sendInput,
+            },
+            send,
           ),
-        );
+        Effect.mapError((error) =>
+          isThreadManagementError(error)
+            ? threadManagementFailure(error)
+            : failure(
+                "orchestration_error",
+                `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+              ),
+        ),
+      );
+      if ("_tag" in result) {
+        // Held as owner work behind the target's current item; its run starts on completion.
+        return {
+          threadId: input.threadId,
+          link: threadLinkFor(scope, input.threadId, target.thread.title),
+          messageId,
+          runId: RunId.make(`${OWNER_WORK_HANDLE_PREFIX}${result.itemId}`),
+          status: "queued",
+          delivery: "queued",
+        } satisfies OrchestratorMcpThreadSendResult;
+      }
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),
@@ -4048,15 +4139,34 @@ const make = Effect.gen(function* () {
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
+      // A send held as owner work returned `owner-work:<item>`: until its message is delivered
+      // the handle stays queued; afterwards it resolves to the exact run that message started.
+      // The held wait and the run wait share one deadline: the requested timeout, as for any run.
+      const timeoutMs = Math.min(
+        MAX_WAIT_TIMEOUT_MS,
+        Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
+      );
+      const startedAt = yield* Clock.currentTimeMillis;
+      let runId = input.runId;
+      if (runId !== undefined && runId.startsWith(OWNER_WORK_HANDLE_PREFIX)) {
+        const held = yield* waitForHeldHandle(input.threadId, runId, timeoutMs);
+        if (Option.isNone(held)) {
+          return {
+            threadId: input.threadId,
+            runId: input.runId ?? null,
+            status: "queued",
+            timedOut: true,
+          } satisfies OrchestratorMcpThreadWaitResult;
+        }
+        runId = held.value;
+      }
+      const remainingMs = Math.max(1, timeoutMs - ((yield* Clock.currentTimeMillis) - startedAt));
       const result = yield* threadManagement
         .waitForThread({
           projectId: target.thread.projectId,
           threadId: input.threadId,
-          ...(input.runId === undefined ? {} : { runId: input.runId }),
-          timeoutMs: Math.min(
-            MAX_WAIT_TIMEOUT_MS,
-            Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
-          ),
+          ...(runId === undefined ? {} : { runId }),
+          timeoutMs: remainingMs,
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
         })

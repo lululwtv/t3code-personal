@@ -181,11 +181,14 @@ export function parseGoalLoopReport(
   return report;
 }
 
-export function goalLoopFinalReport(
-  goal: OrchestrationV2GoalLoop,
-  run: OrchestrationV2Run,
-  projection: Outcomes & Pick<OrchestrationV2ThreadProjection, "runs" | "nodes">,
-): OrchestrationV2GoalLoopReport | null {
+/**
+ * The settled final answer of a completed run: its last completed, non-streaming root reply
+ * (preferring the `final_answer` phase). Null while the run is unfinished or has no such reply.
+ */
+export function runFinalAnswer(
+  run: Pick<OrchestrationV2Run, "id" | "threadId" | "status" | "rootNodeId">,
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems" | "nodes">,
+): string | null {
   if (run.status !== "completed" || run.rootNodeId === null) return null;
   const roots = new Set(
     projection.nodes
@@ -217,7 +220,17 @@ export function goalLoopFinalReport(
     ) ?? replies.at(-1);
   if (final?.type !== "assistant_message") return null;
   const message = projection.messages.find((entry) => entry.id === final.messageId);
-  const report = parseGoalLoopReport(final.text || message?.text || "", goal.id);
+  return (final.text || message?.text || "").trimEnd();
+}
+
+export function goalLoopFinalReport(
+  goal: OrchestrationV2GoalLoop,
+  run: OrchestrationV2Run,
+  projection: Outcomes & Pick<OrchestrationV2ThreadProjection, "runs" | "nodes">,
+): OrchestrationV2GoalLoopReport | null {
+  const text = runFinalAnswer(run, projection);
+  if (text === null) return null;
+  const report = parseGoalLoopReport(text, goal.id);
   if (!report) return null;
   if (
     report.action === "complete" &&
@@ -255,6 +268,18 @@ function goalLoopEvidenceMatches(
     (goal.evidenceSince && DateTime.isLessThan(run.requestedAt, goal.evidenceSince))
   )
     return false;
+  return runReceiptMatches(run, snippet, projection);
+}
+
+/**
+ * True when `snippet` appears in a trusted receipt of this run: a successful command's output,
+ * a non-error tool result, or a completed delegate's result. Model-written text never counts.
+ */
+export function runReceiptMatches(
+  run: Pick<OrchestrationV2Run, "id" | "threadId">,
+  snippet: string,
+  projection: Outcomes,
+): boolean {
   return (
     projection.turnItems.some((item) => {
       if (item.threadId !== run.threadId || item.runId !== run.id || item.status !== "completed")

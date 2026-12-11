@@ -7,6 +7,8 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as OwnerWorkStore from "../orchestration-v2/OwnerWorkStore.ts";
+
 export const MCP_APP_MODEL_CONTEXT_MAX_BYTES = 16 * 1024;
 
 export class McpAppModelContextError extends Schema.TaggedError<McpAppModelContextError>()(
@@ -44,6 +46,8 @@ export class McpAppModelContext extends Context.Service<
 export const forProvider = Effect.fn("McpAppModelContext.forProvider")(function* (
   modelContext: McpAppModelContext["Service"],
   threadId: ThreadId,
+  /** Adds the thread's durable open-work checkpoint (#49) when the runtime provides it. */
+  ownerWork?: OwnerWorkStore.OwnerWorkStore["Service"],
 ) {
   const entries = yield* modelContext
     .forThread(threadId)
@@ -54,14 +58,18 @@ export const forProvider = Effect.fn("McpAppModelContext.forProvider")(function*
         ),
       ),
     );
-  return entries.map((entry) => ({
-    // The item id alone is unique and needs no escaping; server and
-    // tool names are free text that would break the tag Codex wraps
-    // the context in.
-    key: `mcp_app_${entry.itemId.replace(/[^\w.-]/g, "_")}`,
-    text: entry.text,
-    updatedAt: entry.updatedAt,
-  }));
+  return entries
+    .map((entry) => ({
+      // The item id alone is unique and needs no escaping; server and
+      // tool names are free text that would break the tag Codex wraps
+      // the context in.
+      key: `mcp_app_${entry.itemId.replace(/[^\w.-]/g, "_")}`,
+      text: entry.text,
+      updatedAt: entry.updatedAt,
+    }))
+    .concat(
+      ownerWork === undefined ? [] : yield* OwnerWorkStore.checkpointEntries(ownerWork, threadId),
+    );
 });
 
 export const layer = Layer.effect(

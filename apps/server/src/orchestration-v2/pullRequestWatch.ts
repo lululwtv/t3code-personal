@@ -7,6 +7,22 @@ import type {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
+/**
+ * The head a fresh detail read proves terminal for owner work parked on that exact head: the
+ * read names its own head, and the pull request has ended or every check on it has finished.
+ * A missing head, no checks yet, or any pending check proves nothing.
+ */
+export function terminalPullRequestHead(
+  detail: Pick<PullRequestDetail, "state" | "headSha" | "checks">,
+): string | null {
+  const head = detail.headSha?.trim();
+  if (!head) return null;
+  if (detail.state !== "open") return head;
+  const finished =
+    detail.checks.length > 0 && detail.checks.every((check) => check.status !== "pending");
+  return finished ? head : null;
+}
+
 /** Bounds consecutive comment-only wakes to stop bot reply loops; check, conflict, or push news resets it. */
 export const PULL_REQUEST_WATCH_WAKE_LIMIT = 10;
 /** How long a head may go without any check before the agent is told none reported. */
