@@ -6052,6 +6052,107 @@ it.effect(
     ),
 );
 
+it.effect("roadmap lists durable work across chats for orchestration readers", () =>
+  Effect.gen(function* () {
+    const scopes = [AuthOrchestrationReadScope];
+    const sql = yield* SqlClient.SqlClient;
+    const now = "2026-11-05T00:00:00.000Z";
+    yield* sql`
+      INSERT INTO projection_projects
+        (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+      VALUES ('roadmap-project', 'Roadmap project', '/repo', '[]', ${now}, ${now})
+    `;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+         created_at, updated_at, payload_json)
+      VALUES ('roadmap-thread-a', 'roadmap-project', 'A', 'codex', 'full-access', 'default',
+              ${now}, ${now}, '{}')
+    `;
+    yield* sql`
+      INSERT INTO owner_work_items
+        (item_id, owner_thread_id, source_id, seq, title, next_step, status, dependency_key,
+         revision, created_at, updated_at)
+      VALUES ('a', 'roadmap-thread-a', 'source-a', 1, 'Wait', '', 'blocked', 'task:t1', 1, ${now}, ${now}),
+             ('b', 'roadmap-thread-b', 'source-b', 1, 'Queue', '', 'ready', NULL, 0, NULL, NULL)
+    `;
+    yield* sql`
+      INSERT INTO task_tickets (task_id, record_json)
+      VALUES ('["roadmap-project","a"]', '{"key":"123","displayKey":"#123","url":"https://example.com/issues/123"}')
+    `;
+    const rpc = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+          typeof WS_METHODS.roadmapList
+        > => tag !== WS_METHODS.roadmapList,
+      ),
+    );
+    const client = yield* RpcTest.makeClient(rpc).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("roadmap-test"),
+            subject: "roadmap-test",
+            method: "browser-session-cookie",
+            scopes,
+          },
+          {},
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerUnusedConfigRpcServices,
+              Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+              Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+              Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+              Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+              Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+              Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                namedProjectsRoot: "/unused",
+              }),
+              Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+              Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+              Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+              Layer.mock(ThreadManagement.ThreadManagementService)({}),
+            ),
+          ),
+          Layer.merge(RpcAuthorization.layer(scopes)),
+        ),
+      ),
+    );
+    const items = yield* client[WS_METHODS.roadmapList]({});
+    assert.deepEqual(items, [
+      {
+        id: "b",
+        threadId: ThreadId.make("roadmap-thread-b"),
+        title: "Queue",
+        status: "ready",
+        project: null,
+        waitsOn: null,
+        createdAt: null,
+        updatedAt: null,
+        ticket: null,
+      },
+      {
+        id: "a",
+        threadId: ThreadId.make("roadmap-thread-a"),
+        title: "Wait",
+        status: "blocked",
+        project: { id: ProjectId.make("roadmap-project"), title: "Roadmap project" },
+        waitsOn: "task:t1",
+        createdAt: now,
+        updatedAt: now,
+        ticket: { key: "#123", url: "https://example.com/issues/123" },
+      },
+    ]);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
 const txCleanupTags = [
   ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
   ORCHESTRATION_V2_WS_METHODS.searchThread,

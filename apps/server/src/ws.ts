@@ -2,6 +2,7 @@ import {
   AgentToolsListError,
   GitCommandError,
   OrchestrationDispatchCommandError,
+  RoadmapListError,
 } from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
@@ -163,6 +164,7 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as OwnerWorkIngress from "./orchestration-v2/OwnerWorkIngress.ts";
+import * as OwnerWorkStore from "./orchestration-v2/OwnerWorkStore.ts";
 import * as OwnerWorkLoop from "./orchestration-v2/OwnerWorkLoop.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
@@ -3238,6 +3240,12 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
+        [WS_METHODS.roadmapList]: () =>
+          OwnerWorkStore.OwnerWorkStore.use((store) => store.listRoadmap()).pipe(
+            Effect.provide(OwnerWorkStore.layer),
+            Effect.tapError((error) => Effect.logWarning("Could not load the roadmap", error)),
+            Effect.mapError(() => new RoadmapListError({ message: "Could not load the roadmap." })),
+          ),
         [WS_METHODS.serverGetConfig]: (_input) =>
           loadServerConfig({
             usageLimitsCommand: false,
