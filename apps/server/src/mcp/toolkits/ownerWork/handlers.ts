@@ -1,0 +1,100 @@
+import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
+import {
+  dependencyKey,
+  isOpen,
+  type OwnerWorkState,
+  type WorkResult,
+  QUEUED_TITLE,
+} from "../../../orchestration-v2/OwnerWork.ts";
+import * as OwnerWorkLoop from "../../../orchestration-v2/OwnerWorkLoop.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import { OwnerWorkToolkit } from "./tools.ts";
+
+const REJECTIONS = {
+  unauthorized: "Only the owning thread can change its work.",
+  unknown_item: "No such work item on this thread; call `t3_work_list`.",
+  not_active: "That item is not this thread's active item; call `t3_work_list`.",
+  missing_evidence: "Completion needs evidence for the acceptance condition.",
+  held: "That item is held by the user.",
+  not_delivered: "That item's turn has not been delivered to this thread yet.",
+  wrong_run:
+    "Only the live run that received this item's delivered turn can complete it; call `t3_work_list`.",
+  unverified_evidence:
+    "The evidence must quote output from this run's own tool, command or delegate results. For read-only work, pass `readOnly: true` and quote the evidence in your final answer.",
+} as const;
+
+const open = (state: OwnerWorkState) =>
+  state.items
+    .filter(isOpen)
+    .toSorted((a, b) => a.seq - b.seq)
+    .map((item) => ({
+      id: item.id,
+      // A queued item's body stays opaque until it starts.
+      title: item.revision > 0 ? item.title : QUEUED_TITLE,
+      nextStep: item.revision > 0 ? item.nextStep : "",
+      status: item.status,
+      waitsOn: item.dependency ? dependencyKey(item.dependency) : null,
+    }));
+
+/** The owner is always the authenticated calling thread, never an ID the model supplies. */
+const ownerCall = Effect.fn("ownerCall")(function* <A>(
+  handle: (
+    loop: OwnerWorkLoop.OwnerWorkLoop["Service"],
+    callerThreadId: McpInvocationContext.McpThreadCaller["threadId"],
+  ) => Effect.Effect<A, OwnerWorkLoop.OwnerWorkLoopError>,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const caller = yield* McpInvocationContext.requireThreadScope(scope, "Owner work");
+  if (caller.thread.subagent === true) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "A delegated task reports through its parent, not owner work.",
+    });
+  }
+  const loop = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+  if (Option.isNone(loop)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: "Owner work is unavailable here.",
+    });
+  }
+  return yield* handle(loop.value, caller.thread.threadId).pipe(
+    Effect.mapError(
+      (error) =>
+        new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+    ),
+  );
+});
+
+const transition = (result: WorkResult) =>
+  result.ok
+    ? Effect.succeed({
+        duplicate: result.duplicate,
+        started: result.next?.itemId ?? null,
+        open: open(result.state),
+      })
+    : Effect.fail(
+        new OrchestratorMcpFailure({ code: "invalid_request", message: REJECTIONS[result.reason] }),
+      );
+
+export const layer = McpToolAccess.toLayer(OwnerWorkToolkit, {
+  t3_work_list: McpToolAccess.readsAsCaller(() =>
+    ownerCall((loop, threadId) => loop.list(threadId)).pipe(
+      Effect.map((state) => ({ open: open(state) })),
+    ),
+  ),
+  task_completed: McpToolAccess.actsAsCaller(({ itemId, evidence, readOnly }) =>
+    ownerCall((loop, callerThreadId) =>
+      loop.complete({ callerThreadId, itemId, evidence, ...(readOnly === true && { readOnly }) }),
+    ).pipe(Effect.flatMap(transition)),
+  ),
+  task_blocked: McpToolAccess.actsAsCaller(({ itemId, dependency }) =>
+    ownerCall((loop, callerThreadId) => loop.block({ callerThreadId, itemId, dependency })).pipe(
+      Effect.flatMap(transition),
+    ),
+  ),
+});

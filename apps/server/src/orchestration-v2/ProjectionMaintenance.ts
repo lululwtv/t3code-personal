@@ -520,6 +520,15 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           SET transcript_imported_at = ${now}
           WHERE thread_id = ${threadId} AND transcript_imported_at IS NULL AND ${stillDeleted}
         `;
+        // Owner work keeps admitted prompts and envelopes; a deleted owner's list goes with it.
+        yield* sql`
+          DELETE FROM owner_work_dispatches
+          WHERE owner_thread_id = ${threadId} AND ${stillDeleted}
+        `;
+        yield* sql`
+          DELETE FROM owner_work_items
+          WHERE owner_thread_id = ${threadId} AND ${stillDeleted}
+        `;
         // Last, because the new title is what marks the purge as done.
         yield* sql`
           UPDATE projection_threads SET title = ${DELETED_THREAD_TITLE}

@@ -1,0 +1,306 @@
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import { PersistenceDecodeError, PersistenceSqlError } from "../persistence/Errors.ts";
+import {
+  dependencyKey,
+  dependencyResolved,
+  ownerWorkCheckpoint,
+  type OwnerWorkState,
+  type WorkActor,
+  type WorkDependency,
+  type WorkDispatch,
+  type WorkItem,
+  type WorkResult,
+} from "./OwnerWork.ts";
+
+interface ItemRow {
+  readonly item_id: string;
+  readonly owner_thread_id: string;
+  readonly source_id: string;
+  readonly seq: number;
+  readonly title: string;
+  readonly next_step: string;
+  readonly status: WorkItem["status"];
+  readonly held_status: WorkItem["status"] | null;
+  readonly dependency_json: string | null;
+  readonly evidence: string | null;
+  readonly completed_run_id: string | null;
+  readonly completion_proof: WorkItem["completionProof"];
+  readonly pending_run_id: string | null;
+  readonly revision: number;
+  readonly source_command_id: string | null;
+  readonly source_message_id: string | null;
+  readonly source_sender: string | null;
+  readonly source_envelope: string | null;
+}
+
+interface DispatchRow {
+  readonly dispatch_id: string;
+  readonly owner_thread_id: string;
+  readonly item_id: string;
+  readonly revision: number;
+  readonly kind: WorkDispatch["kind"];
+  readonly status: WorkDispatch["status"];
+  readonly initial: number;
+}
+
+const DependencyJson = Schema.fromJsonString(
+  Schema.Union([
+    Schema.Struct({
+      kind: Schema.Literal("pull_request"),
+      url: Schema.String,
+      headSha: Schema.String,
+    }),
+    Schema.Struct({ kind: Schema.Literal("task"), taskId: Schema.String }),
+    Schema.Struct({ kind: Schema.Literal("approval"), requestId: Schema.String }),
+    Schema.Struct({ kind: Schema.Literal("access"), ref: Schema.String }),
+  ]),
+);
+const decodeDependency = Schema.decodeUnknownEffect(DependencyJson);
+const encodeDependency = Schema.encodeEffect(DependencyJson);
+
+const toItem = (row: ItemRow, dependency: WorkDependency | null): WorkItem => ({
+  id: row.item_id,
+  ownerThreadId: row.owner_thread_id,
+  sourceId: row.source_id,
+  seq: row.seq,
+  title: row.title,
+  nextStep: row.next_step,
+  status: row.status,
+  heldStatus: row.held_status,
+  dependency,
+  evidence: row.evidence,
+  completedRunId: row.completed_run_id,
+  completionProof: row.completion_proof,
+  pendingRunId: row.pending_run_id,
+  revision: row.revision,
+  source:
+    row.source_command_id === null || row.source_message_id === null || row.source_envelope === null
+      ? null
+      : {
+          commandId: row.source_command_id,
+          messageId: row.source_message_id,
+          sender:
+            row.source_sender === null || row.source_sender === "user"
+              ? "user"
+              : { threadId: row.source_sender },
+          envelope: row.source_envelope,
+        },
+});
+
+const senderColumn = (source: WorkItem["source"]) =>
+  source === null ? null : source.sender === "user" ? "user" : source.sender.threadId;
+
+const toDispatch = (row: DispatchRow): WorkDispatch => ({
+  id: row.dispatch_id,
+  ownerThreadId: row.owner_thread_id,
+  itemId: row.item_id,
+  revision: row.revision,
+  kind: row.kind,
+  status: row.status,
+  ...(row.initial === 1 && { initial: true }),
+});
+
+export class OwnerWorkStore extends Context.Service<
+  OwnerWorkStore,
+  {
+    readonly load: (
+      ownerThreadId: string,
+    ) => Effect.Effect<OwnerWorkState, PersistenceSqlError | PersistenceDecodeError>;
+    /** Load, transition and persist one owner's work in a single transaction. */
+    readonly apply: (
+      ownerThreadId: string,
+      transition: (state: OwnerWorkState) => WorkResult,
+    ) => Effect.Effect<WorkResult, PersistenceSqlError | PersistenceDecodeError>;
+    /** Route a server-observed event to every owner blocked on exactly that dependency. */
+    readonly resolveDependency: (
+      dependency: WorkDependency,
+      actor: WorkActor,
+    ) => Effect.Effect<ReadonlyArray<WorkResult>, PersistenceSqlError | PersistenceDecodeError>;
+    /** Startup reconciliation: each owner's exact waits, to check against projections. */
+    readonly blockedDependencies: () => Effect.Effect<
+      ReadonlyArray<{ readonly ownerThreadId: string; readonly dependency: WorkDependency }>,
+      PersistenceSqlError | PersistenceDecodeError
+    >;
+    /** Startup reconciliation: read-only completion claims still waiting on their run's answer. */
+    readonly pendingClaims: () => Effect.Effect<
+      ReadonlyArray<{ readonly ownerThreadId: string; readonly runId: string }>,
+      PersistenceSqlError
+    >;
+    /** Startup recovery: reservations committed but not yet acknowledged as sent. */
+    readonly pendingDispatches: () => Effect.Effect<
+      ReadonlyArray<WorkDispatch>,
+      PersistenceSqlError
+    >;
+  }
+>()("t3/orchestration-v2/OwnerWorkStore") {}
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  const loadRaw = Effect.fn("OwnerWorkStore.loadRaw")(function* (ownerThreadId: string) {
+    const items = yield* sql<ItemRow>`
+        SELECT * FROM owner_work_items WHERE owner_thread_id = ${ownerThreadId} ORDER BY seq
+      `;
+    const dispatches = yield* sql<DispatchRow>`
+        SELECT * FROM owner_work_dispatches WHERE owner_thread_id = ${ownerThreadId}
+      `;
+    return {
+      items: yield* Effect.forEach(items, (row) =>
+        row.dependency_json === null
+          ? Effect.succeed(toItem(row, null))
+          : decodeDependency(row.dependency_json).pipe(Effect.map((dep) => toItem(row, dep))),
+      ),
+      dispatches: dispatches.map(toDispatch),
+    };
+  });
+
+  const write = Effect.fn("OwnerWorkStore.write")(function* (state: OwnerWorkState) {
+    for (const item of state.items) {
+      const dependencyJson = item.dependency ? yield* encodeDependency(item.dependency) : null;
+      const key = item.dependency ? dependencyKey(item.dependency) : null;
+      yield* sql`
+          INSERT INTO owner_work_items (
+            item_id, owner_thread_id, source_id, seq, title, next_step, status, held_status,
+            dependency_json, dependency_key, evidence, completed_run_id,
+            completion_proof, pending_run_id, revision,
+            source_command_id, source_message_id, source_sender, source_envelope
+          ) VALUES (
+            ${item.id}, ${item.ownerThreadId}, ${item.sourceId}, ${item.seq}, ${item.title},
+            ${item.nextStep}, ${item.status}, ${item.heldStatus}, ${dependencyJson}, ${key},
+            ${item.evidence}, ${item.completedRunId}, ${item.completionProof},
+            ${item.pendingRunId}, ${item.revision}, ${item.source?.commandId ?? null},
+            ${item.source?.messageId ?? null}, ${senderColumn(item.source)},
+            ${item.source?.envelope ?? null}
+          )
+          ON CONFLICT (item_id) DO UPDATE SET
+            status = excluded.status,
+            held_status = excluded.held_status,
+            dependency_json = excluded.dependency_json,
+            dependency_key = excluded.dependency_key,
+            evidence = excluded.evidence,
+            completed_run_id = excluded.completed_run_id,
+            completion_proof = excluded.completion_proof,
+            pending_run_id = excluded.pending_run_id,
+            revision = excluded.revision
+        `;
+    }
+    for (const dispatch of state.dispatches) {
+      yield* sql`
+          INSERT INTO owner_work_dispatches (dispatch_id, owner_thread_id, item_id, revision, kind, status, initial)
+          VALUES (${dispatch.id}, ${dispatch.ownerThreadId}, ${dispatch.itemId}, ${dispatch.revision}, ${dispatch.kind}, ${dispatch.status}, ${dispatch.initial === true ? 1 : 0})
+          ON CONFLICT (dispatch_id) DO UPDATE SET status = excluded.status
+        `;
+    }
+  });
+
+  const sqlError = (operation: string) => (cause: unknown) =>
+    Schema.isSchemaError(cause)
+      ? PersistenceDecodeError.fromSchemaError(operation, cause)
+      : new PersistenceSqlError({ operation, cause });
+
+  const applyRaw = Effect.fn("OwnerWorkStore.applyRaw")(function* (
+    ownerThreadId: string,
+    transition: (state: OwnerWorkState) => WorkResult,
+  ) {
+    const result = transition(yield* loadRaw(ownerThreadId));
+    if (result.ok && !result.duplicate) yield* write(result.state);
+    return result;
+  });
+
+  return OwnerWorkStore.of({
+    load: Effect.fn("OwnerWorkStore.load")(function* (ownerThreadId) {
+      return yield* loadRaw(ownerThreadId).pipe(Effect.mapError(sqlError("loadOwnerWork")));
+    }),
+    apply: Effect.fn("OwnerWorkStore.apply")(function* (ownerThreadId, transition) {
+      return yield* sql
+        .withTransaction(applyRaw(ownerThreadId, transition))
+        .pipe(Effect.mapError(sqlError("applyOwnerWork")));
+    }),
+    resolveDependency: Effect.fn("OwnerWorkStore.resolveDependency")(function* (dependency, actor) {
+      const resolve = Effect.gen(function* () {
+        const owners = yield* sql<{ readonly owner_thread_id: string }>`
+          SELECT DISTINCT owner_thread_id FROM owner_work_items
+          WHERE (status = 'blocked' OR (status = 'paused' AND held_status = 'blocked'))
+            AND dependency_key = ${dependencyKey(dependency)}
+        `;
+        return yield* Effect.forEach(owners, (row) =>
+          applyRaw(row.owner_thread_id, (state) =>
+            dependencyResolved(state, { actor, dependency }),
+          ),
+        );
+      });
+      return yield* sql
+        .withTransaction(resolve)
+        .pipe(Effect.mapError(sqlError("resolveOwnerWorkDependency")));
+    }),
+    blockedDependencies: Effect.fn("OwnerWorkStore.blockedDependencies")(function* () {
+      const rows = yield* sql<{
+        readonly owner_thread_id: string;
+        readonly dependency_json: string;
+      }>`
+        SELECT owner_thread_id, dependency_json FROM owner_work_items
+        WHERE (status = 'blocked' OR (status = 'paused' AND held_status = 'blocked'))
+          AND dependency_json IS NOT NULL
+      `.pipe(Effect.mapError(sqlError("blockedOwnerWorkDependencies")));
+      return yield* Effect.forEach(rows, (row) =>
+        decodeDependency(row.dependency_json).pipe(
+          Effect.map((dependency) => ({ ownerThreadId: row.owner_thread_id, dependency })),
+          Effect.mapError(sqlError("blockedOwnerWorkDependencies")),
+        ),
+      );
+    }),
+    pendingClaims: Effect.fn("OwnerWorkStore.pendingClaims")(function* () {
+      const rows = yield* sql<{
+        readonly owner_thread_id: string;
+        readonly pending_run_id: string;
+      }>`
+        SELECT owner_thread_id, pending_run_id FROM owner_work_items
+        WHERE status = 'active' AND pending_run_id IS NOT NULL
+        ORDER BY owner_thread_id, seq
+      `.pipe(
+        Effect.mapError(
+          (cause) => new PersistenceSqlError({ operation: "pendingOwnerWorkClaims", cause }),
+        ),
+      );
+      return rows.map((row) => ({ ownerThreadId: row.owner_thread_id, runId: row.pending_run_id }));
+    }),
+    pendingDispatches: Effect.fn("OwnerWorkStore.pendingDispatches")(function* () {
+      const rows = yield* sql<DispatchRow>`
+        SELECT * FROM owner_work_dispatches WHERE status = 'pending'
+      `.pipe(
+        Effect.mapError(
+          (cause) => new PersistenceSqlError({ operation: "pendingOwnerWorkDispatches", cause }),
+        ),
+      );
+      return rows.map(toDispatch);
+    }),
+  });
+});
+
+export const layer = Layer.effect(OwnerWorkStore, make);
+
+/** The checkpoint every provider turn, steer and resume carries for a thread with open work. */
+const OWNER_WORK_CONTEXT_KEY = "t3_owner_work";
+
+export const checkpointEntries = Effect.fn("OwnerWork.checkpointEntries")(function* (
+  store: OwnerWorkStore["Service"],
+  threadId: string,
+) {
+  const state = yield* store
+    .load(threadId)
+    .pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to read owner work checkpoint", { cause }).pipe(Effect.as(null)),
+      ),
+    );
+  const text = state === null ? "" : ownerWorkCheckpoint(state);
+  return text === ""
+    ? []
+    : [{ key: OWNER_WORK_CONTEXT_KEY, text, updatedAt: DateTime.formatIso(yield* DateTime.now) }];
+});

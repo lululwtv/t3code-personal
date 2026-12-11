@@ -95,6 +95,7 @@ import * as EventStore from "./EventStore.ts";
 import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
+import * as OwnerWorkLoop from "./OwnerWorkLoop.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -5937,6 +5938,89 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         ])).messages.flatMap((message) => message.notification?.summary ?? []);
         assert.sameMembers(wakes, [...expected]);
       }),
+  );
+
+  it.effect("wakes owner work only on the head the watch observed terminal", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-pull-request-watch-owner-work");
+      const projectId = ProjectId.make("pr-watch-owner-work-project");
+      yield* seedProject({
+        projectId,
+        title: "Watch owner work",
+        workspaceRoot: "/workspace/watch-owner-work",
+        defaultModelSelection: null,
+        createdAt: "2026-10-01T00:00:00.000Z",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("pr-watch-owner-work-create"),
+        threadId,
+        projectId,
+        title: "Watch owner work",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const url = "https://github.com/pingdotgg/t3code/pull/17";
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("pr-watch-owner-work-start"),
+        threadId,
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number: 17,
+        watching: true,
+        link: { url, source: "agent" },
+      });
+      let state: PullRequestDetail["state"] = "open";
+      const observed: Array<{ readonly url: string; readonly headSha: string }> = [];
+      const host = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(OwnerWorkLoop.OwnerWorkLoop)({
+          pullRequestSettled: (input) => Effect.sync(() => void observed.push(input)),
+        }),
+        Layer.mock(PullRequestService.PullRequestService)({
+          detail: () =>
+            Effect.sync(() => ({
+              ...watchedPullRequestDetail({
+                projectId,
+                number: 17,
+                at: "2026-10-02T12:00:00.000Z",
+              }),
+              state,
+              checks: [{ name: "lint", status: "pending" as const, description: null, url: null }],
+            })),
+          activity: () =>
+            Effect.succeed({
+              comments: [],
+              commentCount: 0,
+              commentsTruncated: false,
+              reviewThreads: [],
+              commits: [],
+            }),
+        }),
+      );
+      const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+      // Checks still running at the head: nothing terminal, so nothing wakes.
+      yield* reactor.sweep;
+      assert.deepEqual(observed, []);
+
+      state = "closed";
+      yield* TestClock.adjust("10 minutes");
+      yield* reactor.sweep;
+      assert.deepEqual(observed, [{ url, headSha: "abc1234def" }]);
+
+      // The watch ended with that wake; later sweeps never report the head again.
+      yield* TestClock.adjust("10 minutes");
+      yield* reactor.sweep;
+      assert.lengthOf(observed, 1);
+    }),
   );
 
   it.effect("a pull request closed, reopened, and then merged wakes once for each end", () =>

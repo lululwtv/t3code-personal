@@ -676,6 +676,8 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(layerServerSettings),
+  // Owner work proves a pull request wait with its own fresh read.
+  Layer.provide(layerPullRequestService.pipe(Layer.provide(RuntimeLayer.layerProjectService))),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
