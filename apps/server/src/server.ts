@@ -68,6 +68,8 @@ import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderR
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as TaskTicketLifecycle from "./issue/TaskTicketLifecycle.ts";
+import * as TaskTicketOwnerWork from "./issue/TaskTicketOwnerWork.ts";
+import * as OwnerWorkStore from "./orchestration-v2/OwnerWorkStore.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
 import * as IssueTrackerRegistry from "./issue/IssueTrackerRegistry.ts";
@@ -719,6 +721,18 @@ const layerThreadSettlementWorker = Layer.effectDiscard(
   ThreadSettlementService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProjectionStoreV2.layer));
 
+// Explicitly ticketed owner work → tracker tickets; inert until a project is bound.
+const layerTaskTicketOwnerWork = TaskTicketOwnerWork.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerTaskTicketLifecycle.pipe(Layer.provide(layerIssueService)),
+      TaskTicketPersistence.layer,
+      OwnerWorkStore.layer,
+      ProjectionStoreV2.layer,
+    ),
+  ),
+);
+
 const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
@@ -778,6 +792,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
+  layerTaskTicketOwnerWork,
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   DatabaseStorage.layer.pipe(
