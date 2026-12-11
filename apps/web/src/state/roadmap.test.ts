@@ -1,6 +1,6 @@
-import { ProjectId, ThreadId, type RoadmapItem } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId, type RoadmapItem } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
-import { groupRoadmap } from "./roadmap";
+import { groupRoadmap, roadmapOutcome, roadmapOwnerLink } from "./roadmap";
 
 it("groups by project identity and maps every durable status to a column", () => {
   const project = { id: ProjectId.make("one"), title: "Project" };
@@ -19,6 +19,7 @@ it("groups by project identity and maps every durable status to a column", () =>
     status,
     project,
     threadId: ThreadId.make("thread"),
+    ownerArchived: false,
     waitsOn: null,
     ticket: null,
     createdAt: null,
@@ -38,5 +39,23 @@ it("groups by project identity and maps every durable status to a column", () =>
     ["paused"],
     ["completed", "cancelled", "superseded"],
   ]);
+  expect(groups[0]?.items[4].map((item) => roadmapOutcome(item.status))).toEqual([
+    null,
+    "cancelled",
+    "superseded",
+  ]);
   expect(groupRoadmap([])).toEqual([]);
+});
+
+it("links resolved owners through the active chat or archive and leaves missing owners unlinked", () => {
+  const environmentId = EnvironmentId.make("environment");
+  const threadId = ThreadId.make("thread");
+  expect(roadmapOwnerLink(environmentId, { threadId, ownerArchived: false })).toEqual({
+    to: "/$environmentId/$threadId",
+    params: { environmentId, threadId },
+  });
+  expect(roadmapOwnerLink(environmentId, { threadId, ownerArchived: true })).toEqual({
+    to: "/settings/archived",
+  });
+  expect(roadmapOwnerLink(environmentId, { threadId: null, ownerArchived: false })).toBeNull();
 });

@@ -5,7 +5,7 @@ import { T, useGT } from "gt-react";
 
 import { SidebarInset } from "../components/ui/sidebar";
 import { connectionAtomRuntime } from "../connection/runtime";
-import { groupRoadmap } from "../state/roadmap";
+import { groupRoadmap, roadmapOutcome, roadmapOwnerLink } from "../state/roadmap";
 import { useEnvironments } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
 
@@ -78,28 +78,37 @@ function EnvironmentRoadmap({
               <div key={title} className="min-w-0 rounded-lg border bg-muted/30 p-2">
                 <h4 className="mb-2 text-sm font-medium">{title}</h4>
                 <ul className="space-y-2">
-                  {items[index]?.map((item) => (
-                    <li
-                      key={item.id}
-                      className="rounded-md border bg-card p-2 text-sm wrap-break-word"
-                    >
-                      <Link
-                        className="hover:underline"
-                        to="/$environmentId/$threadId"
-                        params={{ environmentId, threadId: item.threadId }}
+                  {items[index]?.map((item) => {
+                    const ownerLink = roadmapOwnerLink(environmentId, item);
+                    const outcome = roadmapOutcome(item.status);
+                    return (
+                      <li
+                        key={item.id}
+                        className="rounded-md border bg-card p-2 text-sm wrap-break-word"
                       >
-                        {item.title}
-                      </Link>
-                      {item.waitsOn && (
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          <T>Waits on</T> {item.waitsOn}
-                        </p>
-                      )}
-                      {item.ticket && (
-                        <p className="mt-1 text-xs text-muted-foreground">{item.ticket.key}</p>
-                      )}
-                    </li>
-                  ))}
+                        {ownerLink ? (
+                          <Link className="hover:underline" {...ownerLink}>
+                            {item.title}
+                          </Link>
+                        ) : (
+                          <span>{item.title}</span>
+                        )}
+                        {outcome && (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {outcome === "cancelled" ? <T>Cancelled</T> : <T>Superseded</T>}
+                          </p>
+                        )}
+                        {item.waitsOn && (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            <T>Waits on</T> {item.waitsOn}
+                          </p>
+                        )}
+                        {item.ticket && (
+                          <p className="mt-1 text-xs text-muted-foreground">{item.ticket.key}</p>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             ))}

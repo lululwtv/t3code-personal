@@ -6065,16 +6065,19 @@ it.effect("roadmap lists durable work across chats for orchestration readers", (
     yield* sql`
       INSERT INTO orchestration_v2_projection_threads
         (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
-         created_at, updated_at, payload_json)
+         created_at, updated_at, payload_json, archived_at, deleted_at)
       VALUES ('roadmap-thread-a', 'roadmap-project', 'A', 'codex', 'full-access', 'default',
-              ${now}, ${now}, '{}')
+              ${now}, ${now}, '{}', ${now}, NULL),
+             ('roadmap-thread-deleted', 'roadmap-project', 'Deleted', 'codex', 'full-access',
+              'default', ${now}, ${now}, '{}', NULL, ${now})
     `;
     yield* sql`
       INSERT INTO owner_work_items
         (item_id, owner_thread_id, source_id, seq, title, next_step, status, dependency_key,
          revision, created_at, updated_at)
       VALUES ('a', 'roadmap-thread-a', 'source-a', 1, 'Wait', '', 'blocked', 'task:t1', 1, ${now}, ${now}),
-             ('b', 'roadmap-thread-b', 'source-b', 1, 'Queue', '', 'ready', NULL, 0, NULL, NULL)
+             ('b', 'roadmap-thread-b', 'source-b', 1, 'Queue', '', 'ready', NULL, 0, NULL, NULL),
+             ('deleted', 'roadmap-thread-deleted', 'source-deleted', 1, 'Deleted', '', 'ready', NULL, 0, NULL, NULL)
     `;
     yield* sql`
       INSERT INTO task_tickets (task_id, record_json)
@@ -6129,7 +6132,8 @@ it.effect("roadmap lists durable work across chats for orchestration readers", (
     assert.deepEqual(items, [
       {
         id: "b",
-        threadId: ThreadId.make("roadmap-thread-b"),
+        threadId: null,
+        ownerArchived: false,
         title: "Queue",
         status: "ready",
         project: null,
@@ -6141,6 +6145,7 @@ it.effect("roadmap lists durable work across chats for orchestration readers", (
       {
         id: "a",
         threadId: ThreadId.make("roadmap-thread-a"),
+        ownerArchived: true,
         title: "Wait",
         status: "blocked",
         project: { id: ProjectId.make("roadmap-project"), title: "Roadmap project" },

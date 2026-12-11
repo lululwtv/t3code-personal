@@ -225,7 +225,8 @@ const make = Effect.gen(function* () {
   return OwnerWorkStore.of({
     listRoadmap: Effect.fn("OwnerWorkStore.listRoadmap")(function* () {
       const rows = yield* sql<
-        Omit<RoadmapItem, "project" | "ticket"> & {
+        Omit<RoadmapItem, "project" | "ticket" | "ownerArchived"> & {
+          ownerArchived: 0 | 1;
           projectId: ProjectId | null;
           projectTitle: string | null;
           ticketKey: string | null;
@@ -233,7 +234,8 @@ const make = Effect.gen(function* () {
         }
       >`
         SELECT w.item_id AS id, w.title, w.status, w.dependency_key AS "waitsOn",
-          w.owner_thread_id AS "threadId", t.project_id AS "projectId", p.title AS "projectTitle",
+          t.thread_id AS "threadId", (t.archived_at IS NOT NULL) AS "ownerArchived",
+          t.project_id AS "projectId", p.title AS "projectTitle",
           COALESCE(w.created_at, m.created_at) AS "createdAt", w.updated_at AS "updatedAt",
           COALESCE(json_extract(k.record_json, '$.displayKey'), json_extract(k.record_json, '$.key')) AS "ticketKey",
           json_extract(k.record_json, '$.url') AS "ticketUrl"
@@ -243,12 +245,14 @@ const make = Effect.gen(function* () {
         LEFT JOIN orchestration_v2_projection_messages m
           ON m.message_id = w.source_message_id AND m.thread_id = w.owner_thread_id
         LEFT JOIN task_tickets k ON k.task_id = json_array(t.project_id, w.item_id)
+        WHERE t.deleted_at IS NULL
         ORDER BY p.title, w.owner_thread_id, w.seq
       `.pipe(
         Effect.mapError((cause) => new PersistenceSqlError({ operation: "listRoadmap", cause })),
       );
       return rows.map(({ projectId, projectTitle, ticketKey, ticketUrl, ...row }) => ({
         ...row,
+        ownerArchived: row.ownerArchived === 1,
         project: projectId === null ? null : { id: projectId, title: projectTitle ?? projectId },
         ticket: ticketKey === null ? null : { key: ticketKey, url: ticketUrl },
       }));
