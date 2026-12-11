@@ -214,15 +214,20 @@ const dispatchPrompt = (state: OwnerWorkState, dispatch: WorkDispatch) => {
 /** Continuation links followed from the live run back to the run that received the delivery. */
 const CONTINUATION_HOPS = 4;
 
-/** Pending upload IDs a held source still needs; they stay until it is delivered or cancelled. */
+/**
+ * Pending upload IDs a held source still needs. An open item's stay until its source is delivered.
+ * A claimed source send outlives a later cancel, since recovery still sends it, so its uploads stay
+ * until that claim settles as sent or released.
+ */
 export const heldPendingAttachmentIds = (state: OwnerWorkState): ReadonlyArray<string> =>
   state.items.flatMap((item) => {
-    if (item.source === null || !isOpen(item)) return [];
-    const delivered = state.dispatches.some(
-      (dispatch) =>
-        dispatch.itemId === item.id && dispatch.kind === "source" && dispatch.status === "sent",
+    if (item.source === null) return [];
+    const sources = state.dispatches.filter(
+      (dispatch) => dispatch.itemId === item.id && dispatch.kind === "source",
     );
-    return delivered ? [] : pendingUploadIds(item.source.envelope);
+    const claimed = sources.some((dispatch) => dispatch.status === "claimed");
+    const delivered = sources.some((dispatch) => dispatch.status === "sent");
+    return claimed || (isOpen(item) && !delivered) ? pendingUploadIds(item.source.envelope) : [];
   });
 
 /** Pending upload IDs an admitted envelope names. */
@@ -473,7 +478,9 @@ const make = Effect.gen(function* () {
       yield* send(claimed.next, claimed.state, shell).pipe(
         Effect.retry(DELIVERY_RETRY),
         Effect.tapError(() =>
-          store.apply(dispatch.ownerThreadId, (latest) => releaseClaim(latest, dispatch.id)),
+          store
+            .apply(dispatch.ownerThreadId, (latest) => releaseClaim(latest, dispatch.id))
+            .pipe(Effect.andThen(retain(dispatch.ownerThreadId))),
         ),
       );
       yield* store.apply(dispatch.ownerThreadId, (latest) => dispatchSent(latest, dispatch.id));

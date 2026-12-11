@@ -30,6 +30,7 @@ import {
 } from "./OwnerWork.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { heldPendingAttachmentIds } from "./OwnerWorkLoop.ts";
+import { sweepStalePendingAttachments, writeHeldPendingAttachments } from "../attachmentStore.ts";
 import * as OwnerWorkLoop from "./OwnerWorkLoop.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -525,6 +526,67 @@ describe("held attachment retention", () => {
       heldPendingAttachmentIds(ok(withdrawRequest(b.state, id("b"))).state),
       [],
     );
+  });
+});
+
+describe("claimed source retention across restart", () => {
+  it("keeps a claimed upload through cancel and an aged restart sweep until sent", () => {
+    const pending = "pending-00000000-0000-4000-8000-000000000006";
+    const attachmentsDir = NodeFS.mkdtempSync(
+      NodePath.join(NodeOS.tmpdir(), "t3code-owner-claim-held-"),
+    );
+    try {
+      const uploadedAt = 1_800_000_000_000;
+      const uploadPath = NodePath.join(attachmentsDir, `${pending}.png`);
+      NodeFS.writeFileSync(uploadPath, Buffer.from("pixels"));
+      NodeFS.utimesSync(uploadPath, uploadedAt / 1000, uploadedAt / 1000);
+      const persist = (state: OwnerWorkState) =>
+        writeHeldPendingAttachments({
+          attachmentsDir,
+          key: `owner-work:${OWNER}`,
+          attachmentIds: heldPendingAttachmentIds(state),
+        });
+
+      const a = ok(recordRequest(empty, { ...request("a"), source: source("a") }));
+      const b = ok(
+        recordRequest(delivered(a.state), {
+          ...request("b"),
+          source: { ...source("b"), envelope: JSON.stringify({ attachments: [{ id: pending }] }) },
+        }),
+      );
+      const done = ok(
+        taskCompleted(b.state, { itemId: id("a"), actor: owner, evidence: "x", ...viaRun("a") }),
+      );
+      const claimed = ok(claimDispatch(done.state, done.next!.id));
+      const cancelled = ok(
+        holdTask(claimed.state, { itemId: id("b"), actor: user, action: "cancel" }),
+      );
+      assert.strictEqual(status(cancelled.state, "b"), "cancelled");
+      assert.deepStrictEqual(heldPendingAttachmentIds(cancelled.state), [pending]);
+      persist(cancelled.state);
+
+      // Restart more than a day later: the startup sweep runs before the loop recovers the claim.
+      const later = uploadedAt + 25 * 60 * 60 * 1000;
+      assert.deepStrictEqual(sweepStalePendingAttachments({ attachmentsDir, nowMs: later }), {
+        deleted: 0,
+      });
+      assert.isTrue(NodeFS.existsSync(uploadPath));
+
+      // Recovery sends the claim; the durable sent transition releases the upload.
+      const sent = ok(dispatchSent(cancelled.state, done.next!.id));
+      assert.deepStrictEqual(heldPendingAttachmentIds(sent.state), []);
+      // A failed claim that a hold superseded is released too.
+      assert.deepStrictEqual(
+        heldPendingAttachmentIds(ok(releaseClaim(cancelled.state, done.next!.id)).state),
+        [],
+      );
+      persist(sent.state);
+      assert.deepStrictEqual(sweepStalePendingAttachments({ attachmentsDir, nowMs: later }), {
+        deleted: 1,
+      });
+    } finally {
+      NodeFS.rmSync(attachmentsDir, { recursive: true, force: true });
+    }
   });
 });
 
