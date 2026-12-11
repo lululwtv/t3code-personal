@@ -272,7 +272,7 @@ const make = Effect.gen(function* () {
     }),
     pendingDispatches: Effect.fn("OwnerWorkStore.pendingDispatches")(function* () {
       const rows = yield* sql<DispatchRow>`
-        SELECT * FROM owner_work_dispatches WHERE status = 'pending'
+        SELECT * FROM owner_work_dispatches WHERE status IN ('pending', 'claimed')
       `.pipe(
         Effect.mapError(
           (cause) => new PersistenceSqlError({ operation: "pendingOwnerWorkDispatches", cause }),

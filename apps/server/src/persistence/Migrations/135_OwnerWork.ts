@@ -50,6 +50,6 @@ export default Effect.gen(function* () {
   yield* sql`
     CREATE INDEX IF NOT EXISTS idx_owner_work_dispatches_pending
       ON owner_work_dispatches(owner_thread_id)
-      WHERE status = 'pending'
+      WHERE status IN ('pending', 'claimed')
   `;
 });

@@ -17,7 +17,9 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
@@ -1227,6 +1229,102 @@ describe("owner work through MCP ingress and dispatch", () => {
       }),
     ),
   );
+  it.live("holds a first send the user cancels while its retention is awaited", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        const attachmentsDir = NodePath.join(NodePath.dirname(dbPath), "attachments");
+        NodeFS.mkdirSync(attachmentsDir);
+        const reached = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let armed = false;
+        // A barrier inside admission's awaited retention, after the admission snapshot committed.
+        const gatedStore = Layer.effect(
+          OwnerWorkStore.OwnerWorkStore,
+          Effect.map(OwnerWorkStore.OwnerWorkStore, (store) =>
+            OwnerWorkStore.OwnerWorkStore.of({
+              ...store,
+              load: (ownerThreadId) =>
+                armed
+                  ? Effect.sync(() => {
+                      armed = false;
+                    }).pipe(
+                      Effect.andThen(Deferred.succeed(reached, undefined)),
+                      Effect.andThen(Deferred.await(release)),
+                      Effect.andThen(store.load(ownerThreadId)),
+                    )
+                  : store.load(ownerThreadId),
+            }),
+          ),
+        ).pipe(
+          Layer.provideMerge(
+            OwnerWorkStore.layer.pipe(
+              Layer.provide(SqlitePersistence.layerFromPath(dbPath)),
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        );
+        const layer = OwnerWorkLoop.layerService.pipe(
+          Layer.provideMerge(gatedStore),
+          Layer.provideMerge(
+            Layer.mergeAll(
+              fixture.threads,
+              fixture.orchestrator,
+              fixture.projections,
+              Layer.mock(ServerConfig.ServerConfig)({ attachmentsDir } as never),
+            ),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const loop = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          const command = {
+            type: "message.dispatch",
+            commandId: "command:r1",
+            threadId: OWNER,
+            messageId: "r1",
+            text: "Rotate the keys",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+            dispatchMode: { type: "queue_after_active" },
+          } as never;
+          const sent: Array<string> = [];
+          armed = true;
+          const fiber = yield* Effect.forkChild(
+            OwnerWorkIngress.withUserIngress(
+              loop,
+              threads,
+              command,
+              (owned) =>
+                Effect.sync(() => sent.push("r1")).pipe(
+                  Effect.andThen(threads.dispatch(owned)),
+                  Effect.as("dispatched"),
+                ),
+              () => "controlled",
+            ),
+          );
+          yield* Deferred.await(reached);
+          // The user's cancel commits while admission still awaits its retention write.
+          const cancelled = yield* (yield* OwnerWorkLoop.OwnerWorkLoop).control({
+            ownerThreadId: OWNER,
+            ref: workItemId(OWNER, "r1"),
+            action: "cancel",
+          });
+          assert.isTrue(cancelled.ok);
+          yield* Deferred.succeed(release, undefined);
+          assert.strictEqual(yield* Fiber.join(fiber), "controlled");
+          assert.deepStrictEqual(sent, []);
+          assert.isFalse(fixture.accepted.includes("command:r1"));
+          assert.strictEqual(yield* statusOf(OWNER, workItemId(OWNER, "r1")), "cancelled");
+          // Recovery has nothing to start: the cancelled reservation was never claimed.
+          const store = yield* OwnerWorkStore.OwnerWorkStore;
+          assert.deepStrictEqual(yield* store.pendingDispatches(), []);
+        }).pipe(Effect.provide(layer));
+      }),
+    ),
+  );
+
   it.live("holds replays of a reservation that A's live run has not yet delivered", () =>
     withTempDb((dbPath) =>
       Effect.gen(function* () {

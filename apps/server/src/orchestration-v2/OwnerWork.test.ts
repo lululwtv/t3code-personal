@@ -12,11 +12,13 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
   acceptedCompletion,
   blockTask,
+  claimDispatch,
   dependencyResolved,
   dispatchSent,
   holdTask,
   ownerWorkCheckpoint,
   recordRequest,
+  releaseClaim,
   responseSettled,
   taskCompleted,
   turnEnded,
@@ -436,6 +438,40 @@ describe("OwnerWork transitions", () => {
       holdTask(cancelled.state, { itemId: id("b"), actor: user, action: "resume" }),
     );
     assert.strictEqual(restart.next?.id, `${id("b")}#1`);
+  });
+
+  it("linearizes a hold against the dispatch claim", () => {
+    const a = ok(recordRequest(empty, { ...request("a"), source: source("a") }));
+    const reservation = a.next!.id;
+    // A cancel committed before the claim refuses it: the send never starts.
+    const cancelled = ok(holdTask(a.state, { itemId: id("a"), actor: user, action: "cancel" }));
+    assert.deepStrictEqual(claimDispatch(cancelled.state, reservation), {
+      ok: false,
+      reason: "held",
+    });
+    const paused = ok(holdTask(a.state, { itemId: id("a"), actor: user, action: "pause" }));
+    assert.isFalse(claimDispatch(paused.state, reservation).ok);
+    // A claim committed first survives a later cancel and is acknowledged once sent.
+    const claimed = ok(claimDispatch(a.state, reservation));
+    assert.strictEqual(claimed.next?.status, "claimed");
+    assert.isTrue(ok(claimDispatch(claimed.state, reservation)).duplicate);
+    const late = ok(holdTask(claimed.state, { itemId: id("a"), actor: user, action: "cancel" }));
+    assert.strictEqual(late.state.dispatches[0]?.status, "claimed");
+    assert.strictEqual(ok(dispatchSent(late.state, reservation)).state.dispatches[0]?.status, "sent");
+    // A failed claimed send returns to pending while its revision runs, else it is cancelled.
+    assert.strictEqual(
+      ok(releaseClaim(claimed.state, reservation)).state.dispatches[0]?.status,
+      "pending",
+    );
+    assert.strictEqual(
+      ok(releaseClaim(late.state, reservation)).state.dispatches[0]?.status,
+      "cancelled",
+    );
+    // A failed admitting send withdraws its claim too.
+    assert.strictEqual(
+      ok(withdrawRequest(claimed.state, id("a"))).state.dispatches[0]?.status,
+      "withdrawn",
+    );
   });
 
   it("withdraws an admission whose send failed", () => {

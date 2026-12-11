@@ -27,7 +27,9 @@ import {
   currentItem,
   MIN_EVIDENCE_LENGTH,
   responseSettled,
+  claimDispatch,
   dispatchSent,
+  releaseClaim,
   holdTask,
   isOpen,
   isWithdrawn,
@@ -462,10 +464,18 @@ const make = Effect.gen(function* () {
       const ownerThreadId = ThreadId.make(dispatch.ownerThreadId);
       const shell = yield* threads.getThreadShell(ownerThreadId);
       if (shell === null || shell.archivedAt !== null || shell.deletedAt !== null) return false;
-      const state = yield* store.load(dispatch.ownerThreadId);
-      const current = state.dispatches.find((entry) => entry.id === dispatch.id);
-      if (current?.status !== "pending") return false;
-      yield* send(current, state, shell).pipe(Effect.retry(DELIVERY_RETRY));
+      // The claim commits in one transaction with the user's holds: a hold that committed first
+      // refuses it, so the send never starts; the snapshot it returns is the one sent.
+      const claimed = yield* store.apply(dispatch.ownerThreadId, (state) =>
+        claimDispatch(state, dispatch.id),
+      );
+      if (!claimed.ok || claimed.next === null) return false;
+      yield* send(claimed.next, claimed.state, shell).pipe(
+        Effect.retry(DELIVERY_RETRY),
+        Effect.tapError(() =>
+          store.apply(dispatch.ownerThreadId, (latest) => releaseClaim(latest, dispatch.id)),
+        ),
+      );
       yield* store.apply(dispatch.ownerThreadId, (latest) => dispatchSent(latest, dispatch.id));
       yield* retain(dispatch.ownerThreadId);
       return true;
@@ -480,6 +490,18 @@ const make = Effect.gen(function* () {
         ),
       ),
   );
+
+  /**
+   * The admitting send's commit point, taken after every awaited step of admission (retention
+   * included): a cancel or pause that committed in the meantime refuses it, and the send is held.
+   */
+  const claimStart = (ownerThreadId: string, dispatchId: string) =>
+    store
+      .apply(ownerThreadId, (state) => claimDispatch(state, dispatchId))
+      .pipe(
+        Effect.map((claimed) => claimed.ok),
+        Effect.mapError(toLoopError),
+      );
 
   const deliverNext = (result: WorkResult) =>
     result.ok && result.next !== null && result.next.status === "pending"
@@ -638,6 +660,9 @@ const make = Effect.gen(function* () {
         item.source?.commandId === input.commandId &&
         item.source.envelope === input.envelope
       ) {
+        if (!(yield* claimStart(input.ownerThreadId, initial.id))) {
+          return { ownerThreadId: input.ownerThreadId, itemId, startDispatchId: null, queued: true };
+        }
         return {
           ownerThreadId: input.ownerThreadId,
           itemId,
@@ -650,6 +675,9 @@ const make = Effect.gen(function* () {
       }
       // Initial admission: it starts directly only when it is the first open work.
       const startDispatch = result.next?.kind === "source" ? result.next : null;
+      if (startDispatch !== null && !(yield* claimStart(input.ownerThreadId, startDispatch.id))) {
+        return { ownerThreadId: input.ownerThreadId, itemId, startDispatchId: null, queued: true };
+      }
       return {
         ownerThreadId: input.ownerThreadId,
         itemId,
