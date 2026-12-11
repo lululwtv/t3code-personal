@@ -3,6 +3,9 @@
  * (`ENG-123`). A workflow state is closed when its type is `completed` or `canceled`, so closing
  * picks the team's first state of that type, as Linear's own "Done" and "Canceled" do.
  */
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- A create's issue id is derived synchronously.
+import * as NodeCrypto from "node:crypto";
+
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
@@ -69,6 +72,13 @@ const VIEWER_PERMISSIONS: IssueViewerPermissions = {
 };
 
 const COMMENTS_PAGE = 50;
+
+/** The same UUID v4-shaped issue id for every retry of one logical create. */
+export const issueIdFor = (idempotencyKey: string) => {
+  const hex = NodeCrypto.createHash("sha256").update(idempotencyKey).digest("hex");
+  const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+};
 const CLOSED_STATE_TYPES = ["completed", "canceled", "duplicate"];
 /** The order Linear lists a workflow in; within a type, its own `position` decides. */
 const STATE_TYPE_ORDER = [
@@ -363,6 +373,17 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, LinearApi.Lin
       return issue;
     });
 
+    /** Exactly these member ids, never a name: a display name or email can move to someone else. */
+    const exactMember = (scope: LinearApi.LinearTeamScope, ids: ReadonlyArray<string>) => {
+      const [first, ...rest] = ids;
+      if (first === undefined) return Effect.succeed(null);
+      if (rest.length > 0)
+        return Effect.fail(failed("create", "A Linear issue has one assignee at most."));
+      return scope.team.members.nodes.some((user) => user.id === first)
+        ? Effect.succeed(first)
+        : Effect.fail(failed("create", `Member ${first} is not in this Linear team.`));
+    };
+
     const requireTeam = (operation: string, scope: string) =>
       linear.getTeam(scope.trim().toUpperCase()).pipe(
         Effect.filterOrFail(
@@ -396,12 +417,18 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, LinearApi.Lin
       if (first === undefined) return Effect.succeed(null);
       if (rest.length > 0)
         return Effect.fail(failed(operation, "A Linear issue has one assignee at most."));
-      const member = scope.team.members.nodes.find(
+      const members = scope.team.members.nodes;
+      // An exact id wins; a name or email must name one member, since display names repeat.
+      const named = members.filter(
         (user) =>
-          user.id === first ||
           user.email?.toLowerCase() === first.toLowerCase() ||
           user.displayName?.toLowerCase() === first.toLowerCase(),
       );
+      const member = members.find((user) => user.id === first) ?? named[0];
+      if (member !== undefined && member.id !== first && named.length > 1)
+        return Effect.fail(
+          failed(operation, `"${first}" names more than one Linear member; assign by id.`),
+        );
       return member === undefined
         ? Effect.fail(failed(operation, `"${first}" is not a member of this Linear team.`))
         : Effect.succeed(member.id);
@@ -415,6 +442,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, LinearApi.Lin
     const api: StandaloneIssueTrackerApi = {
       kind: LinearApi.KIND,
       capabilities: CAPABILITIES,
+      verifiesExpected: true,
       standalone: DESCRIPTOR,
       parseIssueUrl: parseLinearIssueUrl,
 
@@ -520,6 +548,12 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, LinearApi.Lin
             : null,
           events: toEvents(issue.history.nodes),
           linkedPullRequests: toLinkedPullRequests(issue.attachments.nodes),
+          // The team's id, never its key or name, which an admin can change.
+          identity: {
+            scopeId: issue.team.id,
+            issueId: issue.id,
+            assigneeIds: issue.assignee === null ? [] : [issue.assignee.id],
+          },
         };
       }),
 
@@ -540,15 +574,39 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, LinearApi.Lin
       }),
 
       create: Effect.fn("LinearIssueTracker.create")(function* (input) {
+        const exact = input.scopeId !== undefined || input.assigneeIds !== undefined;
+        if (
+          exact &&
+          (input.scopeId === undefined ||
+            input.assigneeIds === undefined ||
+            input.assigneeIds.length !== input.assignees.length)
+        ) {
+          return yield* failed(
+            "create",
+            "A create by stable id needs the team id and an id for every assignee.",
+          );
+        }
         const scope = yield* requireTeam("create", input.scope);
+        // A team key can be renamed and reused: the key must still name the expected team.
+        if (input.scopeId !== undefined && scope.team.id !== input.scopeId) {
+          return yield* failed(
+            "create",
+            `Linear team ${input.scope} is no longer the team this task was linked to.`,
+          );
+        }
         const labels = yield* labelIds("create", scope, input.labels);
-        const assignee = yield* assigneeId("create", scope, input.assignees);
+        const assignee =
+          input.assigneeIds === undefined
+            ? yield* assigneeId("create", scope, input.assignees)
+            : yield* exactMember(scope, input.assigneeIds);
         const created = yield* linear.createIssue({
           teamId: scope.team.id,
           title: input.title,
           description: input.body,
           labelIds: labels,
           ...(assignee === null ? {} : { assigneeId: assignee }),
+          // Linear refuses a second issue with the same id, so a retried create cannot duplicate.
+          ...(input.idempotencyKey === undefined ? {} : { id: issueIdFor(input.idempotencyKey) }),
         });
         return { key: created.identifier, displayKey: created.identifier, url: created.url };
       }),
@@ -577,12 +635,30 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, LinearApi.Lin
       }),
 
       setState: Effect.fn("LinearIssueTracker.setState")(function* (input) {
-        const { identifier } = yield* requireTeamIssue("setState", input);
+        const { identifier, id, team, description } = yield* requireTeamIssue("setState", input);
+        const expected = input.expected;
+        // An identifier follows its issue to another team; only stable ids prove it is the same one.
+        if (
+          expected !== undefined &&
+          (id !== expected.issueId ||
+            team.id !== expected.scopeId ||
+            (expected.marker !== undefined && !(description ?? "").includes(expected.marker)))
+        )
+          return yield* failed(
+            "setState",
+            `${identifier} is no longer the expected issue in the expected team; nothing is written.`,
+          );
         const scope = yield* requireTeam("setState", input.scope);
+        if (expected !== undefined && scope.team.id !== expected.scopeId)
+          return yield* failed(
+            "setState",
+            `Linear team ${input.scope} is no longer the expected team.`,
+          );
         const wanted = scope.team.states.nodes.find((state) => state.name === input.state);
         if (wanted === undefined)
           return yield* failed("setState", `This team's workflow has no "${input.state}" state.`);
-        yield* linear.updateIssue(identifier, { stateId: wanted.id });
+        // An exact write names the verified issue by id; the identifier could have moved.
+        yield* linear.updateIssue(expected === undefined ? identifier : id, { stateId: wanted.id });
       }),
 
       setReaction: Effect.fn("LinearIssueTracker.setReaction")(function* (input) {
@@ -635,12 +711,17 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, LinearApi.Lin
       listCandidates: (input) =>
         requireTeam("listCandidates", input.scope).pipe(
           Effect.map((scope) => ({
+            scopeId: scope.team.id,
             labels: [...scope.team.labels.nodes, ...scope.workspaceLabels].map((label) => ({
               name: label.name,
               color: label.color,
               description: label.description ?? null,
             })),
-            assignees: scope.team.members.nodes.map((user) => ({ ...toActor(user), id: user.id })),
+            assignees: scope.team.members.nodes.map((user) => ({
+              ...toActor(user),
+              id: user.id,
+              accountId: user.id,
+            })),
             truncated: scope.truncated,
           })),
         ),

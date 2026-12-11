@@ -16,6 +16,7 @@ import {
   type IssueTrackerApi,
 } from "@t3tools/source-control-core/server/IssueTracker";
 
+import { normalizeHost } from "@t3tools/source-control-core/server/pullRequestUtils";
 import * as GitHubRest from "./GitHubRest.ts";
 import { readIssueTemplates } from "./gitHubIssueTemplates.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
@@ -193,6 +194,97 @@ export const make = Effect.gen(function* () {
     ) =>
       effect.pipe(GitHubGraphQlClient.call({ host, operation }), Effect.mapError(fail(operation)));
 
+  // Node ids are case-sensitive and compared exactly.
+  const sameIds = (wanted: ReadonlyArray<string>, applied: ReadonlyArray<string>) =>
+    new Set(wanted).size === new Set(applied).size && wanted.every((id) => applied.includes(id));
+
+  // Exact create for server-owned writes: repository, assignees and labels by node id, so a
+  // renamed repository or a login claimed by someone else can never receive the ticket.
+  const createByIds = Effect.fn("GitHubIssueTracker.createByIds")(function* (input: {
+    readonly host: string;
+    readonly title: string;
+    readonly body: string;
+    readonly labels: ReadonlyArray<string>;
+    readonly assignees: ReadonlyArray<string>;
+    readonly scopeId?: string | undefined;
+    readonly assigneeIds?: ReadonlyArray<string> | undefined;
+  }) {
+    const { scopeId: repositoryId, assigneeIds } = input;
+    if (
+      repositoryId === undefined ||
+      assigneeIds === undefined ||
+      assigneeIds.length !== input.assignees.length
+    ) {
+      return yield* invalid(
+        "create",
+        "A create by stable id needs the repository id and an id for every assignee.",
+      );
+    }
+    let labelIds: Array<string> = [];
+    if (input.labels.length > 0) {
+      const { node } = yield* client
+        .RepositoryLabelIds({ repositoryId })
+        .pipe(graphql(input.host, "create"));
+      if (node?.__typename !== "Repository" || node.id !== repositoryId || node.labels == null) {
+        return yield* notFound("create");
+      }
+      const labels = node.labels;
+      const byName = new Map(
+        (labels.nodes ?? []).flatMap((label) => (label === null ? [] : [[label.name, label.id]])),
+      );
+      const missing = input.labels.filter((name) => !byName.has(name));
+      if (missing.length > 0) {
+        return yield* invalid(
+          "create",
+          labels.pageInfo.hasNextPage
+            ? "GitHub did not return every repository label; nothing is created."
+            : `This repository has no label ${missing.map((name) => `"${name}"`).join(", ")}.`,
+        );
+      }
+      labelIds = input.labels.map((name) => byName.get(name)!);
+    }
+    // One logical create runs under exactly one credential. Unpinned, a partial answer with a
+    // nested NOT_FOUND/FORBIDDEN would hand the mutation to the next credential and create twice.
+    const host = normalizeHost(input.host);
+    const held = yield* api.credential(host, { personal: true }).pipe(
+      Effect.catch(() => api.credential(host)),
+      Effect.mapError(fail("create")),
+    );
+    const { createIssue } = yield* client
+      .CreateIssueByIds({
+        repositoryId,
+        title: input.title,
+        body: input.body,
+        assigneeIds: [...assigneeIds],
+        labelIds,
+      })
+      .pipe(
+        graphql(host, "create"),
+        Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
+          host,
+          token: held.token,
+          credentialFingerprint: held.fingerprint,
+          ...(held.source === undefined ? {} : { source: held.source }),
+        }),
+      );
+    const created = createIssue?.issue;
+    if (created == null) return yield* invalid("create", "GitHub returned no created issue.");
+    const appliedAssignees = (created.assignees.nodes ?? []).flatMap((node) => node?.id ?? []);
+    const appliedLabels = (created.labels?.nodes ?? []).flatMap((node) => node?.id ?? []);
+    // Without triage access GitHub drops labels and assignees and still answers with success.
+    if (
+      created.repository.id !== repositoryId ||
+      !sameIds(assigneeIds, appliedAssignees) ||
+      !sameIds(labelIds, appliedLabels)
+    ) {
+      return yield* invalid(
+        "create",
+        `GitHub created #${created.number} without the requested repository, labels or assignees. Changing them needs triage access to the repository.`,
+      );
+    }
+    return { key: String(created.number), displayKey: `#${created.number}`, url: created.url };
+  });
+
   const verifiedIssue = Effect.fn("GitHubIssueTracker.verifiedIssue")(function* (
     input: { readonly host: string; readonly scope: string; readonly key: string },
     operation: string,
@@ -206,6 +298,27 @@ export const make = Effect.gen(function* () {
     const found = result.repository?.issue;
     if (found == null) return yield* notFound(operation);
     return { ...target, id: found.id, state: found.state, stateReason: found.stateReason };
+  });
+
+  /** Runs one exact write under exactly one held credential, so it never retries on another. */
+  const pinned = Effect.fn("GitHubIssueTracker.pinned")(function* (
+    inputHost: string,
+    operation: string,
+  ) {
+    const host = normalizeHost(inputHost);
+    const held = yield* api.credential(host, { personal: true }).pipe(
+      Effect.catch(() => api.credential(host)),
+      Effect.mapError(fail(operation)),
+    );
+    return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
+          host,
+          token: held.token,
+          credentialFingerprint: held.fingerprint,
+          ...(held.source === undefined ? {} : { source: held.source }),
+        }),
+      );
   });
 
   /** The repository's statuses and the issue's, or null on a host without them. */
@@ -235,6 +348,7 @@ export const make = Effect.gen(function* () {
   return {
     kind: KIND,
     capabilities: CAPABILITIES,
+    verifiesExpected: true,
 
     getViewer: (input) =>
       client.IssueViewer({}).pipe(
@@ -287,6 +401,7 @@ export const make = Effect.gen(function* () {
       const seen = new Set<string>();
       const moreLabels: IssueLabel[] = [];
       const moreAssignees: IssueActor[] = [];
+      const assigneeIds = (raw.assignees?.nodes ?? []).flatMap((node) => node?.id ?? []);
       const allClosing = [...(closing?.nodes ?? [])];
       while (
         labels?.pageInfo.hasNextPage === true ||
@@ -344,6 +459,7 @@ export const make = Effect.gen(function* () {
             return yield* invalid("getIssue", "GitHub did not return complete issue assignees.");
           }
           assignees = next.assignees;
+          assigneeIds.push(...(next.assignees.nodes ?? []).flatMap((node) => node?.id ?? []));
           moreAssignees.push(
             ...(next.assignees.nodes ?? []).flatMap((node) =>
               node === null
@@ -384,6 +500,7 @@ export const make = Effect.gen(function* () {
         ...detail,
         labels: [...detail.labels, ...moreLabels],
         assignees: [...detail.assignees, ...moreAssignees],
+        identity: { scopeId: repository.id, issueId: raw.id, assigneeIds },
       };
     }),
 
@@ -412,42 +529,44 @@ export const make = Effect.gen(function* () {
       ),
 
     create: (input) =>
-      repository(input.scope, "create").pipe(
-        Effect.flatMap(({ owner, name }) =>
-          api
-            .rest({
-              host: input.host,
-              operation: "create",
-              method: "POST",
-              path: `repos/${owner}/${name}/issues`,
-              body: {
-                title: input.title,
-                body: input.body,
-                labels: input.labels,
-                assignees: input.assignees,
-              },
-            })
-            .pipe(Effect.mapError(fail("create"))),
-        ),
-        Effect.flatMap((response) => {
-          const decoded = decodeCreatedIssueJson(response.body);
-          return Result.isSuccess(decoded)
-            ? Effect.succeed({
-                key: String(decoded.success.number),
-                displayKey: `#${decoded.success.number}`,
-                url: decoded.success.url,
-              })
-            : Effect.fail(
-                new IssueTrackerError({
-                  tracker: KIND,
+      input.scopeId !== undefined || input.assigneeIds !== undefined
+        ? createByIds(input)
+        : repository(input.scope, "create").pipe(
+            Effect.flatMap(({ owner, name }) =>
+              api
+                .rest({
+                  host: input.host,
                   operation: "create",
-                  reason: "failed",
-                  detail: "GitHub returned an unreadable create response.",
-                  cause: decoded.failure,
-                }),
-              );
-        }),
-      ),
+                  method: "POST",
+                  path: `repos/${owner}/${name}/issues`,
+                  body: {
+                    title: input.title,
+                    body: input.body,
+                    labels: input.labels,
+                    assignees: input.assignees,
+                  },
+                })
+                .pipe(Effect.mapError(fail("create"))),
+            ),
+            Effect.flatMap((response) => {
+              const decoded = decodeCreatedIssueJson(response.body);
+              return Result.isSuccess(decoded)
+                ? Effect.succeed({
+                    key: String(decoded.success.number),
+                    displayKey: `#${decoded.success.number}`,
+                    url: decoded.success.url,
+                  })
+                : Effect.fail(
+                    new IssueTrackerError({
+                      tracker: KIND,
+                      operation: "create",
+                      reason: "failed",
+                      detail: "GitHub returned an unreadable create response.",
+                      cause: decoded.failure,
+                    }),
+                  );
+            }),
+          ),
 
     comment: (input) =>
       verifiedIssue(input, "comment").pipe(
@@ -499,6 +618,26 @@ export const make = Effect.gen(function* () {
         input,
         "setState",
       );
+      const expected = input.expected;
+      // A transferred issue keeps no number, and a recreated repository reuses its name.
+      const current =
+        expected === undefined
+          ? undefined
+          : (yield* client
+              .IssueWriteIdentity({ owner, name, number })
+              .pipe(graphql(input.host, "setState"))).repository;
+      if (
+        expected !== undefined &&
+        (current?.issue?.id !== expected.issueId ||
+          id !== expected.issueId ||
+          current.id !== expected.scopeId ||
+          (expected.marker !== undefined && !current.issue.body.includes(expected.marker)))
+      ) {
+        return yield* invalid(
+          "setState",
+          `#${number} is no longer the expected issue in the expected repository; nothing is written.`,
+        );
+      }
       const statuses = planningStatusesOf(
         (yield* issueStatuses(input, owner, name, number, "setState"))?.planningStatuses,
       );
@@ -508,7 +647,11 @@ export const make = Effect.gen(function* () {
       if (status !== undefined && status.category.key !== "duplicate") {
         return yield* client
           .SetIssueStatus({ issueId: id, statusId: status.id })
-          .pipe(graphql(input.host, "setState"), Effect.asVoid);
+          .pipe(
+            graphql(input.host, "setState"),
+            expected === undefined ? (effect) => effect : yield* pinned(input.host, "setState"),
+            Effect.asVoid,
+          );
       }
       if (status === undefined && statuses.length > 0) {
         return yield* invalid("setState", `This repository has no "${input.state}" issue status.`);
@@ -527,6 +670,28 @@ export const make = Effect.gen(function* () {
           "setState",
           "GitHub cannot change why a closed issue was closed. Reopen it, then close it again.",
         );
+      }
+      // An exact write goes to the verified node id, never back through owner/name/number.
+      if (expected !== undefined) {
+        const write = yield* pinned(input.host, "setState");
+        const result =
+          wanted.category === "closed"
+            ? (yield* client
+                .CloseIssueById({
+                  issueId: id,
+                  stateReason:
+                    reason === undefined
+                      ? null
+                      : (reason.toUpperCase() as "COMPLETED" | "NOT_PLANNED" | "DUPLICATE"),
+                })
+                .pipe(graphql(input.host, "setState"), write)).closeIssue?.issue
+            : (yield* client
+                .ReopenIssueById({ issueId: id })
+                .pipe(graphql(input.host, "setState"), write)).reopenIssue?.issue;
+        if (result?.id !== id) {
+          return yield* invalid("setState", "GitHub did not confirm the change to this issue.");
+        }
+        return;
       }
       yield* api
         .rest({
