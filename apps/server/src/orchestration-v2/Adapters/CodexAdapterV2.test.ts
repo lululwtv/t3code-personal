@@ -827,7 +827,10 @@ function codexReplayPreamble(input: {
 function withConfigReadBeforeTurnStart(
   entries: ReadonlyArray<CodexReplay.CodexAppServerReplayEntry>,
   threadName = CODEX_TEST_THREAD_TITLE,
+  // The production factory loads AUTO_INVOKED_SKILL_NAMES, listing skills before a new request.
+  listsSkills = false,
 ): Array<CodexReplay.CodexAppServerReplayEntry> {
+  const skillListedThreads = new Set<unknown>();
   const result: Array<CodexReplay.CodexAppServerReplayEntry> = [];
   let offset = 0;
   let clientIds = new Map<number, number>();
@@ -872,6 +875,10 @@ function withConfigReadBeforeTurnStart(
           namedThreads.add(params.threadId);
           exchanges.push(["thread/name/set", { threadId: params.threadId, name: threadName }, {}]);
         }
+        if (listsSkills && !skillListedThreads.has(params.threadId)) {
+          skillListedThreads.add(params.threadId);
+          exchanges.push(["skills/list", { cwds: [params.cwd] }, { data: [] }]);
+        }
         exchanges.push([
           "config/read",
           { cwd: params.cwd, includeLayers: false },
@@ -912,8 +919,12 @@ function withConfigReadBeforeTurnStart(
 function withConfigReads(
   transcript: CodexReplay.CodexAppServerReplayTranscript,
   threadName?: string,
+  listsSkills?: boolean,
 ): CodexReplay.CodexAppServerReplayTranscript {
-  return { ...transcript, entries: withConfigReadBeforeTurnStart(transcript.entries, threadName) };
+  return {
+    ...transcript,
+    entries: withConfigReadBeforeTurnStart(transcript.entries, threadName, listsSkills),
+  };
 }
 
 function makeCodexReplayTranscript(input: {
@@ -1519,6 +1530,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
     onNotification: (method: string) => Effect.Effect<void> = () => Effect.void,
     models?: CodexAdapterV2.CodexAdapterV2Options["models"],
+    autoInvokedSkills?: ReadonlyArray<string>,
   ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -1583,6 +1595,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         clientFactory,
         ...(onUsageLimits ? { onUsageLimits } : {}),
         ...(models ? { models } : {}),
+        ...(autoInvokedSkills ? { autoInvokedSkills } : {}),
         digest: yield* Digest.Digest,
         fileSystem,
         idAllocator,
@@ -2271,6 +2284,213 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             options: [{ id: "serviceTier", value: "fast" }],
           },
           message: { ...turnInput.message, text: "Hurry up." },
+        });
+        yield* harness.firstTerminal;
+        assert.equal(harness.terminalEvents()[0]?.status, "completed");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect.each([
+    { key: "user", createdBy: "user", owner: true, listing: "ok", prompt: "Work." },
+    // A root file such as `/README.md` is ordinary text, not a command.
+    {
+      key: "root-file",
+      createdBy: "user",
+      owner: true,
+      listing: "ok",
+      prompt: "/README.md fix it",
+    },
+    // A failed lookup fails open: the turn and steer go ahead without skills.
+    { key: "failed-lookup", createdBy: "user", owner: true, listing: "error", prompt: "Work." },
+    { key: "agent", createdBy: "agent", owner: true, listing: "none", prompt: "Work." },
+    // No server-verified ownership (guest, shared, linked or delegated): no lookup, no skills.
+    { key: "not-owner", createdBy: "user", owner: false, listing: "none", prompt: "Work." },
+  ] as const)(
+    "sends installed user skills once as native items on a turn and steer: $key",
+    ({ key, createdBy, owner, listing: lookup, prompt }) =>
+      Effect.gen(function* () {
+        const nativeThreadId = `auto-skills-thread-${key}`;
+        const nativeTurnId = `auto-skills-turn-${key}`;
+        const fromUser = lookup !== "none";
+        const items = lookup === "ok";
+        const skillItems = [
+          { type: "skill", name: "swe", path: "/home/me/.agents/skills/swe/SKILL.md" },
+          { type: "skill", name: "delegate", path: "/home/me/.agents/skills/delegate/SKILL.md" },
+        ];
+        const listing = (id: number): Array<CodexReplay.CodexAppServerReplayEntry> =>
+          fromUser
+            ? [
+                {
+                  type: "expect_outbound",
+                  label: "skills/list",
+                  frame: { id, method: "skills/list", params: { cwds: ["/workspace"] } },
+                },
+                {
+                  type: "emit_inbound",
+                  label: "skills/list",
+                  frame: !items
+                    ? { id, error: { code: -32603, message: "synthetic lookup failure" } }
+                    : {
+                        id,
+                        result: {
+                          data: [
+                            {
+                              cwd: "/workspace",
+                              errors: [],
+                              skills: [
+                                ...skillItems.map(({ name, path }) => ({
+                                  name,
+                                  description: "synthetic",
+                                  path,
+                                  scope: "user",
+                                  enabled: true,
+                                })),
+                                {
+                                  name: "other",
+                                  description: "synthetic",
+                                  path: "/home/me/.agents/skills/other/SKILL.md",
+                                  scope: "user",
+                                  enabled: true,
+                                },
+                              ],
+                            },
+                          ],
+                        },
+                      },
+                },
+              ]
+            : [];
+        const preamble = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt });
+        const turnStart = preamble.findIndex(
+          (entry) => entry.type === "expect_outbound" && entry.label === "turn/start",
+        );
+        const offset = fromUser ? 2 : 1;
+        const shift = (entry: CodexReplay.CodexAppServerReplayEntry) =>
+          entry.type !== "runtime_exit" &&
+          Predicate.isObject(entry.frame) &&
+          typeof entry.frame.id === "number" &&
+          entry.frame.id >= 3
+            ? { ...entry, frame: { ...entry.frame, id: entry.frame.id + offset } }
+            : entry;
+        const withSkills = (entry: CodexReplay.CodexAppServerReplayEntry) =>
+          items &&
+          entry.type === "expect_outbound" &&
+          entry.label === "turn/start" &&
+          Predicate.isObject(entry.frame) &&
+          Predicate.isObject(entry.frame.params)
+            ? {
+                ...entry,
+                frame: {
+                  ...entry.frame,
+                  params: {
+                    ...entry.frame.params,
+                    input: [{ type: "text", text: prompt }, ...skillItems],
+                  },
+                },
+              }
+            : entry;
+        const steerId = 4 + offset + (fromUser ? 1 : 0);
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: `auto-skills-${key}`,
+            entries: [
+              ...preamble.slice(0, turnStart),
+              {
+                type: "expect_outbound",
+                label: "thread/name/set",
+                frame: {
+                  id: 3,
+                  method: "thread/name/set",
+                  params: { threadId: nativeThreadId, name: CODEX_TEST_THREAD_TITLE },
+                },
+              },
+              { type: "emit_inbound", label: "thread/name/set", frame: { id: 3, result: {} } },
+              ...listing(4),
+              ...preamble.slice(turnStart).map(shift).map(withSkills),
+              ...listing(steerId - 1),
+              {
+                type: "expect_outbound",
+                label: "turn/steer",
+                frame: {
+                  id: steerId,
+                  method: "turn/steer",
+                  params: {
+                    threadId: nativeThreadId,
+                    clientUserMessageId: `message-auto-skills-${key}`,
+                    expectedTurnId: nativeTurnId,
+                    input: [
+                      { type: "text", text: "Also check the tests." },
+                      ...(items ? skillItems : []),
+                    ],
+                  },
+                },
+              },
+              { type: "emit_inbound", frame: { id: steerId, result: { turnId: nativeTurnId } } },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          ["swe", "delegate", "missing"],
+        );
+        const created = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(`auto-skills-${key}`),
+          text: prompt,
+        });
+        const turnInput = {
+          ...created,
+          ...(owner ? { ownerSkills: true as const } : {}),
+          message: { ...created.message, createdBy },
+        };
+        yield* harness.runtime.startTurn(turnInput);
+        yield* harness.until(() =>
+          harness.events.some(
+            (event) =>
+              event.type === "provider_turn.updated" &&
+              event.providerTurn.nativeTurnRef?.nativeId === nativeTurnId,
+          ),
+        );
+        const providerTurnId = harness.events.flatMap((event) =>
+          event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+        )[0];
+        assert.isDefined(providerTurnId);
+        if (providerTurnId === undefined) return;
+        yield* harness.runtime.steerTurn({
+          ...turnInput,
+          providerTurnId,
+          message: {
+            ...turnInput.message,
+            messageId: MessageId.make(`message-auto-skills-${key}`),
+            text: "Also check the tests.",
+          },
         });
         yield* harness.firstTerminal;
         assert.equal(harness.terminalEvents()[0]?.status, "completed");
@@ -5559,7 +5779,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           )).replaceAll(yield* encodeStringJson("/workspace"), yield* encodeStringJson(cwd)),
         );
         const driver = yield* CodexReplay.makeReplayDriver(
-          withConfigReads(localTranscript, "Capacity retry"),
+          withConfigReads(localTranscript, "Capacity retry", true),
         );
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -7651,7 +7871,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ),
       );
       const replayDriver = yield* CodexReplay.makeReplayDriver(
-        withConfigReads(localTranscript, "Background stop"),
+        withConfigReads(localTranscript, "Background stop", true),
       );
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       assert.equal(
@@ -7858,7 +8078,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ProviderReplayHarness.layerWithRegistry(
             { name: "codex-background-stop-untracked", runtimePolicyOverride: { cwd } },
             CodexAdapterV2Testkit.layer({
-              transcript: withConfigReads(localTranscript, "Background stop untracked"),
+              transcript: withConfigReads(localTranscript, "Background stop untracked", true),
             }),
             { runEffectWorker: false },
           ),
