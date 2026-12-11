@@ -622,6 +622,7 @@ export const WS_METHODS = {
   deviceAction: "device.action",
 
   serverProbe: "server.probe",
+  roadmapList: "roadmap.list",
   serverGetConfig: "server.getConfig",
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
@@ -808,6 +809,38 @@ const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
     serverTime: Schema.optionalKey(IsoDateTime),
   }),
   error: EnvironmentAuthorizationError,
+});
+
+export const RoadmapItem = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  status: Schema.Literals([
+    "ready",
+    "active",
+    "blocked",
+    "paused",
+    "completed",
+    "cancelled",
+    "superseded",
+  ]),
+  waitsOn: Schema.NullOr(Schema.String),
+  threadId: Schema.NullOr(ThreadId),
+  ownerArchived: Schema.Boolean,
+  project: Schema.NullOr(Schema.Struct({ id: ProjectId, title: Schema.String })),
+  createdAt: Schema.NullOr(IsoDateTime),
+  updatedAt: Schema.NullOr(IsoDateTime),
+  ticket: Schema.NullOr(Schema.Struct({ key: Schema.String, url: Schema.NullOr(Schema.String) })),
+});
+export type RoadmapItem = typeof RoadmapItem.Type;
+
+export class RoadmapListError extends Schema.TaggedError<RoadmapListError>()("RoadmapListError", {
+  message: Schema.String,
+}) {}
+
+const WsRoadmapListRpc = Rpc.make(WS_METHODS.roadmapList, {
+  payload: Schema.Struct({}),
+  success: Schema.Array(RoadmapItem),
+  error: Schema.Union([RoadmapListError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
@@ -2728,6 +2761,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssueTrackersBindProjectRpc,
   WsGuestShareCreateRpc,
   WsServerProbeRpc,
+  WsRoadmapListRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
   WsToolsListRpc,

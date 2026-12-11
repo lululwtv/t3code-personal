@@ -1,0 +1,902 @@
+// @effect-diagnostics nodeBuiltinImport:off - the restart fixture needs a real temporary database file.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import {
+  acceptedCompletion,
+  blockTask,
+  claimDispatch,
+  dependencyResolved,
+  dispatchSent,
+  holdTask,
+  ownerWorkCheckpoint,
+  recordRequest,
+  releaseClaim,
+  responseSettled,
+  taskCompleted,
+  turnEnded,
+  withdrawRequest,
+  workItemId,
+  type CompletionRun,
+  type OwnerWorkState,
+  type WorkResult,
+} from "./OwnerWork.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import { heldPendingAttachmentIds } from "./OwnerWorkLoop.ts";
+import { sweepStalePendingAttachments, writeHeldPendingAttachments } from "../attachmentStore.ts";
+import * as OwnerWorkLoop from "./OwnerWorkLoop.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { ThreadId } from "@t3tools/contracts";
+import * as OwnerWorkStore from "./OwnerWorkStore.ts";
+
+const OWNER = "thread:fixture-owner";
+const user = { kind: "user" } as const;
+const owner = { kind: "owner" } as const;
+const peer = { kind: "peer", threadId: "thread:fixture-peer" } as const;
+const system = { kind: "system" } as const;
+const empty: OwnerWorkState = { items: [], dispatches: [] };
+const id = (source: string) => workItemId(OWNER, source);
+const request = (sourceId: string, actor: typeof user | typeof peer = user) => ({
+  ownerThreadId: OWNER,
+  sourceId,
+  actor,
+  title: `Task ${sourceId}`,
+  nextStep: `Do ${sourceId}`,
+});
+const ok = (result: WorkResult) => {
+  assert.isTrue(result.ok, JSON.stringify(result));
+  if (!result.ok) throw new Error("unreachable");
+  return result;
+};
+/** The dispatcher acknowledged every reservation: their turns reached the owner. */
+const delivered = (state: OwnerWorkState): OwnerWorkState => ({
+  ...state,
+  dispatches: state.dispatches.map((dispatch) =>
+    dispatch.status === "pending" ? { ...dispatch, status: "sent" as const } : dispatch,
+  ),
+});
+/** The owner's live run, started by `userMessageId`; `receipt` says the server matched evidence. */
+const viaRun = (userMessageId: string, receipt = true, runId = "run:owner") => ({
+  run: { runId, userMessageId } as CompletionRun | null,
+  receipt,
+});
+const prompt = (sourceId: string, revision = 1) => `owner-work-message:${id(sourceId)}#${revision}`;
+const status = (state: OwnerWorkState, source: string) =>
+  state.items.find((item) => item.id === id(source))?.status;
+
+const source = (sourceId: string) => ({
+  commandId: `cmd-${sourceId}`,
+  messageId: sourceId,
+  sender: "user" as const,
+  envelope: "{}",
+});
+
+describe("OwnerWork transitions", () => {
+  it("starts only on admission into an empty list and keeps the current item", () => {
+    const a = ok(recordRequest(empty, { ...request("a"), source: source("a") }));
+    assert.strictEqual(a.next?.id, `${id("a")}#1`);
+    assert.strictEqual(a.next?.kind, "source");
+    const b = ok(recordRequest(a.state, request("b", peer)));
+    assert.isNull(b.next);
+    assert.strictEqual(status(b.state, "a"), "active");
+    assert.strictEqual(status(b.state, "b"), "ready");
+    // A duplicate admission (same source) is a replay.
+    assert.isTrue(ok(recordRequest(b.state, request("b", peer))).duplicate);
+  });
+
+  it("advances only on completion of a delivered item, then reserves the held message", () => {
+    const a = ok(recordRequest(empty, request("a")));
+    const b = ok(recordRequest(a.state, { ...request("b", peer), source: source("b") }));
+    // A's turn was reserved but not acknowledged: a completion cannot come from that run.
+    assert.deepStrictEqual(
+      taskCompleted(b.state, {
+        itemId: id("a"),
+        actor: owner,
+        evidence: "fixture green",
+        ...viaRun(prompt("a")),
+      }),
+      { ok: false, reason: "not_delivered" },
+    );
+    const done = ok(
+      taskCompleted(delivered(b.state), {
+        itemId: id("a"),
+        actor: owner,
+        evidence: "fixture green",
+        ...viaRun(prompt("a")),
+      }),
+    );
+    assert.strictEqual(done.next?.itemId, id("b"));
+    // The accepted completion is bound to the revision and dispatch that delivered A.
+    assert.deepStrictEqual(acceptedCompletion(done.state, id("a")), {
+      itemId: id("a"),
+      revision: 1,
+      dispatchId: `${id("a")}#1`,
+      evidence: "fixture green",
+      runId: "run:owner",
+      proof: "receipt",
+    });
+    assert.isNull(acceptedCompletion(done.state, id("b")));
+    // B's own admitted message, never sent while A was open, is reserved for delivery.
+    assert.strictEqual(done.next?.kind, "source");
+    assert.strictEqual(done.next?.status, "pending");
+    assert.deepStrictEqual(
+      taskCompleted(done.state, {
+        itemId: id("b"),
+        actor: owner,
+        evidence: "forged",
+        ...viaRun("b"),
+      }),
+      { ok: false, reason: "not_delivered" },
+    );
+    assert.strictEqual(status(done.state, "b"), "active");
+    const replay = ok(
+      taskCompleted(done.state, {
+        itemId: id("a"),
+        actor: owner,
+        evidence: "fixture green",
+        ...viaRun(prompt("a")),
+      }),
+    );
+    assert.isTrue(replay.duplicate);
+  });
+
+  it("rejects advances that are unauthorized, unverified or for a non-current item", () => {
+    const b = ok(
+      recordRequest(delivered(ok(recordRequest(empty, request("a"))).state), request("b")),
+    );
+    for (const actor of [user, peer, system]) {
+      const r = taskCompleted(b.state, {
+        itemId: id("a"),
+        actor,
+        evidence: "x",
+        ...viaRun(prompt("a")),
+      });
+      assert.deepStrictEqual(r, { ok: false, reason: "unauthorized" });
+    }
+    assert.deepStrictEqual(
+      taskCompleted(b.state, {
+        itemId: id("a"),
+        actor: owner,
+        evidence: "  ",
+        ...viaRun(prompt("a")),
+      }),
+      { ok: false, reason: "missing_evidence" },
+    );
+    assert.deepStrictEqual(
+      taskCompleted(b.state, {
+        itemId: id("b"),
+        actor: owner,
+        evidence: "x",
+        ...viaRun(prompt("a")),
+      }),
+      { ok: false, reason: "not_active" },
+    );
+    assert.deepStrictEqual(recordRequest(b.state, { ...request("c"), actor: system }), {
+      ok: false,
+      reason: "unauthorized",
+    });
+  });
+
+  it("binds completion to the live run that received the delivered revision", () => {
+    const b = ok(
+      recordRequest(delivered(ok(recordRequest(empty, request("a"))).state), request("b")),
+    );
+    const complete = (run: ReturnType<typeof viaRun>) =>
+      taskCompleted(b.state, { itemId: id("a"), actor: owner, evidence: "fixture green", ...run });
+    // No live run, or a run another message started (a steer, a peer send, an older turn).
+    assert.deepStrictEqual(complete({ run: null, receipt: true }), {
+      ok: false,
+      reason: "wrong_run",
+    });
+    assert.deepStrictEqual(complete(viaRun("message:steer")), { ok: false, reason: "wrong_run" });
+    // Another revision's delivery does not bind either.
+    assert.deepStrictEqual(complete(viaRun(prompt("a", 2))), { ok: false, reason: "wrong_run" });
+    // A forged claim that no receipt of the run contains is refused, and A stays current.
+    assert.deepStrictEqual(complete(viaRun(prompt("a"), false)), {
+      ok: false,
+      reason: "unverified_evidence",
+    });
+    assert.strictEqual(status(b.state, "a"), "active");
+    // A continuation the server delivered for the same revision is the same item's turn.
+    const continued = delivered(
+      ok(
+        turnEnded(b.state, {
+          actor: system,
+          run: { runId: "run:first", userMessageId: prompt("a") },
+        }),
+      ).state,
+    );
+    const done = ok(
+      taskCompleted(continued, {
+        itemId: id("a"),
+        actor: owner,
+        evidence: "fixture green",
+        ...viaRun(`owner-work-message:${id("a")}#1@run:first`, true, "run:second"),
+      }),
+    );
+    assert.strictEqual(done.next?.itemId, id("b"));
+    assert.strictEqual(acceptedCompletion(done.state, id("a"))?.runId, "run:second");
+  });
+
+  it("completes read-only work only when the run's settled answer carries the evidence", () => {
+    const b = ok(
+      recordRequest(delivered(ok(recordRequest(empty, request("a"))).state), request("b")),
+    );
+    const claim = (evidence: string, readOnly = true) =>
+      taskCompleted(b.state, {
+        itemId: id("a"),
+        actor: owner,
+        evidence,
+        ...viaRun(prompt("a"), false),
+        readOnly,
+      });
+    // Too short to match anything meaningfully.
+    assert.deepStrictEqual(claim("ok"), { ok: false, reason: "unverified_evidence" });
+    const pending = ok(claim("audit shows 0 open findings"));
+    // Waiting until the run ends: the item stays current and nothing else starts.
+    assert.isNull(pending.next);
+    assert.strictEqual(status(pending.state, "a"), "active");
+    assert.isNull(acceptedCompletion(pending.state, id("a")));
+    // Only the system, at the claiming run's end, decides it.
+    assert.deepStrictEqual(
+      responseSettled(pending.state, { actor: owner, runId: "run:owner", finalAnswer: "x" }),
+      { ok: false, reason: "unauthorized" },
+    );
+    assert.isTrue(
+      ok(
+        responseSettled(pending.state, {
+          actor: system,
+          runId: "run:other",
+          finalAnswer: "audit shows 0 open findings",
+        }),
+      ).duplicate,
+    );
+    // An answer without the claim drops it; the item continues instead of completing.
+    const dropped = ok(
+      responseSettled(pending.state, {
+        actor: system,
+        runId: "run:owner",
+        finalAnswer: "Still checking.",
+      }),
+    );
+    assert.strictEqual(status(dropped.state, "a"), "active");
+    assert.isNull(dropped.state.items[0]?.pendingRunId);
+    const done = ok(
+      responseSettled(pending.state, {
+        actor: system,
+        runId: "run:owner",
+        finalAnswer: "Reviewed.\naudit shows 0 open findings\n",
+      }),
+    );
+    assert.strictEqual(done.next?.itemId, id("b"));
+    assert.deepStrictEqual(acceptedCompletion(done.state, id("a")), {
+      itemId: id("a"),
+      revision: 1,
+      dispatchId: `${id("a")}#1`,
+      evidence: "audit shows 0 open findings",
+      runId: "run:owner",
+      proof: "response",
+    });
+  });
+
+  it("continues only after a run its own delivered revision started", () => {
+    const b = ok(
+      recordRequest(delivered(ok(recordRequest(empty, request("a"))).state), request("b")),
+    );
+    const ended = (state: OwnerWorkState, runId: string, userMessageId: string) =>
+      ok(turnEnded(state, { actor: system, run: { runId, userMessageId } }));
+    // Unrelated runs (a steer, an older turn, an unknown run) neither continue A nor spend its budget.
+    assert.isTrue(ended(b.state, "run:steer", "message:steer").duplicate);
+    assert.isTrue(ended(b.state, "run:old", prompt("a", 2)).duplicate);
+    assert.isTrue(ok(turnEnded(b.state, { actor: system, run: null })).duplicate);
+    // A's own runs continue it, through a continuation chain, up to the limit.
+    const first = ended(b.state, "run:1", prompt("a"));
+    assert.strictEqual(first.next?.id, `${id("a")}#1@run:1`);
+    const second = ended(delivered(first.state), "run:2", `owner-work-message:${first.next!.id}`);
+    assert.strictEqual(second.next?.id, `${id("a")}#1@run:2`);
+    assert.isTrue(ended(delivered(second.state), "run:3", prompt("a")).duplicate);
+  });
+
+  it("does not continue the next item after a read-only completion of the previous one", () => {
+    const b = ok(
+      recordRequest(delivered(ok(recordRequest(empty, request("a"))).state), {
+        ...request("b"),
+        source: source("b"),
+      }),
+    );
+    const pending = ok(
+      taskCompleted(b.state, {
+        itemId: id("a"),
+        actor: owner,
+        evidence: "audit shows 0 open findings",
+        ...viaRun(prompt("a"), false),
+        readOnly: true,
+      }),
+    );
+    const done = ok(
+      responseSettled(pending.state, {
+        actor: system,
+        runId: "run:owner",
+        finalAnswer: "audit shows 0 open findings",
+      }),
+    );
+    assert.strictEqual(done.next?.itemId, id("b"));
+    // B's message is delivered and acknowledged before A's run end reaches turnEnded.
+    const sent = ok(dispatchSent(done.state, done.next!.id)).state;
+    const after = ok(
+      turnEnded(sent, { actor: system, run: { runId: "run:owner", userMessageId: prompt("a") } }),
+    );
+    assert.isTrue(after.duplicate);
+    assert.isNull(after.next);
+    assert.strictEqual(after.state.dispatches.filter((d) => d.itemId === id("b")).length, 1);
+    // B's own finished run still continues it.
+    const own = ok(turnEnded(sent, { actor: system, run: { runId: "run:b", userMessageId: "b" } }));
+    assert.strictEqual(own.next?.id, `${id("b")}#1@run:b`);
+  });
+
+  it("parks the current item on a block and resumes it on its exact dependency", () => {
+    const b = ok(recordRequest(ok(recordRequest(empty, request("a"))).state, request("b")));
+    const blocked = ok(
+      blockTask(b.state, {
+        itemId: id("a"),
+        actor: owner,
+        dependency: { kind: "task", taskId: "task-1" },
+      }),
+    );
+    assert.isNull(blocked.next);
+    assert.strictEqual(status(blocked.state, "a"), "blocked");
+    assert.strictEqual(status(blocked.state, "b"), "ready");
+    assert.isTrue(
+      ok(
+        dependencyResolved(blocked.state, {
+          actor: system,
+          dependency: { kind: "task", taskId: "x" },
+        }),
+      ).duplicate,
+    );
+    assert.deepStrictEqual(
+      dependencyResolved(blocked.state, {
+        actor: owner,
+        dependency: { kind: "task", taskId: "task-1" },
+      }),
+      { ok: false, reason: "unauthorized" },
+    );
+    const woke = ok(
+      dependencyResolved(blocked.state, {
+        actor: system,
+        dependency: { kind: "task", taskId: "task-1" },
+      }),
+    );
+    assert.strictEqual(woke.next?.id, `${id("a")}#2`);
+    assert.strictEqual(woke.next?.kind, "prompt");
+    assert.strictEqual(status(woke.state, "a"), "active");
+    assert.strictEqual(status(woke.state, "b"), "ready");
+  });
+
+  it("lets only the user pause, cancel and resume, without advancing", () => {
+    const b = ok(recordRequest(ok(recordRequest(empty, request("a"))).state, request("b")));
+    for (const actor of [owner, peer, system]) {
+      assert.deepStrictEqual(holdTask(b.state, { itemId: id("a"), actor, action: "pause" }), {
+        ok: false,
+        reason: "unauthorized",
+      });
+    }
+    const paused = ok(holdTask(b.state, { itemId: id("a"), actor: user, action: "pause" }));
+    assert.isNull(paused.next);
+    assert.strictEqual(status(paused.state, "b"), "ready");
+    assert.deepStrictEqual(
+      taskCompleted(paused.state, {
+        itemId: id("a"),
+        actor: owner,
+        evidence: "x",
+        ...viaRun(prompt("a")),
+      }),
+      { ok: false, reason: "held" },
+    );
+    const resumed = ok(holdTask(paused.state, { itemId: id("a"), actor: user, action: "resume" }));
+    assert.strictEqual(resumed.next?.id, `${id("a")}#2`);
+    assert.strictEqual(status(resumed.state, "a"), "active");
+
+    // A dependency that resolves while paused stays held until the user resumes.
+    const blocked = ok(
+      blockTask(resumed.state, {
+        itemId: id("a"),
+        actor: owner,
+        dependency: { kind: "approval", requestId: "req-1" },
+      }),
+    );
+    const heldBlock = ok(
+      holdTask(blocked.state, { itemId: id("a"), actor: user, action: "pause" }),
+    );
+    const resolvedWhilePaused = ok(
+      dependencyResolved(heldBlock.state, {
+        actor: system,
+        dependency: { kind: "approval", requestId: "req-1" },
+      }),
+    );
+    assert.isNull(resolvedWhilePaused.next);
+    assert.strictEqual(status(resolvedWhilePaused.state, "a"), "paused");
+    const released = ok(
+      holdTask(resolvedWhilePaused.state, { itemId: id("a"), actor: user, action: "resume" }),
+    );
+    assert.strictEqual(released.next?.id, `${id("a")}#3`);
+
+    // Cancelling the current item parks the list; the user's resume restarts it.
+    const cancelled = ok(
+      holdTask(released.state, { itemId: id("a"), actor: user, action: "cancel" }),
+    );
+    assert.isNull(cancelled.next);
+    assert.strictEqual(status(cancelled.state, "b"), "ready");
+    const restart = ok(
+      holdTask(cancelled.state, { itemId: id("b"), actor: user, action: "resume" }),
+    );
+    assert.strictEqual(restart.next?.id, `${id("b")}#1`);
+  });
+
+  it("linearizes a hold against the dispatch claim", () => {
+    const a = ok(recordRequest(empty, { ...request("a"), source: source("a") }));
+    const reservation = a.next!.id;
+    // A cancel committed before the claim refuses it: the send never starts.
+    const cancelled = ok(holdTask(a.state, { itemId: id("a"), actor: user, action: "cancel" }));
+    assert.deepStrictEqual(claimDispatch(cancelled.state, reservation), {
+      ok: false,
+      reason: "held",
+    });
+    const paused = ok(holdTask(a.state, { itemId: id("a"), actor: user, action: "pause" }));
+    assert.isFalse(claimDispatch(paused.state, reservation).ok);
+    // A claim committed first survives a later cancel and is acknowledged once sent.
+    const claimed = ok(claimDispatch(a.state, reservation));
+    assert.strictEqual(claimed.next?.status, "claimed");
+    assert.isTrue(ok(claimDispatch(claimed.state, reservation)).duplicate);
+    const late = ok(holdTask(claimed.state, { itemId: id("a"), actor: user, action: "cancel" }));
+    assert.strictEqual(late.state.dispatches[0]?.status, "claimed");
+    assert.strictEqual(
+      ok(dispatchSent(late.state, reservation)).state.dispatches[0]?.status,
+      "sent",
+    );
+    // A failed claimed send returns to pending while its revision runs, else it is cancelled.
+    assert.strictEqual(
+      ok(releaseClaim(claimed.state, reservation)).state.dispatches[0]?.status,
+      "pending",
+    );
+    assert.strictEqual(
+      ok(releaseClaim(late.state, reservation)).state.dispatches[0]?.status,
+      "cancelled",
+    );
+    // A failed admitting send withdraws its claim too.
+    assert.strictEqual(
+      ok(withdrawRequest(claimed.state, id("a"))).state.dispatches[0]?.status,
+      "withdrawn",
+    );
+  });
+
+  it("withdraws an admission whose send failed", () => {
+    const a = ok(recordRequest(empty, { ...request("a"), source: source("a") }));
+    const withdrawn = ok(withdrawRequest(a.state, id("a")));
+    assert.strictEqual(status(withdrawn.state, "a"), "cancelled");
+    assert.strictEqual(withdrawn.state.dispatches[0]?.status, "withdrawn");
+  });
+
+  it("projects open work into a checkpoint and nothing when idle", () => {
+    assert.strictEqual(ownerWorkCheckpoint(empty), "");
+    const b = ok(recordRequest(ok(recordRequest(empty, request("a"))).state, request("b")));
+    const text = ownerWorkCheckpoint(b.state);
+    assert.include(text, "#1 [active, current]");
+    assert.include(text, "#2 [ready]");
+    assert.include(text, "next: Do a");
+  });
+});
+
+describe("held attachment retention", () => {
+  const pending = "pending-00000000-0000-4000-8000-000000000005";
+  const withUpload = (sourceId: string) => ({
+    ...source(sourceId),
+    envelope: JSON.stringify({ attachments: [{ id: pending }, { id: "thread-x-claimed" }] }),
+  });
+
+  it("holds a queued item's uploads until its source is delivered", () => {
+    const a = ok(recordRequest(empty, { ...request("a"), source: source("a") }));
+    const b = ok(recordRequest(delivered(a.state), { ...request("b"), source: withUpload("b") }));
+    assert.deepStrictEqual(heldPendingAttachmentIds(b.state), [pending]);
+    const done = ok(
+      taskCompleted(b.state, { itemId: id("a"), actor: owner, evidence: "x", ...viaRun("a") }),
+    );
+    // Reserved but not yet sent: still held.
+    assert.deepStrictEqual(heldPendingAttachmentIds(done.state), [pending]);
+    assert.deepStrictEqual(
+      heldPendingAttachmentIds(ok(dispatchSent(done.state, done.next!.id)).state),
+      [],
+    );
+  });
+
+  it("releases a held item's uploads on cancel or withdrawal", () => {
+    const a = ok(recordRequest(empty, { ...request("a"), source: source("a") }));
+    const b = ok(recordRequest(delivered(a.state), { ...request("b"), source: withUpload("b") }));
+    const cancelled = ok(holdTask(b.state, { itemId: id("b"), actor: user, action: "cancel" }));
+    assert.deepStrictEqual(heldPendingAttachmentIds(cancelled.state), []);
+    assert.deepStrictEqual(
+      heldPendingAttachmentIds(ok(withdrawRequest(b.state, id("b"))).state),
+      [],
+    );
+  });
+});
+
+describe("claimed source retention across restart", () => {
+  it("keeps a claimed upload through cancel and an aged restart sweep until sent", () => {
+    const pending = "pending-00000000-0000-4000-8000-000000000006";
+    const attachmentsDir = NodeFS.mkdtempSync(
+      NodePath.join(NodeOS.tmpdir(), "t3code-owner-claim-held-"),
+    );
+    try {
+      const uploadedAt = 1_800_000_000_000;
+      const uploadPath = NodePath.join(attachmentsDir, `${pending}.png`);
+      NodeFS.writeFileSync(uploadPath, Buffer.from("pixels"));
+      NodeFS.utimesSync(uploadPath, uploadedAt / 1000, uploadedAt / 1000);
+      const persist = (state: OwnerWorkState) =>
+        writeHeldPendingAttachments({
+          attachmentsDir,
+          key: `owner-work:${OWNER}`,
+          attachmentIds: heldPendingAttachmentIds(state),
+        });
+
+      const a = ok(recordRequest(empty, { ...request("a"), source: source("a") }));
+      const b = ok(
+        recordRequest(delivered(a.state), {
+          ...request("b"),
+          source: { ...source("b"), envelope: JSON.stringify({ attachments: [{ id: pending }] }) },
+        }),
+      );
+      const done = ok(
+        taskCompleted(b.state, { itemId: id("a"), actor: owner, evidence: "x", ...viaRun("a") }),
+      );
+      const claimed = ok(claimDispatch(done.state, done.next!.id));
+      const cancelled = ok(
+        holdTask(claimed.state, { itemId: id("b"), actor: user, action: "cancel" }),
+      );
+      assert.strictEqual(status(cancelled.state, "b"), "cancelled");
+      assert.deepStrictEqual(heldPendingAttachmentIds(cancelled.state), [pending]);
+      persist(cancelled.state);
+
+      // Restart more than a day later: the startup sweep runs before the loop recovers the claim.
+      const later = uploadedAt + 25 * 60 * 60 * 1000;
+      assert.deepStrictEqual(sweepStalePendingAttachments({ attachmentsDir, nowMs: later }), {
+        deleted: 0,
+      });
+      assert.isTrue(NodeFS.existsSync(uploadPath));
+
+      // Recovery sends the claim; the durable sent transition releases the upload.
+      const sent = ok(dispatchSent(cancelled.state, done.next!.id));
+      assert.deepStrictEqual(heldPendingAttachmentIds(sent.state), []);
+      // A failed claim that a hold superseded is released too.
+      assert.deepStrictEqual(
+        heldPendingAttachmentIds(ok(releaseClaim(cancelled.state, done.next!.id)).state),
+        [],
+      );
+      persist(sent.state);
+      assert.deepStrictEqual(sweepStalePendingAttachments({ attachmentsDir, nowMs: later }), {
+        deleted: 1,
+      });
+    } finally {
+      NodeFS.rmSync(attachmentsDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("OwnerWorkStore", () => {
+  const withDatabase = <A, E>(
+    dbPath: string,
+    effect: Effect.Effect<A, E, OwnerWorkStore.OwnerWorkStore>,
+  ) =>
+    effect.pipe(
+      Effect.provide(
+        OwnerWorkStore.layer.pipe(
+          Layer.provide(SqlitePersistence.layerFromPath(dbPath)),
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+    );
+
+  it.effect("settles a read-only claim after a restart and advances in order once", () =>
+    Effect.gen(function* () {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "owner-work-"));
+      const dbPath = NodePath.join(dir, "state.sqlite");
+      const claim = "audit shows 0 open findings";
+      try {
+        yield* withDatabase(
+          dbPath,
+          Effect.gen(function* () {
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            const a = ok(yield* store.apply(OWNER, (s) => recordRequest(s, request("a"))));
+            yield* store.apply(OWNER, (s) => dispatchSent(s, a.next!.id));
+            yield* store.apply(OWNER, (s) => recordRequest(s, request("b")));
+            yield* store.apply(OWNER, (s) => recordRequest(s, request("c")));
+            yield* store.apply(OWNER, (s) =>
+              taskCompleted(s, {
+                itemId: id("a"),
+                actor: owner,
+                evidence: claim,
+                ...viaRun(prompt("a"), false),
+                readOnly: true,
+              }),
+            );
+          }),
+        );
+        // "Crash": the claiming run finalizes while the server is down.
+        yield* withDatabase(
+          dbPath,
+          Effect.gen(function* () {
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            const claims = yield* store.pendingClaims();
+            assert.deepStrictEqual(claims, [{ ownerThreadId: OWNER, runId: "run:owner" }]);
+            const settle = () =>
+              store.apply(OWNER, (s) =>
+                responseSettled(s, { actor: system, runId: "run:owner", finalAnswer: claim }),
+              );
+            const done = ok(yield* settle());
+            assert.strictEqual(done.next?.itemId, id("b"));
+            assert.strictEqual(status(done.state, "c"), "ready");
+            assert.isTrue(ok(yield* settle()).duplicate);
+            assert.deepStrictEqual(yield* store.pendingClaims(), []);
+          }),
+        );
+      } finally {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    }),
+  );
+
+  it.effect("recovers a completion and its next reservation after a restart before dispatch", () =>
+    Effect.gen(function* () {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "owner-work-"));
+      const dbPath = NodePath.join(dir, "state.sqlite");
+      try {
+        const reserved = yield* withDatabase(
+          dbPath,
+          Effect.gen(function* () {
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            const a = yield* store.apply(OWNER, (s) =>
+              recordRequest(s, { ...request("a"), source: source("a") }),
+            );
+            return ok(a).next!;
+          }),
+        );
+        // "Crash" here: the process stops before the reservation is delivered.
+        yield* withDatabase(
+          dbPath,
+          Effect.gen(function* () {
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            const pending = yield* store.pendingDispatches();
+            assert.deepStrictEqual(
+              pending.map((d) => d.id),
+              [reserved.id],
+            );
+            assert.strictEqual(pending[0]?.kind, "source");
+            const loaded = yield* store.load(OWNER);
+            assert.deepStrictEqual(loaded.items[0]?.source, source("a"));
+            // A replayed admission reuses the same item and reservation.
+            const replay = yield* store.apply(OWNER, (s) =>
+              recordRequest(s, { ...request("a"), source: source("a") }),
+            );
+            assert.isTrue(ok(replay).duplicate);
+            yield* store.apply(OWNER, (s) => dispatchSent(s, reserved.id));
+            assert.strictEqual((yield* store.pendingDispatches()).length, 0);
+            yield* store.apply(OWNER, (s) => recordRequest(s, request("b", peer)));
+            const done = yield* store.apply(OWNER, (s) =>
+              taskCompleted(s, {
+                itemId: id("a"),
+                actor: owner,
+                evidence: "fixture green",
+                ...viaRun("a"),
+              }),
+            );
+            // The completion commits B's reservation durably; a crash here leaves it pending
+            // for startup recovery instead of losing it.
+            assert.strictEqual(ok(done).next?.status, "pending");
+            assert.deepStrictEqual(
+              (yield* store.pendingDispatches()).map((d) => d.id),
+              [`${id("b")}#1`],
+            );
+
+            // Block B on a delegate task; the loop parks with zero pending reservations.
+            yield* store.apply(OWNER, (s) =>
+              blockTask(s, {
+                itemId: id("b"),
+                actor: owner,
+                dependency: { kind: "task", taskId: "task-1" },
+              }),
+            );
+            assert.strictEqual((yield* store.pendingDispatches()).length, 0);
+            const unrelated = yield* store.resolveDependency(
+              { kind: "task", taskId: "task-9" },
+              system,
+            );
+            assert.strictEqual(unrelated.length, 0);
+            const woke = yield* store.resolveDependency({ kind: "task", taskId: "task-1" }, system);
+            assert.strictEqual(woke.length, 1);
+            assert.strictEqual(ok(woke[0]!).next?.id, `${id("b")}#2`);
+            const state = yield* store.load(OWNER);
+            assert.strictEqual(status(state, "b"), "active");
+            assert.strictEqual(status(state, "a"), "completed");
+          }),
+        );
+      } finally {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    }),
+  );
+  it.effect("wakes a pull request wait only on its exact head, once", () =>
+    Effect.gen(function* () {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "owner-work-pr-"));
+      try {
+        yield* withDatabase(
+          NodePath.join(dir, "state.sqlite"),
+          Effect.gen(function* () {
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            const a = yield* store.apply(OWNER, (s) => recordRequest(s, request("a")));
+            yield* store.apply(OWNER, (s) => dispatchSent(s, ok(a).next!.id));
+            const url = "https://github.com/acme/repo/pull/7";
+            yield* store.apply(OWNER, (s) =>
+              blockTask(s, {
+                itemId: id("a"),
+                actor: owner,
+                dependency: { kind: "pull_request", url, headSha: "head-new" },
+              }),
+            );
+            const pr = (headSha: string) => ({ kind: "pull_request" as const, url, headSha });
+            // A stale head and another pull request never wake it.
+            assert.lengthOf(yield* store.resolveDependency(pr("head-old"), system), 0);
+            assert.lengthOf(
+              yield* store.resolveDependency({ ...pr("head-new"), url: `${url}0` }, system),
+              0,
+            );
+            // A user stop parks it: the exact head then leaves it held.
+            yield* store.apply(OWNER, (s) =>
+              holdTask(s, { itemId: id("a"), actor: user, action: "pause" }),
+            );
+            const parked = yield* store.resolveDependency(pr("head-new"), system);
+            assert.isNull(ok(parked[0]!).next);
+            assert.strictEqual(status(yield* store.load(OWNER), "a"), "paused");
+            const resumed = yield* store.apply(OWNER, (s) =>
+              holdTask(s, { itemId: id("a"), actor: user, action: "resume" }),
+            );
+            assert.strictEqual(ok(resumed).next?.id, `${id("a")}#2`);
+            // A duplicate observation of the same head reserves nothing more.
+            assert.lengthOf(yield* store.resolveDependency(pr("head-new"), system), 0);
+            assert.deepStrictEqual(
+              (yield* store.pendingDispatches()).map((d) => d.id),
+              [`${id("a")}#2`],
+            );
+          }),
+        );
+      } finally {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    }),
+  );
+
+  it.effect(
+    "binds a pull request wait to the watched head and wakes an already-terminal one once",
+    () =>
+      Effect.gen(function* () {
+        const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "owner-work-pr-loop-"));
+        const url = "https://github.com/acme/repo/pull/7";
+        let detail = { state: "open", headSha: "head-new", checks: [{ status: "pending" }] };
+        let reads = 0;
+        const link = {
+          url,
+          host: "github.com",
+          repository: "acme/repo",
+          number: 7,
+          watch: { headSha: "head-new" },
+        };
+        const projections = ProjectionStore.ProjectionStoreV2.of({
+          findThread: () =>
+            Effect.succeed({ projectId: "project-1", pullRequests: [link] } as never),
+        } as never);
+        const pullRequests = PullRequestService.PullRequestService.of({
+          detail: (input: { readonly allowStale?: boolean }) => {
+            reads += 1;
+            assert.isFalse(input.allowStale ?? true);
+            return Effect.succeed(detail as never);
+          },
+        } as never);
+        // An unreachable owner keeps the wake's reservation pending for inspection.
+        const threads = ThreadManagementService.ThreadManagementService.of({
+          getThreadShell: () => Effect.succeed(null),
+        } as never);
+        try {
+          yield* Effect.gen(function* () {
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+            const a = yield* store.apply(OWNER, (s) => recordRequest(s, request("a")));
+            yield* store.apply(OWNER, (s) => dispatchSent(s, ok(a).next!.id));
+            const caller = ThreadId.make(OWNER);
+            // An unwatched URL is refused; the model cannot name a head.
+            const refused = yield* Effect.flip(
+              loop.block({
+                callerThreadId: caller,
+                itemId: id("a"),
+                dependency: { kind: "pull_request", url: `${url}0` },
+              }),
+            );
+            assert.include(refused.message, "not watching");
+            // Pending checks prove nothing: it parks on the watch's exact head.
+            ok(
+              yield* loop.block({
+                callerThreadId: caller,
+                itemId: id("a"),
+                dependency: { kind: "pull_request", url },
+              }),
+            );
+            const parked = yield* store.load(OWNER);
+            assert.deepStrictEqual(parked.items[0]?.dependency, {
+              kind: "pull_request",
+              url,
+              headSha: "head-new",
+            });
+            assert.strictEqual(status(parked, "a"), "blocked");
+            assert.strictEqual(reads, 1);
+            // Already terminal at registration: the fresh read wakes it once, without a change notice.
+            const b = yield* store.apply(OWNER, (s) => recordRequest(s, request("b")));
+            ok(b);
+            yield* store.apply(OWNER, (s) =>
+              holdTask(s, { itemId: id("a"), actor: user, action: "resume" }),
+            );
+            detail = { state: "open", headSha: "head-new", checks: [{ status: "completed" }] };
+            yield* store.apply(OWNER, (s) =>
+              blockTask(s, {
+                itemId: id("a"),
+                actor: owner,
+                dependency: { kind: "pull_request", url, headSha: "head-other" },
+              }),
+            );
+            ok(
+              yield* loop.block({
+                callerThreadId: caller,
+                itemId: id("a"),
+                dependency: { kind: "pull_request", url },
+              }),
+            );
+            const woke = yield* store.load(OWNER);
+            assert.strictEqual(status(woke, "a"), "active");
+            const pending = (yield* store.pendingDispatches()).map((d) => d.id);
+            assert.lengthOf(pending, 1);
+            // A repeated terminal observation reserves nothing more.
+            yield* loop.pullRequestSettled({ url, headSha: "head-new" });
+            assert.deepStrictEqual(
+              (yield* store.pendingDispatches()).map((d) => d.id),
+              pending,
+            );
+          }).pipe(
+            Effect.provide(
+              OwnerWorkLoop.layerService.pipe(
+                Layer.provideMerge(
+                  OwnerWorkStore.layer.pipe(
+                    Layer.provide(
+                      SqlitePersistence.layerFromPath(NodePath.join(dir, "state.sqlite")),
+                    ),
+                    Layer.provide(NodeServices.layer),
+                  ),
+                ),
+                Layer.provide(Layer.succeed(ProjectionStore.ProjectionStoreV2, projections)),
+                Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
+                Layer.provide(
+                  Layer.succeed(ThreadManagementService.ThreadManagementService, threads),
+                ),
+              ),
+            ),
+          );
+        } finally {
+          NodeFS.rmSync(dir, { recursive: true, force: true });
+        }
+      }),
+  );
+});

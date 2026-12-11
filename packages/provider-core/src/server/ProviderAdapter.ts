@@ -617,6 +617,8 @@ export interface ProviderAdapterV2EnsureThreadInput {
 
 export interface ProviderAdapterV2TurnInput {
   readonly ownerInstructions?: string;
+  /** Set by the server when a local owner sent the message, so owner-configured skills may load. */
+  readonly ownerSkills?: true;
   readonly claudeCustomHomeDisallowedTools?: readonly string[];
   readonly agentFeedback?: AgentFeedbackMode;
   readonly appThread: OrchestrationV2AppThread;
@@ -667,6 +669,8 @@ export interface ProviderAdapterV2SteerInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly providerTurnId: ProviderTurnId;
   readonly message: ProviderAdapterV2TurnMessage;
+  /** Set by the server when a local owner sent the message, so owner-configured skills may load. */
+  readonly ownerSkills?: true;
   /** The selection sent with the message when it differs from the running turn's. */
   readonly modelSelection?: ModelSelection;
   /** The thread's MCP app notes; the adapter sends those the agent has not seen yet. */

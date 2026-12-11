@@ -133,6 +133,15 @@ export interface ThreadLaunchInput {
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
   /** The workflow run this thread is an agent step of. */
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
+  /**
+   * Runs once the initial message is durably accepted with its actual (possibly allocated)
+   * message and command IDs, before workspace preparation starts the provider.
+   */
+  readonly onInitialMessageAccepted?: (accepted: {
+    readonly threadId: ThreadId;
+    readonly commandId: CommandId;
+    readonly messageId: MessageId;
+  }) => Effect.Effect<void>;
 }
 
 type PreparationInput = Pick<
@@ -1666,8 +1675,10 @@ const make = Effect.gen(function* () {
           // A new thread's claim carries its first message. A reused thread, or a replayed
           // claim that carried none, takes it in a command of its own.
           let accepted = claimed;
+          let acceptedCommandId = input.commandId;
           if (!claimed.storedEvents.some((stored) => stored.event.type === "run.created")) {
             const messageCommandId = CommandId.make(`${input.commandId}:initial-message`);
+            acceptedCommandId = messageCommandId;
             const messageReceipt = yield* readReceipt(input, messageCommandId);
             messageWasAlreadyAccepted = Option.isSome(messageReceipt);
             accepted = yield* threads
@@ -1708,6 +1719,13 @@ const make = Effect.gen(function* () {
               "dispatch-message",
               threadId,
             )("Initial message was accepted without a durable run.");
+          }
+          if (input.onInitialMessageAccepted !== undefined) {
+            yield* input.onInitialMessageAccepted({
+              threadId,
+              commandId: acceptedCommandId,
+              messageId: initialMessage.messageId,
+            });
           }
         }
 

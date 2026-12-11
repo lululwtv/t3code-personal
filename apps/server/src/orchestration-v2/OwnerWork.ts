@@ -1,0 +1,705 @@
+/**
+ * Durable owner work loop (#49): one work item per stable source ID, one current item at a time.
+ * Only `taskCompleted` moves to a different item; blocks, pauses and dependency wakes park or
+ * resume the current one. No timer drives it, so a parked list reserves nothing.
+ */
+
+export type WorkActor =
+  /** A trusted, authenticated instruction from the owning user (composer or paired bridge). */
+  | { readonly kind: "user" }
+  /** The owning chat's own run reporting on its current item. */
+  | { readonly kind: "owner" }
+  /** Another agent or thread. It can add work but cannot advance, hold or cancel it. */
+  | { readonly kind: "peer"; readonly threadId: string }
+  /** Server-observed events such as a finished delegate task or an answered approval. */
+  | { readonly kind: "system" };
+
+export type WorkDependency =
+  | { readonly kind: "pull_request"; readonly url: string; readonly headSha: string }
+  | { readonly kind: "task"; readonly taskId: string }
+  | { readonly kind: "approval"; readonly requestId: string }
+  | { readonly kind: "access"; readonly ref: string };
+
+export type WorkItemStatus =
+  | "ready"
+  | "active"
+  | "blocked"
+  | "paused"
+  | "completed"
+  | "cancelled"
+  | "superseded";
+
+/** The message that admitted an item, kept so its first delivery can be replayed exactly. */
+export interface WorkSource {
+  readonly commandId: string;
+  readonly messageId: string;
+  /** `user` or the sending peer thread. */
+  readonly sender: "user" | { readonly threadId: string };
+  /**
+   * The authenticated dispatch exactly as admitted (JSON): the user's `message.dispatch` command
+   * or the peer's send input, with attachments, model selection and handover context. Replay
+   * sends it unchanged, so its command ID and authority never change.
+   */
+  readonly envelope: string;
+}
+
+export interface WorkItem {
+  readonly id: string;
+  readonly ownerThreadId: string;
+  readonly sourceId: string;
+  readonly seq: number;
+  readonly title: string;
+  readonly nextStep: string;
+  readonly status: WorkItemStatus;
+  /** Status to restore when a paused item resumes. */
+  readonly heldStatus: WorkItemStatus | null;
+  readonly dependency: WorkDependency | null;
+  /** Accepted evidence, or while `pendingRunId` is set, the read-only claim awaiting its answer. */
+  readonly evidence: string | null;
+  /** The live owner run whose `task_completed` was accepted. */
+  readonly completedRunId: string | null;
+  /** `receipt`: matched a trusted tool or command receipt. `response`: the run's settled answer. */
+  readonly completionProof: CompletionProof | null;
+  /** A read-only completion claimed by this run, decided when that run's final answer settles. */
+  readonly pendingRunId: string | null;
+  /** Bumped each time the item (re)starts; 0 means it never started. */
+  readonly revision: number;
+  readonly source: WorkSource | null;
+}
+
+export interface WorkDispatch {
+  /** `${itemId}#${revision}`: two wakes for the same step reserve the same dispatch. */
+  readonly id: string;
+  readonly ownerThreadId: string;
+  readonly itemId: string;
+  readonly revision: number;
+  /**
+   * `source`: the admitting message, held until now, is delivered as first sent. `prompt`: the
+   * server sends a resume prompt.
+   */
+  readonly kind: "source" | "prompt";
+  /** `withdrawn`: the admitting send failed, so a replay of it is an ordinary send again. */
+  /**
+   * `claimed`: the dispatcher committed to sending it, serialized with the user's holds in one
+   * store transaction. A hold committed first cancels a pending reservation, so it never sends; a
+   * claim committed first is sent (idempotently, also by recovery) and Stop handles its run.
+   */
+  readonly status: "pending" | "claimed" | "sent" | "cancelled" | "withdrawn";
+  /**
+   * Reserved by the admitting send itself (the item was the only open work), not by a preceding
+   * item's completion. Only this reservation may be retried by the same send.
+   */
+  readonly initial?: boolean;
+}
+
+export interface OwnerWorkState {
+  readonly items: ReadonlyArray<WorkItem>;
+  readonly dispatches: ReadonlyArray<WorkDispatch>;
+}
+
+export type CompletionProof = "receipt" | "response";
+
+/** The caller's live run as the server observed it, never as the model described it. */
+export interface CompletionRun {
+  readonly runId: string;
+  /** The message that started the run (after following server-side continuations). */
+  readonly userMessageId: string;
+}
+
+export type WorkRejection =
+  | "unauthorized"
+  | "wrong_run"
+  | "unverified_evidence"
+  | "unknown_item"
+  | "not_active"
+  | "missing_evidence"
+  | "not_delivered"
+  | "held";
+
+export type WorkResult =
+  | {
+      readonly ok: true;
+      readonly state: OwnerWorkState;
+      /** True when the input was a replay and nothing changed. */
+      readonly duplicate: boolean;
+      /** The dispatch this transition reserved, if any. */
+      readonly next: WorkDispatch | null;
+    }
+  | { readonly ok: false; readonly reason: WorkRejection };
+
+export const workItemId = (ownerThreadId: string, sourceId: string) =>
+  `work:${ownerThreadId}:${sourceId}`;
+
+export const dependencyKey = (dependency: WorkDependency): string => {
+  switch (dependency.kind) {
+    case "pull_request":
+      return `pr:${dependency.url}@${dependency.headSha}`;
+    case "task":
+      return `task:${dependency.taskId}`;
+    case "approval":
+      return `approval:${dependency.requestId}`;
+    case "access":
+      return `access:${dependency.ref}`;
+  }
+};
+
+const OPEN: ReadonlySet<WorkItemStatus> = new Set(["ready", "active", "blocked", "paused"]);
+export const isOpen = (item: WorkItem) => OPEN.has(item.status);
+
+const bySeq = (a: WorkItem, b: WorkItem) => a.seq - b.seq;
+
+/** The started, still-open item. Only completion replaces it with another. */
+export const currentItem = (state: OwnerWorkState): WorkItem | undefined =>
+  state.items.filter((item) => isOpen(item) && item.revision > 0).toSorted(bySeq)[0];
+
+const replace = (state: OwnerWorkState, next: WorkItem): OwnerWorkState => ({
+  ...state,
+  items: state.items.map((item) => (item.id === next.id ? next : item)),
+});
+
+const unchanged = (state: OwnerWorkState): WorkResult => ({
+  ok: true,
+  state,
+  duplicate: true,
+  next: null,
+});
+
+const changed = (state: OwnerWorkState, next: WorkDispatch | null = null): WorkResult => ({
+  ok: true,
+  state,
+  duplicate: false,
+  next,
+});
+
+const cancelDispatches = (
+  dispatches: ReadonlyArray<WorkDispatch>,
+  itemIds: ReadonlySet<string>,
+): ReadonlyArray<WorkDispatch> =>
+  dispatches.map((dispatch) =>
+    itemIds.has(dispatch.itemId) && dispatch.status === "pending"
+      ? { ...dispatch, status: "cancelled" as const }
+      : dispatch,
+  );
+
+/** Whether the item's admitted message reached its owner: only a sent source dispatch counts. */
+export const sourceDelivered = (state: OwnerWorkState, itemId: string): boolean =>
+  state.dispatches.some(
+    (dispatch) =>
+      dispatch.itemId === itemId && dispatch.kind === "source" && dispatch.status === "sent",
+  );
+
+/**
+ * The item's own admission-time reservation, still unsent: its admitting send was interrupted
+ * before acknowledgement, so no run exists to deliver it and a retry of that send may.
+ */
+export const pendingInitialReservation = (
+  state: OwnerWorkState,
+  itemId: string,
+): WorkDispatch | undefined =>
+  state.dispatches.find(
+    (dispatch) =>
+      dispatch.itemId === itemId &&
+      dispatch.initial === true &&
+      dispatch.kind === "source" &&
+      (dispatch.status === "pending" || dispatch.status === "claimed"),
+  );
+
+/** (Re)start one item under a new revision and reserve how it is delivered. */
+function start(
+  state: OwnerWorkState,
+  item: WorkItem,
+  kind: WorkDispatch["kind"],
+  initial = false,
+): { state: OwnerWorkState; next: WorkDispatch } {
+  const active: WorkItem = {
+    ...item,
+    status: "active",
+    heldStatus: null,
+    dependency: null,
+    pendingRunId: null,
+    revision: item.revision + 1,
+  };
+  // Until its admitted message is actually delivered, the item still holds it: a restart (for
+  // example a resume after pausing an unsent reservation) delivers that, not a prompt.
+  const deliveredAs = item.source !== null && !sourceDelivered(state, item.id) ? "source" : kind;
+  const id = `${active.id}#${active.revision}`;
+  const existing = state.dispatches.find((dispatch) => dispatch.id === id);
+  const dispatch: WorkDispatch = existing ?? {
+    id,
+    ownerThreadId: active.ownerThreadId,
+    itemId: active.id,
+    revision: active.revision,
+    kind: deliveredAs,
+    status: "pending",
+    ...(initial && { initial: true }),
+  };
+  return {
+    state: {
+      items: replace(state, active).items,
+      dispatches: existing ? state.dispatches : [...state.dispatches, dispatch],
+    },
+    next: dispatch,
+  };
+}
+
+const findItem = (state: OwnerWorkState, itemId: string) =>
+  state.items.find((entry) => entry.id === itemId);
+
+export function recordRequest(
+  state: OwnerWorkState,
+  input: {
+    readonly ownerThreadId: string;
+    readonly sourceId: string;
+    readonly actor: WorkActor;
+    readonly title: string;
+    readonly nextStep: string;
+    readonly source?: WorkSource;
+    /** Item IDs this request explicitly replaces. Only the user can supersede. */
+    readonly supersedes?: ReadonlyArray<string>;
+  },
+): WorkResult {
+  const id = workItemId(input.ownerThreadId, input.sourceId);
+  if (state.items.some((item) => item.id === id)) return unchanged(state);
+  if (input.actor.kind !== "user" && input.actor.kind !== "peer") {
+    return { ok: false, reason: "unauthorized" };
+  }
+  const supersedes = input.supersedes ?? [];
+  if (supersedes.length > 0 && input.actor.kind !== "user") {
+    return { ok: false, reason: "unauthorized" };
+  }
+  const seq = state.items.reduce((max, item) => Math.max(max, item.seq), 0) + 1;
+  const item: WorkItem = {
+    id,
+    ownerThreadId: input.ownerThreadId,
+    sourceId: input.sourceId,
+    seq,
+    title: input.title,
+    nextStep: input.nextStep,
+    status: "ready",
+    heldStatus: null,
+    dependency: null,
+    evidence: null,
+    completedRunId: null,
+    completionProof: null,
+    pendingRunId: null,
+    revision: 0,
+    source: input.source ?? null,
+  };
+  const replaced = new Set(supersedes);
+  const items = state.items
+    .map((existing) =>
+      replaced.has(existing.id) && isOpen(existing)
+        ? { ...existing, status: "superseded" as const, heldStatus: null }
+        : existing,
+    )
+    .concat(item);
+  const next: OwnerWorkState = { items, dispatches: cancelDispatches(state.dispatches, replaced) };
+  // Initial start: the admitted message is the only open work, so it starts this item itself.
+  if (items.filter(isOpen).length === 1) {
+    const started = start(next, item, input.source ? "source" : "prompt", true);
+    return changed(started.state, started.next);
+  }
+  return changed(next);
+}
+
+/** A send that failed after admission was never delivered; drop its item. */
+export function withdrawRequest(state: OwnerWorkState, itemId: string): WorkResult {
+  const item = findItem(state, itemId);
+  if (!item || !isOpen(item) || item.revision > 1) return unchanged(state);
+  return changed({
+    items: replace(state, { ...item, status: "cancelled", heldStatus: null }).items,
+    dispatches: state.dispatches.map((dispatch) =>
+      dispatch.itemId === item.id &&
+      (dispatch.status === "pending" || dispatch.status === "claimed")
+        ? { ...dispatch, status: "withdrawn" as const }
+        : dispatch,
+    ),
+  });
+}
+
+/** An item dropped by `withdrawRequest` because its admitting send failed. */
+export const isWithdrawn = (state: OwnerWorkState, item: WorkItem): boolean =>
+  item.status === "cancelled" &&
+  state.dispatches.some(
+    (dispatch) => dispatch.itemId === item.id && dispatch.status === "withdrawn",
+  );
+
+/** The message a dispatch delivers: the held source as first sent, or the server's prompt. */
+const deliveredMessageId = (item: WorkItem, dispatch: WorkDispatch): string =>
+  dispatch.kind === "source" && item.source !== null
+    ? item.source.messageId
+    : `owner-work-message:${dispatch.id}`;
+
+/** Messages acknowledged as delivered for the item's current revision, continuations included. */
+const deliveredMessages = (state: OwnerWorkState, item: WorkItem): ReadonlySet<string> => {
+  const base = `${item.id}#${item.revision}`;
+  return new Set(
+    state.dispatches
+      .filter(
+        (dispatch) =>
+          dispatch.status === "sent" &&
+          (dispatch.id === base || dispatch.id.startsWith(`${base}@`)),
+      )
+      .map((dispatch) => deliveredMessageId(item, dispatch)),
+  );
+};
+
+const finish = (
+  state: OwnerWorkState,
+  item: WorkItem,
+  completion: {
+    readonly evidence: string;
+    readonly runId: string;
+    readonly proof: CompletionProof;
+  },
+): WorkResult => {
+  const completed = {
+    items: replace(state, {
+      ...item,
+      status: "completed",
+      evidence: completion.evidence,
+      completedRunId: completion.runId,
+      completionProof: completion.proof,
+      pendingRunId: null,
+    }).items,
+    dispatches: cancelDispatches(state.dispatches, new Set([item.id])),
+  };
+  const ready = completed.items.filter((entry) => entry.status === "ready").toSorted(bySeq)[0];
+  if (!ready) return changed(completed);
+  // The next item's held message is delivered now, once, from its preserved envelope; it was
+  // never sent while the previous item was open.
+  const started = start(completed, ready, "prompt");
+  return changed(started.state, started.next);
+};
+
+/** Shortest claim matched against a receipt or answer; shorter text matches too easily. */
+export const MIN_EVIDENCE_LENGTH = 8;
+
+/**
+ * The only transition to a different item: success, then the oldest ready item starts.
+ * `run` is the caller's live run resolved by the server; it must be the run that received this
+ * revision. `receipt` says whether the server found the evidence in that run's trusted receipts.
+ * Without one, a `readOnly` claim waits for the run's settled final answer (`responseSettled`).
+ */
+export function taskCompleted(
+  state: OwnerWorkState,
+  input: {
+    readonly itemId: string;
+    readonly actor: WorkActor;
+    readonly evidence: string;
+    readonly run: CompletionRun | null;
+    readonly receipt: boolean;
+    readonly readOnly?: boolean;
+  },
+): WorkResult {
+  if (input.actor.kind !== "owner") return { ok: false, reason: "unauthorized" };
+  const item = findItem(state, input.itemId);
+  if (!item) return { ok: false, reason: "unknown_item" };
+  if (item.status === "completed") return unchanged(state);
+  if (item.status === "paused") return { ok: false, reason: "held" };
+  if (item.status !== "active" || currentItem(state)?.id !== item.id) {
+    return { ok: false, reason: "not_active" };
+  }
+  // Bound to the run that actually received this revision: a completion before its delivery
+  // was acknowledged (or for a reservation that failed) is not the owner's turn reporting.
+  const delivered = deliveredMessages(state, item);
+  if (delivered.size === 0) return { ok: false, reason: "not_delivered" };
+  if (input.run === null || !delivered.has(input.run.userMessageId)) {
+    return { ok: false, reason: "wrong_run" };
+  }
+  const evidence = input.evidence.trim();
+  if (evidence.length === 0) return { ok: false, reason: "missing_evidence" };
+  if (input.receipt) {
+    return finish(state, item, { evidence, runId: input.run.runId, proof: "receipt" });
+  }
+  if (input.readOnly !== true || evidence.length < MIN_EVIDENCE_LENGTH) {
+    return { ok: false, reason: "unverified_evidence" };
+  }
+  if (item.pendingRunId === input.run.runId && item.evidence === evidence) return unchanged(state);
+  // Waiting, not done: the item stays active until the run's answer settles.
+  return changed(replace(state, { ...item, evidence, pendingRunId: input.run.runId }));
+}
+
+/**
+ * The run that claimed a read-only completion finished normally. Its settled final answer must
+ * carry the claimed evidence; otherwise the claim is dropped and the item stays active.
+ */
+export function responseSettled(
+  state: OwnerWorkState,
+  input: { readonly actor: WorkActor; readonly runId: string; readonly finalAnswer: string | null },
+): WorkResult {
+  if (input.actor.kind !== "system") return { ok: false, reason: "unauthorized" };
+  const item = currentItem(state);
+  if (!item || item.status !== "active" || item.pendingRunId !== input.runId) {
+    return unchanged(state);
+  }
+  const claim = item.evidence ?? "";
+  if (claim.length >= MIN_EVIDENCE_LENGTH && input.finalAnswer?.includes(claim) === true) {
+    return finish(state, item, { evidence: claim, runId: input.runId, proof: "response" });
+  }
+  return changed(replace(state, { ...item, evidence: null, pendingRunId: null }));
+}
+
+/**
+ * The accepted completion of one item, bound to the revision and dispatch that delivered it.
+ * A narrow read for downstream consumers (for example completion reporting); null unless the
+ * item completed through `taskCompleted`.
+ */
+export function acceptedCompletion(
+  state: OwnerWorkState,
+  itemId: string,
+): {
+  readonly itemId: string;
+  readonly revision: number;
+  readonly dispatchId: string;
+  readonly evidence: string;
+  readonly runId: string;
+  readonly proof: CompletionProof;
+} | null {
+  const item = findItem(state, itemId);
+  if (
+    !item ||
+    item.status !== "completed" ||
+    item.evidence === null ||
+    item.completedRunId === null ||
+    item.completionProof === null
+  )
+    return null;
+  const dispatchId = `${item.id}#${item.revision}`;
+  const delivered = state.dispatches.find((dispatch) => dispatch.id === dispatchId);
+  if (delivered?.status !== "sent") return null;
+  return {
+    itemId: item.id,
+    revision: item.revision,
+    dispatchId,
+    evidence: item.evidence,
+    runId: item.completedRunId,
+    proof: item.completionProof,
+  };
+}
+
+/** The owner parks its current item on an exact external event. Nothing else starts. */
+export function blockTask(
+  state: OwnerWorkState,
+  input: {
+    readonly itemId: string;
+    readonly actor: WorkActor;
+    readonly dependency: WorkDependency;
+  },
+): WorkResult {
+  if (input.actor.kind !== "owner") return { ok: false, reason: "unauthorized" };
+  const item = findItem(state, input.itemId);
+  if (!item) return { ok: false, reason: "unknown_item" };
+  if (
+    item.status === "blocked" &&
+    item.dependency &&
+    dependencyKey(item.dependency) === dependencyKey(input.dependency)
+  ) {
+    return unchanged(state);
+  }
+  if (item.status === "paused") return { ok: false, reason: "held" };
+  if (item.status !== "active") return { ok: false, reason: "not_active" };
+  return changed({
+    items: replace(state, { ...item, status: "blocked", dependency: input.dependency }).items,
+    dispatches: cancelDispatches(state.dispatches, new Set([item.id])),
+  });
+}
+
+/**
+ * A server-observed event resumes the current item when it waits on exactly this dependency.
+ * It is not completed and does not count as progress. A paused item stays paused and resumes
+ * as active when the user releases it.
+ */
+export function dependencyResolved(
+  state: OwnerWorkState,
+  input: { readonly actor: WorkActor; readonly dependency: WorkDependency },
+): WorkResult {
+  if (input.actor.kind !== "system") return { ok: false, reason: "unauthorized" };
+  const key = dependencyKey(input.dependency);
+  const waits = (item: WorkItem) =>
+    item.dependency !== null && dependencyKey(item.dependency) === key;
+  const item = state.items.find(
+    (entry) =>
+      waits(entry) &&
+      (entry.status === "blocked" || (entry.status === "paused" && entry.heldStatus === "blocked")),
+  );
+  if (!item) return unchanged(state);
+  if (item.status === "paused") {
+    return changed(replace(state, { ...item, heldStatus: "active", dependency: null }));
+  }
+  const started = start(state, item, "prompt");
+  return changed(started.state, started.next);
+}
+
+/** Continuations one delivered revision may get when its turns end without reporting. */
+const CONTINUATION_LIMIT = 2;
+
+/**
+ * A run that one of the current active item's delivered messages started ended without
+ * reporting; the item continues, at most `CONTINUATION_LIMIT` times per revision. Any other
+ * run (unrelated, or the previous item's) neither continues it nor spends that budget.
+ */
+export function turnEnded(
+  state: OwnerWorkState,
+  input: { readonly actor: WorkActor; readonly run: CompletionRun | null },
+): WorkResult {
+  if (input.actor.kind !== "system") return { ok: false, reason: "unauthorized" };
+  const item = currentItem(state);
+  if (!item || item.status !== "active" || input.run === null) return unchanged(state);
+  if (!deliveredMessages(state, item).has(input.run.userMessageId)) return unchanged(state);
+  const base = `${item.id}#${item.revision}`;
+  const id = `${base}@${input.run.runId}`;
+  if (state.dispatches.some((dispatch) => dispatch.id === id)) return unchanged(state);
+  const used = state.dispatches.filter((dispatch) => dispatch.id.startsWith(`${base}@`));
+  if (used.length >= CONTINUATION_LIMIT) return unchanged(state);
+  const dispatch: WorkDispatch = {
+    id,
+    ownerThreadId: item.ownerThreadId,
+    itemId: item.id,
+    revision: item.revision,
+    kind: "prompt",
+    status: "pending",
+  };
+  return changed({ ...state, dispatches: [...state.dispatches, dispatch] }, dispatch);
+}
+
+/** Pause, cancel or resume. Only the user can hold work; the model cannot. */
+export function holdTask(
+  state: OwnerWorkState,
+  input: {
+    readonly itemId: string;
+    readonly actor: WorkActor;
+    readonly action: "pause" | "cancel" | "resume";
+  },
+): WorkResult {
+  if (input.actor.kind !== "user") return { ok: false, reason: "unauthorized" };
+  const item = findItem(state, input.itemId);
+  if (!item) return { ok: false, reason: "unknown_item" };
+  const ids = new Set([item.id]);
+  switch (input.action) {
+    case "cancel": {
+      if (item.status === "cancelled") return unchanged(state);
+      if (!isOpen(item)) return { ok: false, reason: "not_active" };
+      // Cancelling the current item parks the list; it never advances it.
+      return changed({
+        items: replace(state, { ...item, status: "cancelled", heldStatus: null }).items,
+        dispatches: cancelDispatches(state.dispatches, ids),
+      });
+    }
+    case "pause": {
+      if (item.status === "paused") return unchanged(state);
+      if (!isOpen(item)) return { ok: false, reason: "not_active" };
+      return changed({
+        items: replace(state, { ...item, status: "paused", heldStatus: item.status }).items,
+        dispatches: cancelDispatches(state.dispatches, ids),
+      });
+    }
+    case "resume": {
+      if (item.status === "paused") {
+        const restored = item.heldStatus ?? "ready";
+        if (restored === "active") {
+          const started = start(state, item, "prompt");
+          return changed(started.state, started.next);
+        }
+        const released = { ...item, status: restored, heldStatus: null };
+        const next = replace(state, released);
+        if (restored === "ready" && currentItem(next) === undefined) {
+          const started = start(next, released, "prompt");
+          return changed(started.state, started.next);
+        }
+        return changed(next);
+      }
+      // With no current item (its predecessor was cancelled), the user restarts the list here.
+      if (item.status === "ready" && currentItem(state) === undefined) {
+        const started = start(state, item, "prompt");
+        return changed(started.state, started.next);
+      }
+      return unchanged(state);
+    }
+  }
+}
+
+/** The dispatcher acknowledges a reservation once its turn input is durably queued. */
+export function dispatchSent(state: OwnerWorkState, dispatchId: string): WorkResult {
+  const dispatch = state.dispatches.find((entry) => entry.id === dispatchId);
+  if (!dispatch || (dispatch.status !== "pending" && dispatch.status !== "claimed")) {
+    return unchanged(state);
+  }
+  return changed({
+    ...state,
+    dispatches: state.dispatches.map((entry) =>
+      entry.id === dispatchId ? { ...entry, status: "sent" as const } : entry,
+    ),
+  });
+}
+
+/**
+ * The dispatcher's commit point, applied right before it sends. Only a still-pending reservation
+ * can be claimed; one a hold already cancelled or withdrew is refused, so it never starts. A
+ * claim already held (a retry or recovery of the same reservation) is claimed again.
+ */
+export function claimDispatch(state: OwnerWorkState, dispatchId: string): WorkResult {
+  const dispatch = state.dispatches.find((entry) => entry.id === dispatchId);
+  if (dispatch?.status === "claimed") return { ok: true, state, duplicate: true, next: dispatch };
+  if (dispatch?.status !== "pending") return { ok: false, reason: "held" };
+  const claimed = { ...dispatch, status: "claimed" as const };
+  return changed(
+    {
+      ...state,
+      dispatches: state.dispatches.map((entry) => (entry.id === dispatchId ? claimed : entry)),
+    },
+    claimed,
+  );
+}
+
+/**
+ * A claimed send that failed before applying: it returns to pending for its next wake while its
+ * item still runs that revision, and is cancelled once a hold superseded it.
+ */
+export function releaseClaim(state: OwnerWorkState, dispatchId: string): WorkResult {
+  const dispatch = state.dispatches.find((entry) => entry.id === dispatchId);
+  if (dispatch?.status !== "claimed") return unchanged(state);
+  const item = findItem(state, dispatch.itemId);
+  const live = item?.status === "active" && item.revision === dispatch.revision;
+  const status = live ? ("pending" as const) : ("cancelled" as const);
+  return changed({
+    ...state,
+    dispatches: state.dispatches.map((entry) =>
+      entry.id === dispatchId ? { ...entry, status } : entry,
+    ),
+  });
+}
+
+/** Resolve a user's `#seq` or full item ID on this owner's list. */
+export const resolveItemRef = (state: OwnerWorkState, ref: string): WorkItem | undefined => {
+  const seq = /^#?(\d+)$/.exec(ref);
+  return seq
+    ? state.items.find((item) => item.seq === Number(seq[1]))
+    : state.items.find((item) => item.id === ref);
+};
+
+/** Shown in place of a queued item's title: its body is not the current turn's to read. */
+export const QUEUED_TITLE = "(queued; its message is delivered when it starts)";
+
+/** Text projected into each turn so a fresh, resumed or compacted session recovers its work. */
+
+export function ownerWorkCheckpoint(state: OwnerWorkState): string {
+  const open = state.items.filter(isOpen).toSorted(bySeq);
+  if (open.length === 0) return "";
+  const current = currentItem(state);
+  return [
+    "Durable open work for this chat (owner work loop). Only `task_completed` with evidence finishes an item; `task_blocked` parks it on an exact dependency. Only the user can pause, cancel or resume.",
+    ...open.map((item) =>
+      [
+        // A queued item's body stays opaque until it starts; only its place in line shows.
+        `- #${item.seq} [${item.status}${item.id === current?.id ? ", current" : ""}] ${item.id}: ${item.revision > 0 ? item.title : QUEUED_TITLE}`,
+        ...(item.id === current?.id ? [`  next: ${item.nextStep.slice(0, 500)}`] : []),
+        ...(item.dependency ? [`  waits on: ${dependencyKey(item.dependency)}`] : []),
+      ].join("\n"),
+    ),
+    // A cancelled current item parks the list; nothing advances until the user resumes it.
+    ...(current === undefined
+      ? ["No item is current: the list is parked until the user sends `!work resume #<seq>`."]
+      : []),
+  ].join("\n");
+}

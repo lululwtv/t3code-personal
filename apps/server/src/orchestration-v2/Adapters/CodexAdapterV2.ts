@@ -27,8 +27,16 @@ import {
   buildCodexInitializeParams,
   codexAppServerEnvironment,
   codexDefaultReasoningEffortOverride,
+  parseCodexSkillsListResponse,
   resolveCodexAppServerArgs,
 } from "../../provider/CodexProvider.ts";
+import {
+  AUTO_INVOKED_SKILL_NAMES,
+  boundedSkillLookup,
+  currentRequestText,
+  ownerAutoInvokedSkillNames,
+  selectAutoInvokedSkills,
+} from "../../provider/AutoInvokedSkills.ts";
 import {
   codexRateLimitsToUpdate,
   mergeCodexRateLimits,
@@ -2231,6 +2239,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
   const mergedEnvironment = codexRuntimeEnvironment(homeLayout, nativeEnvironment);
   return yield* makeCodexAdapterV2({
     instanceId,
+    autoInvokedSkills: AUTO_INVOKED_SKILL_NAMES,
     homeLayout,
     settings,
     // Managed setup runs its private runtime, so only an existing Codex looks on the vendor PATH.
@@ -2250,6 +2259,8 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
 });
 
 export interface CodexAdapterV2Options {
+  /** Skills loaded on every new request; the production layer sets AUTO_INVOKED_SKILL_NAMES. */
+  readonly autoInvokedSkills?: ReadonlyArray<string>;
   readonly homeLayout?: CodexRuntimeHome;
   readonly instanceId: ProviderInstanceId;
   readonly settings: CodexSettings;
@@ -4402,6 +4413,42 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }
           return inputItems;
         });
+
+        // Native skill items load each SKILL.md; a slow or failed listing only skips them.
+        const withCodexAutoInvokedSkills = Effect.fn("CodexAdapterV2.withCodexAutoInvokedSkills")(
+          function* (
+            cwd: string | null,
+            input: Parameters<typeof ownerAutoInvokedSkillNames>[0] & {
+              readonly message: { readonly text: string };
+              readonly inlineContextLength?: number;
+            },
+            codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>,
+          ) {
+            const names = ownerAutoInvokedSkillNames(input, adapterOptions.autoInvokedSkills);
+            const text = currentRequestText(input.message.text, input.inlineContextLength);
+            // A native command such as `/compact` must reach Codex unchanged; selection decides
+            // which text is a command, so a root path such as `/README.md` still loads skills.
+            if (names.length === 0 || cwd === null) return codexInput;
+            const installed = yield* boundedSkillLookup(
+              client
+                .request("skills/list", { cwds: [cwd] })
+                .pipe(Effect.map((response) => parseCodexSkillsListResponse(response, cwd))),
+              [],
+            );
+            const enabled = new Map(
+              installed.filter((skill) => skill.enabled).map((skill) => [skill.name, skill]),
+            );
+            const skills = selectAutoInvokedSkills(text, enabled, names);
+            return [
+              ...codexInput,
+              ...skills.map(({ name, skill }) => ({
+                type: "skill" as const,
+                name,
+                path: skill.path,
+              })),
+            ];
+          },
+        );
 
         // Reasoning and assistant-text coalescers build these artifacts on every streamed update.
         const buildAgentMessageArtifacts = Effect.fnUntraced(function* (
@@ -9169,7 +9216,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }
               yield* startNativeTurn(
                 turnInput,
-                !continuation ? yield* toCodexInput(turnInput) : [],
+                !continuation
+                  ? yield* withCodexAutoInvokedSkills(
+                      turnInput.runtimePolicy.cwd,
+                      turnInput,
+                      yield* toCodexInput(turnInput),
+                    )
+                  : [],
               );
             }).pipe(
               Effect.mapError(
@@ -9210,7 +9263,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }
 
               yield* applyServiceTier(threadId, turnInput.modelSelection);
-              const codexInput = yield* toCodexInput(turnInput);
+              const codexInput = yield* withCodexAutoInvokedSkills(
+                activeTurn.input.runtimePolicy.cwd,
+                turnInput,
+                yield* toCodexInput(turnInput),
+              );
               // turn/steer takes no additionalContext, so notes the thread has not been sent go
               // as quoted user input, the way restoreAdditionalContext resends them.
               const sentContext = (yield* Ref.get(additionalContextByThread)).get(threadId);

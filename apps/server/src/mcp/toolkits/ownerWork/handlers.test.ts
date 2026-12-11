@@ -1,0 +1,1449 @@
+// @effect-diagnostics nodeBuiltinImport:off - the restart fixture needs a real temporary database file.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  type OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ThreadShell,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
+import { McpSchema, McpServer } from "effect/ai";
+
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
+import * as PeerLinks from "../../../peer/PeerLinks.ts";
+import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
+import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as OwnerWorkIngress from "../../../orchestration-v2/OwnerWorkIngress.ts";
+import * as OwnerWorkLoop from "../../../orchestration-v2/OwnerWorkLoop.ts";
+import * as OwnerWorkStore from "../../../orchestration-v2/OwnerWorkStore.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
+import {
+  acceptedCompletion,
+  QUEUED_TITLE,
+  workItemId,
+} from "../../../orchestration-v2/OwnerWork.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
+import * as ServerConfig from "../../../config.ts";
+import { sweepStalePendingAttachments } from "../../../attachmentStore.ts";
+import * as McpHttpServer from "../../McpHttpServer.ts";
+import * as Invocation from "../../McpInvocationContext.ts";
+import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
+import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
+import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
+import * as OrchestratorHandlers from "../orchestrator/handlers.ts";
+import { OrchestratorToolkit } from "../orchestrator/tools.ts";
+import * as OwnerWorkHandlers from "./handlers.ts";
+import { OwnerWorkToolkit } from "./tools.ts";
+
+const OWNER = ThreadId.make("thread:fixture-owner");
+const PEER = ThreadId.make("thread:fixture-peer");
+const CHILD = ThreadId.make("thread:fixture-child");
+
+const client = McpSchema.McpServerClient.of({
+  clientId: 1,
+  protocolVersion: "2025-06-18",
+  clientCapabilities: {},
+  clientInfo: { name: "owner-work-test", version: "1" },
+  initializePayload: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "owner-work-test", version: "1" },
+  },
+  getClient: Effect.die("unused"),
+});
+
+const scopeOf = (threadId: ThreadId): Invocation.McpInvocationScope => ({
+  environmentId: EnvironmentId.make("local"),
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 0,
+  requestNamespace: `${threadId}-session`,
+  client: undefined,
+  thread: {
+    threadId,
+    providerSessionId: `${threadId}-session`,
+    providerInstanceId: liveThreadShell(threadId).providerInstanceId,
+  },
+});
+
+/** A disposable T3 fixture: thread shells, a receipt-deduped delivery log and a domain event bus. */
+const makeFixture = Effect.gen(function* () {
+  const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+    [OWNER, liveThreadShell(OWNER)],
+    [PEER, liveThreadShell(PEER)],
+    [
+      CHILD,
+      {
+        ...liveThreadShell(CHILD),
+        lineage: { rootThreadId: OWNER, parentThreadId: OWNER, relationshipToParent: "subagent" },
+      },
+    ],
+  ]);
+  const receipts = new Map<string, string>();
+  /** Exact inputs that reached thread management, keyed by command ID. */
+  const sent = new Map<string, unknown>();
+  /** Model turns started: one per newly applied command. */
+  const turns: Array<string> = [];
+  /** Every accepted command, including receipt replays. */
+  const accepted: Array<string> = [];
+  const failing = { value: false };
+  /**
+   * The owner's provider state as projections report it: the live run is the one the latest
+   * delivered message started, its trusted tool receipts, and its settled final answer.
+   */
+  const live: {
+    message: string | null;
+    override: string | null;
+    toolOutputs: Array<string>;
+    finalAnswer: string;
+    /** Finished runs and the message that started each, as projections report them. */
+    origins: Map<string, string>;
+    /** Delegate tasks on the owner, as projections report them. */
+    subagents: Array<{ readonly id: string; readonly status: string }>;
+  } = {
+    subagents: [],
+    message: null,
+    override: null,
+    origins: new Map(),
+    toolOutputs: ["check passed: CI green at abc"],
+    finalAnswer: "",
+  };
+  const runOf = (message: string) => RunId.make(`run:${message}`);
+  const events = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+  const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+    getThreadShell: (threadId) => Effect.sync(() => shells.get(threadId) ?? null),
+    hasReceipt: (commandId) => Effect.sync(() => receipts.has(commandId)),
+    sendToThread: (input) =>
+      Effect.suspend(() => {
+        if (failing.value) return Effect.die("fixture delivery failure");
+        accepted.push(input.commandId);
+        if (!receipts.has(input.commandId)) {
+          // A steer joins the live run and a self-send only queues; any other delivery starts it.
+          if (input.threadId === OWNER && input.mode !== "steer" && input.senderThreadId !== OWNER)
+            live.message = input.messageId;
+          receipts.set(input.commandId, input.text);
+          sent.set(input.commandId, input);
+          turns.push(input.commandId);
+        }
+        return Effect.succeed({ delivery: "queued" } as never);
+      }),
+    dispatch: (command) =>
+      Effect.suspend(() => {
+        if (failing.value) return Effect.die("fixture dispatch failure");
+        accepted.push(command.commandId);
+        if (!receipts.has(command.commandId)) {
+          if ("messageId" in command && command.threadId === OWNER)
+            live.message = command.messageId;
+          receipts.set(command.commandId, "text" in command ? command.text : command.type);
+          sent.set(command.commandId, command);
+          turns.push(command.commandId);
+        }
+        return Effect.succeed({ sequence: 1, storedEvents: [] });
+      }),
+  });
+  const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+    getRunningTurnContext: (threadId) =>
+      Effect.sync(() => {
+        const message = live.override ?? live.message;
+        return {
+          run:
+            threadId !== OWNER || message === null
+              ? undefined
+              : ({
+                  id: runOf(message),
+                  threadId: OWNER,
+                  status: "running",
+                  userMessageId: message,
+                } as never),
+          providerThread: undefined,
+          providerTurn: undefined,
+        };
+      }),
+    getRun: (threadId, runId) =>
+      Effect.sync(() =>
+        threadId === OWNER && live.origins.has(runId)
+          ? ({
+              id: runId,
+              threadId: OWNER,
+              status: "completed",
+              rootNodeId: "node:root",
+              userMessageId: live.origins.get(runId)!,
+            } as never)
+          : threadId === OWNER && live.message !== null && runId === runOf(live.message)
+            ? ({
+                id: runId,
+                threadId: OWNER,
+                status: "completed",
+                rootNodeId: "node:root",
+                userMessageId: live.message,
+              } as never)
+            : undefined,
+      ),
+    getRuntimeRequest: () => Effect.undefined,
+    getThreadRecords: (threadId) =>
+      Effect.sync(() => {
+        const runId = live.message === null ? null : runOf(live.message);
+        return {
+          messages: [],
+          subagents: live.subagents,
+          nodes: [
+            {
+              id: "node:answer",
+              threadId,
+              runId,
+              kind: "assistant_message",
+              parentNodeId: "node:root",
+            },
+          ],
+          turnItems: [
+            ...live.toolOutputs.map((output) => ({
+              type: "dynamic_tool",
+              threadId,
+              runId,
+              status: "completed",
+              toolName: "fixture_check",
+              output,
+            })),
+            {
+              type: "assistant_message",
+              threadId,
+              runId,
+              nodeId: "node:answer",
+              streaming: false,
+              status: "completed",
+              phase: "final_answer",
+              text: live.finalAnswer,
+              messageId: "message:answer",
+            },
+          ],
+        } as never;
+      }),
+  });
+  const orchestrator = Layer.mock(Orchestrator.OrchestratorV2)({
+    streamDomainEvents: Stream.fromPubSub(events),
+  });
+  /**
+   * The model-side send: like the real service, it derives stable IDs from `clientRequestId` and
+   * admits owner work through the shared seam before delivering.
+   */
+  const orchestratorService = Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({
+    sendToThread: (scope, input) =>
+      Effect.gen(function* () {
+        const loop = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+        const messageId = `message:${input.clientRequestId}`;
+        const commandId = `command:${input.clientRequestId}`;
+        const result = yield* OwnerWorkIngress.withPeerIngress(
+          loop,
+          {
+            senderThreadId: scope.thread?.threadId,
+            senderIsDelegate: false,
+            target: shells.get(input.threadId)!,
+            targetThreadId: input.threadId,
+            mode: input.mode ?? "queue",
+            commandId,
+            messageId,
+            message: input.message,
+            envelope: {
+              projectId: shells.get(input.threadId)!.projectId,
+              commandId: CommandId.make(commandId),
+              threadId: input.threadId,
+              ...(scope.thread ? { senderThreadId: scope.thread.threadId } : {}),
+              messageId: MessageId.make(messageId),
+              text: input.handoverContext
+                ? `${input.message}\n\n${input.handoverContext}`
+                : input.message,
+              attachments: [],
+              mode: "queue",
+              createdBy: "agent",
+              creationSource: "mcp",
+            },
+          },
+          Effect.suspend(() => {
+            if (failing.value) return Effect.die("fixture send failure");
+            accepted.push(commandId);
+            if (
+              input.threadId === OWNER &&
+              input.mode !== "steer" &&
+              scope.thread?.threadId !== OWNER
+            )
+              live.message = messageId;
+            receipts.set(commandId, input.message);
+            turns.push(commandId);
+            return Effect.succeed({
+              threadId: input.threadId,
+              link: `t3://${input.threadId}`,
+              messageId,
+              runId: RunId.make("run:fixture"),
+              status: "running",
+              delivery: "queued",
+            } as never);
+          }),
+        );
+        // Held as owner work: the real service answers with a queued placeholder run.
+        return "_tag" in (result as object)
+          ? ({
+              threadId: input.threadId,
+              messageId,
+              runId: RunId.make("owner-work:held"),
+              status: "queued",
+              delivery: "queued",
+            } as never)
+          : (result as never);
+      }),
+  });
+  return {
+    shells,
+    live,
+    projections,
+    receipts,
+    sent,
+    turns,
+    accepted,
+    failing,
+    events,
+    threads,
+    orchestrator,
+    orchestratorService,
+  };
+});
+type Fixture = Effect.Success<typeof makeFixture>;
+
+const serverLayer = (fixture: Fixture, dbPath: string, loop: "service" | "runtime") => {
+  const store = OwnerWorkStore.layer.pipe(
+    Layer.provide(SqlitePersistence.layerFromPath(dbPath)),
+    Layer.provide(NodeServices.layer),
+  );
+  const ownerWork = (loop === "runtime" ? OwnerWorkLoop.layer : OwnerWorkLoop.layerService).pipe(
+    Layer.provide(
+      Layer.mergeAll(store, fixture.threads, fixture.orchestrator, fixture.projections),
+    ),
+  );
+  return Layer.mergeAll(
+    McpHttpServer.toolkitRegistration(OrchestratorToolkit, OrchestratorHandlers.layer),
+    McpHttpServer.toolkitRegistration(OwnerWorkToolkit, OwnerWorkHandlers.layer),
+  ).pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provideMerge(ownerWork),
+    Layer.provideMerge(store),
+    Layer.provide(
+      Layer.mergeAll(
+        fixture.threads,
+        fixture.orchestratorService,
+        Layer.mock(ThreadMetadataMcpService.ThreadMetadataMcpService)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(PeerForwarding.PeerForwarding)({}),
+        Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+        Layer.mock(PeerLinks.PeerLinks)({}),
+        Layer.mock(ThreadHandoff.ThreadHandoff)({}),
+        NodeServices.layer,
+      ),
+    ),
+  );
+};
+
+const call = (caller: ThreadId, name: string, args: Record<string, unknown> = {}) =>
+  McpServer.McpServer.pipe(
+    Effect.flatMap((server) => server.callTool({ name, arguments: args })),
+    Effect.provideService(Invocation.McpInvocationContext, scopeOf(caller)),
+    Effect.provideService(McpSchema.McpServerClient, client),
+  );
+
+const structured = (result: McpSchema.CallToolResult) => {
+  assert.isNotTrue(result.isError, JSON.stringify(result));
+  return result.structuredContent as {
+    readonly duplicate: boolean;
+    readonly started: string | null;
+    readonly open: ReadonlyArray<{ readonly id: string; readonly status: string }>;
+  };
+};
+const errorText = (result: McpSchema.CallToolResult) => {
+  assert.isTrue(result.isError);
+  return JSON.stringify(result.content);
+};
+
+const send = (clientRequestId: string, message: string, extra: Record<string, unknown> = {}) =>
+  call(PEER, "t3_thread_send", { threadId: OWNER, message, clientRequestId, ...extra });
+
+const item = (clientRequestId: string) => workItemId(OWNER, `message:${clientRequestId}`);
+const statusOf = (owner: ThreadId, id: string) =>
+  OwnerWorkStore.OwnerWorkStore.pipe(
+    Effect.flatMap((store) => store.load(owner)),
+    Effect.map((state) => state.items.find((entry) => entry.id === id)?.status),
+  );
+const ownerDispatches = (fixture: Fixture) =>
+  fixture.accepted.filter((id) => id.startsWith("server:owner-work:"));
+/** Lets forked wakes (recovery, event subscribers) run to completion without a real-clock wait. */
+const settle = Effect.yieldNow.pipe(Effect.repeat({ times: 200 }));
+
+/** A composer send with a settled attachment and an explicit model, as the intake admitted it. */
+const crashCommand = {
+  type: "message.dispatch",
+  commandId: "command:crash",
+  threadId: OWNER,
+  messageId: "message:crash",
+  text: "Run the fixture suite",
+  attachments: [
+    {
+      type: "image",
+      id: "thread-fixture-owner-0000-attachment",
+      name: "trace.png",
+      mimeType: "image/png",
+      sizeBytes: 4,
+    },
+  ],
+  modelSelection: { instanceId: "codex", model: "gpt-fixture" },
+  createdBy: "user",
+  creationSource: "web",
+  dispatchMode: { type: "queue_after_active" },
+};
+
+const withTempDb = <A, E, R>(use: (dbPath: string) => Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "owner-work-mcp-"))),
+    (dir) => use(NodePath.join(dir, "state.sqlite")),
+    (dir) => Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true })),
+  );
+
+const subagentDone = (taskId: string, status: string) =>
+  ({
+    type: "subagent.updated",
+    threadId: OWNER,
+    payload: { id: taskId, status },
+  }) as unknown as OrchestrationV2DomainEvent;
+
+describe("owner work through MCP ingress and dispatch", () => {
+  it.live(
+    "admits peer sends once, keeps the current item, and starts the next after the run exits",
+    () =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          yield* Effect.gen(function* () {
+            // First arrival on an idle owner: its own delivered message starts it.
+            structured(yield* send("a", "Fix flaky login test\nDetails"));
+            assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+            // New arrival while A is active stays ready and is held: it never reaches the provider
+            // while A is open, and a replayed send adds nothing.
+            yield* send("b", "Add audit log");
+            yield* send("b", "Add audit log");
+            assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
+            assert.deepStrictEqual(fixture.accepted, ["command:a"]);
+            // Steers, sends to delegated children and self-sends are not assignments.
+            yield* send("steer", "Actually use v2", { mode: "steer" });
+            yield* call(PEER, "t3_thread_send", {
+              threadId: CHILD,
+              message: "x",
+              clientRequestId: "c",
+            });
+            yield* call(OWNER, "t3_thread_send", {
+              threadId: OWNER,
+              message: "x",
+              clientRequestId: "s",
+            });
+            const listed = structured(yield* call(OWNER, "t3_work_list"));
+            assert.deepStrictEqual(
+              listed.open.map((entry) => entry.id),
+              [item("a"), item("b")],
+            );
+            assert.deepStrictEqual(ownerDispatches(fixture), []);
+
+            // Authority comes from the caller: a peer cannot complete the owner's item.
+            assert.include(
+              errorText(
+                yield* call(PEER, "task_completed", { itemId: item("a"), evidence: "done" }),
+              ),
+              "No such work item",
+            );
+            assert.include(
+              errorText(yield* call(OWNER, "task_completed", { itemId: item("a"), evidence: " " })),
+              "evidence",
+            );
+            assert.include(
+              errorText(yield* call(OWNER, "task_completed", { itemId: item("b"), evidence: "x" })),
+              "not this thread's active item",
+            );
+
+            const done = structured(
+              yield* call(OWNER, "task_completed", {
+                itemId: item("a"),
+                evidence: "CI green at abc",
+              }),
+            );
+            assert.strictEqual(done.started, item("b"));
+            // A reported mid-turn: B is reserved but not dispatched while A's run is still live.
+            yield* settle;
+            assert.isFalse(fixture.accepted.includes("command:b"));
+            yield* PubSub.publish(fixture.events, {
+              type: "run.updated",
+              threadId: OWNER,
+              payload: { id: "run:a", threadId: OWNER, status: "running" },
+            } as unknown as OrchestrationV2DomainEvent);
+            yield* settle;
+            assert.isFalse(fixture.accepted.includes("command:b"));
+            // A's run exits: B's held message is delivered once, from its preserved envelope and IDs.
+            yield* PubSub.publish(fixture.events, {
+              type: "run.updated",
+              threadId: OWNER,
+              payload: { id: "run:a", threadId: OWNER, status: "completed" },
+            } as unknown as OrchestrationV2DomainEvent);
+            yield* settle;
+            assert.deepStrictEqual(ownerDispatches(fixture), []);
+            assert.deepStrictEqual(
+              fixture.accepted.filter((id) => id === "command:b"),
+              ["command:b"],
+            );
+            assert.strictEqual(
+              (fixture.sent.get("command:b") as { text: string }).text,
+              "Add audit log",
+            );
+            const replay = structured(
+              yield* call(OWNER, "task_completed", {
+                itemId: item("a"),
+                evidence: "CI green at abc",
+              }),
+            );
+            assert.isTrue(replay.duplicate);
+            assert.deepStrictEqual(ownerDispatches(fixture), []);
+            assert.strictEqual(fixture.accepted.filter((id) => id === "command:b").length, 1);
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        }),
+      ),
+  );
+
+  it.live("binds task_completed to the live run's receipts, or its settled read-only answer", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        const runEnded = (runId: string) =>
+          PubSub.publish(fixture.events, {
+            type: "run.updated",
+            threadId: OWNER,
+            payload: { id: runId, threadId: OWNER, status: "completed" },
+          } as unknown as OrchestrationV2DomainEvent);
+        yield* Effect.gen(function* () {
+          yield* send("a", "Audit the release notes");
+          yield* send("b", "Task B");
+          // A run another message started cannot report A, even with a real receipt.
+          fixture.live.override = "message:other";
+          assert.include(
+            errorText(
+              yield* call(OWNER, "task_completed", {
+                itemId: item("a"),
+                evidence: "CI green at abc",
+              }),
+            ),
+            "Only the live run",
+          );
+          fixture.live.override = null;
+          // A's own run, but the claim is in none of its receipts.
+          assert.include(
+            errorText(
+              yield* call(OWNER, "task_completed", {
+                itemId: item("a"),
+                evidence: "all 40 tests pass",
+              }),
+            ),
+            "must quote output",
+          );
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+
+          // Read-only: the claim waits for the run's settled answer; nothing advances meanwhile.
+          const pending = structured(
+            yield* call(OWNER, "task_completed", {
+              itemId: item("a"),
+              evidence: "release notes match the changelog",
+              readOnly: true,
+            }),
+          );
+          assert.isNull(pending.started);
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+          // The answer omits the claim: dropped, and A continues rather than completing.
+          fixture.live.finalAnswer = "I reviewed some of it.";
+          yield* runEnded("run:message:a");
+          yield* settle;
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+          assert.isFalse(fixture.accepted.includes("command:b"));
+          assert.deepStrictEqual(ownerDispatches(fixture), [
+            `server:owner-work:${item("a")}#1@run:message:a`,
+          ]);
+
+          // The continuation's run claims again and its settled answer carries the evidence.
+          structured(
+            yield* call(OWNER, "task_completed", {
+              itemId: item("a"),
+              evidence: "release notes match the changelog",
+              readOnly: true,
+            }),
+          );
+          fixture.live.finalAnswer = "Done.\nrelease notes match the changelog";
+          yield* runEnded(`run:owner-work-message:${item("a")}#1@run:message:a`);
+          yield* settle;
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "completed");
+          assert.strictEqual(yield* statusOf(OWNER, item("b")), "active");
+          assert.strictEqual(fixture.accepted.filter((id) => id === "command:b").length, 1);
+          const store = yield* OwnerWorkStore.OwnerWorkStore;
+          assert.deepStrictEqual(acceptedCompletion(yield* store.load(OWNER), item("a")), {
+            itemId: item("a"),
+            revision: 1,
+            dispatchId: `${item("a")}#1`,
+            evidence: "release notes match the changelog",
+            runId: `run:owner-work-message:${item("a")}#1@run:message:a`,
+            proof: "response",
+          });
+          // B's own run completes it from a trusted receipt.
+          structured(
+            yield* call(OWNER, "task_completed", {
+              itemId: item("b"),
+              evidence: "CI green at abc",
+            }),
+          );
+          assert.strictEqual(
+            acceptedCompletion(yield* store.load(OWNER), item("b"))?.proof,
+            "receipt",
+          );
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+      }),
+    ),
+  );
+
+  it.live("holds B behind an unfinished A, even when A's run ends without completing", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          yield* send("a", "Task A");
+          yield* send("b", "Task B");
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+        // A's run ends with no `task_completed`; a restart runs every startup wake.
+        yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        yield* Effect.gen(function* () {
+          yield* settle;
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+          assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
+          const store = yield* OwnerWorkStore.OwnerWorkStore;
+          assert.deepStrictEqual(yield* store.pendingDispatches(), []);
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        assert.deepStrictEqual(fixture.accepted, ["command:a"]);
+        assert.deepStrictEqual(fixture.turns, ["command:a"]);
+      }),
+    ),
+  );
+
+  it.live(
+    "keeps a completion's reservation through a failed dispatch or crash, then delivers once",
+    () =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          yield* Effect.gen(function* () {
+            yield* send("a", "Task A");
+            yield* send("b", "Task B");
+            fixture.failing.value = true;
+            const done = structured(
+              yield* call(OWNER, "task_completed", { itemId: item("a"), evidence: "CI green" }),
+            );
+            assert.strictEqual(done.started, item("b"));
+            // The dispatch failed: B is reserved, not lost, and its turn never reached the owner.
+            assert.isFalse(fixture.accepted.includes("command:b"));
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            assert.deepStrictEqual(
+              (yield* store.pendingDispatches()).map((d) => d.id),
+              [`${item("b")}#1`],
+            );
+            // A forged completion for B before its turn was delivered is rejected.
+            assert.include(
+              errorText(
+                yield* call(OWNER, "task_completed", { itemId: item("b"), evidence: "done" }),
+              ),
+              "not been delivered",
+            );
+            assert.include(
+              errorText(yield* call(PEER, "task_completed", { itemId: item("b"), evidence: "x" })),
+              "No such work item",
+            );
+            assert.strictEqual(yield* statusOf(OWNER, item("b")), "active");
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+
+          // Restart: recovery delivers B's original message exactly once, and again never.
+          fixture.failing.value = false;
+          yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+          yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+          assert.deepStrictEqual(
+            fixture.accepted.filter((id) => id === "command:b"),
+            ["command:b"],
+          );
+          assert.strictEqual((fixture.sent.get("command:b") as { text: string }).text, "Task B");
+          yield* Effect.gen(function* () {
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            assert.deepStrictEqual(yield* store.pendingDispatches(), []);
+            // Now delivered, B's own run may complete it.
+            structured(
+              yield* call(OWNER, "task_completed", {
+                itemId: item("b"),
+                evidence: "CI green at abc",
+              }),
+            );
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+        }),
+      ),
+  );
+
+  it.live("acknowledges a delivery that landed before a crash without sending it again", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          yield* send("a", "Task A");
+          yield* send("b", "Task B");
+          fixture.failing.value = true;
+          yield* call(OWNER, "task_completed", { itemId: item("a"), evidence: "CI green" });
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+        // The send applied (its receipt exists) but the process died before the acknowledgement.
+        fixture.failing.value = false;
+        fixture.receipts.set("command:b", "Task B");
+        const turnsBefore = fixture.turns.length;
+        yield* Effect.gen(function* () {
+          yield* settle;
+          const store = yield* OwnerWorkStore.OwnerWorkStore;
+          assert.deepStrictEqual(yield* store.pendingDispatches(), []);
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        assert.strictEqual(fixture.turns.length, turnsBefore);
+        assert.isFalse(fixture.accepted.includes("command:b"));
+      }),
+    ),
+  );
+
+  it.live("continues a proposal-only turn on the same item, bounded, without displacing work", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        const runEnded = (runId: string, status = "completed") =>
+          PubSub.publish(fixture.events, {
+            type: "run.updated",
+            threadId: OWNER,
+            payload: { id: runId, threadId: OWNER, status },
+          } as unknown as OrchestrationV2DomainEvent);
+        yield* Effect.gen(function* () {
+          yield* send("a", "Task A");
+          yield* send("b", "Task B");
+          const origins = fixture.live.origins;
+          // An unrelated run (a steer's) ends: it neither continues A nor spends its budget.
+          origins.set("run:steer", "message:steer");
+          yield* runEnded("run:steer");
+          yield* settle;
+          assert.deepStrictEqual(ownerDispatches(fixture), []);
+          // A's turn ends with only a proposal: no completion, no dependency.
+          origins.set("run:1", "message:a");
+          yield* runEnded("run:1");
+          yield* settle;
+          const continued = `server:owner-work:${item("a")}#1@run:1`;
+          assert.deepStrictEqual(ownerDispatches(fixture), [continued]);
+          // The same run end again (replayed event) adds nothing; a failed turn never continues.
+          yield* runEnded("run:1");
+          yield* runEnded("run:x", "failed");
+          yield* runEnded("run:y", "interrupted");
+          yield* settle;
+          assert.deepStrictEqual(ownerDispatches(fixture), [continued]);
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+          assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
+          assert.isFalse(fixture.accepted.includes("command:b"));
+
+          // A genuine dependency: unrelated status events neither wake nor displace A.
+          yield* call(OWNER, "task_blocked", {
+            itemId: item("a"),
+            dependency: { kind: "task", taskId: "task-1" },
+          });
+          yield* PubSub.publish(fixture.events, subagentDone("task-9", "completed"));
+          yield* PubSub.publish(fixture.events, subagentDone("task-1", "running"));
+          yield* runEnded("run:2");
+          yield* settle;
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "blocked");
+          assert.deepStrictEqual(ownerDispatches(fixture), [continued]);
+          // The matched wake resumes A itself, never B.
+          yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
+          yield* settle;
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+          assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
+          // Each later proposal-only end continues A, at most twice per revision.
+          // Each run started by A's latest delivery, its continuations included.
+          const resumed = `owner-work-message:${item("a")}#2`;
+          origins.set("run:3", resumed);
+          origins.set("run:4", `${resumed}@run:3`);
+          origins.set("run:5", `${resumed}@run:4`);
+          for (const runId of ["run:3", "run:4", "run:5"]) yield* runEnded(runId);
+          yield* settle;
+          assert.deepStrictEqual(ownerDispatches(fixture), [
+            continued,
+            `server:owner-work:${item("a")}#2`,
+            `server:owner-work:${item("a")}#2@run:3`,
+            `server:owner-work:${item("a")}#2@run:4`,
+          ]);
+          assert.isFalse(fixture.accepted.includes("command:b"));
+          assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+      }),
+    ),
+  );
+
+  it.live("withdraws a failed send and replays a persisted admission after a crash", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          fixture.failing.value = true;
+          yield* send("lost", "Never delivered");
+          assert.strictEqual(yield* statusOf(OWNER, item("lost")), "cancelled");
+          fixture.failing.value = false;
+          // Crash between the durable admission and its send: admit without acknowledging.
+          const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+          yield* loop.admit({
+            ownerThreadId: OWNER,
+            ingress: { kind: "user" },
+            commandId: "command:crash",
+            messageId: "message:crash",
+            message: "Run the fixture suite",
+            envelope: JSON.stringify(crashCommand),
+          });
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+
+        // Restart: recovery replays the original envelope, attachments and model included.
+        yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        assert.deepStrictEqual(fixture.accepted, ["command:crash"]);
+        assert.deepStrictEqual(fixture.sent.get("command:crash"), crashCommand);
+        yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        assert.deepStrictEqual(fixture.accepted, ["command:crash"]);
+      }),
+    ),
+  );
+
+  it.live("parks on a block, wakes only on the exact dependency and stays idle otherwise", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          yield* send("a", "Task A");
+          yield* send("b", "Task B");
+          const blocked = structured(
+            yield* call(OWNER, "task_blocked", {
+              itemId: item("a"),
+              dependency: { kind: "task", taskId: "task-1" },
+            }),
+          );
+          // A hold never advances: B waits until A completes.
+          assert.isNull(blocked.started);
+          assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
+          assert.include(
+            errorText(
+              yield* call(OWNER, "task_blocked", {
+                itemId: item("b"),
+                dependency: { kind: "approval", requestId: "req-1" },
+              }),
+            ),
+            "not this thread's active item",
+          );
+
+          yield* PubSub.publish(fixture.events, subagentDone("task-9", "completed"));
+          yield* PubSub.publish(fixture.events, subagentDone("task-1", "running"));
+          yield* settle;
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "blocked");
+          assert.deepStrictEqual(ownerDispatches(fixture), []);
+
+          yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
+          yield* settle;
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+          assert.deepStrictEqual(ownerDispatches(fixture), [`server:owner-work:${item("a")}#2`]);
+          yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
+          yield* settle;
+          assert.strictEqual(ownerDispatches(fixture).length, 1);
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+      }),
+    ),
+  );
+
+  it.live("holds a wake while the owner is archived and delivers on unarchive", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          yield* send("a", "Task A");
+          yield* call(OWNER, "task_blocked", {
+            itemId: item("a"),
+            dependency: { kind: "task", taskId: "task-1" },
+          });
+          const live = fixture.shells.get(OWNER)!;
+          fixture.shells.set(OWNER, {
+            ...live,
+            archivedAt: DateTime.makeUnsafe("2026-12-11T00:00:00.000Z"),
+          });
+          yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
+          yield* settle;
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+          assert.deepStrictEqual(ownerDispatches(fixture), []);
+
+          fixture.shells.set(OWNER, live);
+          yield* PubSub.publish(fixture.events, {
+            type: "thread.unarchived",
+            threadId: OWNER,
+          } as unknown as OrchestrationV2DomainEvent);
+          yield* settle;
+          assert.deepStrictEqual(ownerDispatches(fixture), [`server:owner-work:${item("a")}#2`]);
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+      }),
+    ),
+  );
+
+  it.live("admits trusted user ingress and applies user-only holds and Stop", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          const loop = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          const userSend = (
+            messageId: string,
+            text: string,
+            extra: Record<string, unknown> = {},
+          ) => {
+            const command = {
+              type: "message.dispatch",
+              commandId: `command:${messageId}`,
+              threadId: OWNER,
+              messageId,
+              text,
+              attachments: [],
+              createdBy: "user",
+              creationSource: "web",
+              dispatchMode: { type: "queue_after_active" },
+              ...extra,
+            } as never;
+            return OwnerWorkIngress.withUserIngress(
+              loop,
+              threads,
+              command,
+              (owned) => threads.dispatch(owned as never).pipe(Effect.as("dispatched")),
+              () => "controlled",
+            );
+          };
+          const userItem = (messageId: string) => workItemId(OWNER, messageId);
+          // The composer's default `auto` send while an untracked run is live: the admitted item
+          // starts its own queued run instead of joining that run.
+          fixture.live.message = "message:untracked";
+          yield* userSend("u1", "Rename fixture helper", {
+            deliveryIntent: "auto",
+            dispatchMode: { type: "start_immediately" },
+          });
+          assert.strictEqual(yield* statusOf(OWNER, userItem("u1")), "active");
+          const u1 = fixture.sent.get("command:u1") as {
+            dispatchMode: unknown;
+            deliveryIntent?: unknown;
+          };
+          assert.deepStrictEqual(u1.dispatchMode, { type: "queue_after_active" });
+          assert.isUndefined(u1.deliveryIntent);
+          // Authenticated steering reaches the active turn immediately and is not new work: it
+          // neither completes u1 nor starts anything. Slash commands are not work either.
+          assert.strictEqual(
+            yield* userSend("u2", "Also add a changelog entry", {
+              deliveryIntent: "steer",
+              dispatchMode: { type: "steer_active", targetRunId: "run" },
+            }),
+            "dispatched",
+          );
+          assert.deepStrictEqual(
+            fixture.accepted.filter((id) => id === "command:u2"),
+            ["command:u2"],
+          );
+          assert.deepStrictEqual(
+            (fixture.sent.get("command:u2") as { dispatchMode: unknown }).dispatchMode,
+            {
+              type: "steer_active",
+              targetRunId: "run",
+            },
+          );
+          yield* userSend("u3", "/compact");
+          // A server continuation of a steer is not a new request.
+          yield* userSend("u5", "continue", { steerFollowUpOfRunId: "run" });
+          assert.isUndefined(yield* statusOf(OWNER, userItem("u2")));
+          assert.strictEqual(yield* statusOf(OWNER, userItem("u1")), "active");
+          assert.isUndefined(yield* statusOf(OWNER, userItem("u3")));
+          assert.isUndefined(yield* statusOf(OWNER, userItem("u5")));
+          // An ordinary later request is held, not delivered, while u1 is open.
+          assert.strictEqual(yield* userSend("u4", "Then update the docs index"), "controlled");
+          assert.isFalse(fixture.accepted.includes("command:u4"));
+
+          // Stop parks the current item; the next one does not start.
+          yield* OwnerWorkIngress.withUserIngress(
+            loop,
+            threads,
+            // The advertised Stop button dispatches `thread.stop` without a reason.
+            { type: "thread.stop", commandId: "stop", threadId: OWNER } as never,
+            () => Effect.void,
+            () => undefined,
+          );
+          assert.strictEqual(yield* statusOf(OWNER, userItem("u1")), "paused");
+          assert.strictEqual(yield* statusOf(OWNER, userItem("u4")), "ready");
+          assert.include(
+            errorText(
+              yield* call(OWNER, "task_completed", { itemId: userItem("u1"), evidence: "x" }),
+            ),
+            "held by the user",
+          );
+          const turnsBefore = fixture.turns.length;
+          assert.strictEqual(yield* userSend("c1", "!work resume #1"), "controlled");
+          assert.strictEqual(yield* statusOf(OWNER, userItem("u1")), "active");
+          assert.deepStrictEqual(ownerDispatches(fixture), [
+            `server:owner-work:${userItem("u1")}#2`,
+          ]);
+          yield* userSend("u6", "Then tidy the fixture names");
+          yield* userSend("c2", "!work cancel #3");
+          assert.strictEqual(yield* statusOf(OWNER, userItem("u6")), "cancelled");
+          assert.isFalse(fixture.accepted.includes("command:u6"));
+          assert.isUndefined(yield* statusOf(OWNER, userItem("c1")));
+          // Controls reach neither thread management nor a model turn; only the resume
+          // reservation's own prompt did.
+          assert.isFalse(fixture.accepted.includes("command:c1"));
+          assert.isFalse(fixture.accepted.includes("command:c2"));
+          assert.deepStrictEqual(fixture.turns.slice(turnsBefore), [
+            `server:owner-work:${userItem("u1")}#2`,
+          ]);
+
+          // Cancelling the current item parks the list: B stays ready and nothing advances
+          // until the user resumes it explicitly.
+          yield* userSend("c3", "!work cancel #1");
+          assert.strictEqual(yield* statusOf(OWNER, userItem("u4")), "ready");
+          const parkedTurns = fixture.turns.length;
+          yield* settle;
+          assert.strictEqual(fixture.turns.length, parkedTurns);
+          yield* userSend("c4", "!work resume #2");
+          assert.strictEqual(yield* statusOf(OWNER, userItem("u4")), "active");
+          // u4 never started, so its own held message is delivered, once, under its own IDs.
+          assert.deepStrictEqual(fixture.turns.slice(parkedTurns), ["command:u4"]);
+        }).pipe(
+          Effect.provide(Layer.mergeAll(fixture.threads, serverLayer(fixture, dbPath, "service"))),
+        );
+      }),
+    ),
+  );
+
+  it.live("replays a peer handover unchanged and refuses an envelope that names another send", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        const handover = {
+          projectId: fixture.shells.get(OWNER)!.projectId,
+          commandId: CommandId.make("command:peer-crash"),
+          threadId: OWNER,
+          senderThreadId: PEER,
+          messageId: MessageId.make("message:peer-crash"),
+          text: "Take over the release\n\nHandover: branch dev/x, tests green at abc",
+          attachments: [],
+          mode: "queue",
+          outputSchema: { type: "object" },
+          createdBy: "agent",
+          creationSource: "mcp",
+        } as const;
+        yield* Effect.gen(function* () {
+          const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+          yield* loop.admit({
+            ownerThreadId: OWNER,
+            ingress: { kind: "peer", senderThreadId: PEER },
+            commandId: handover.commandId,
+            messageId: handover.messageId,
+            message: "Take over the release",
+            envelope: JSON.stringify(handover),
+          });
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+        yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        assert.deepStrictEqual(fixture.sent.get("command:peer-crash"), handover);
+
+        // A stored envelope that does not match its source is never sent and stays pending.
+        const forged = { ...handover, commandId: "command:other", createdBy: "user" };
+        const other = ThreadId.make("thread:fixture-other");
+        fixture.shells.set(other, liveThreadShell(other));
+        yield* Effect.gen(function* () {
+          const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+          yield* loop.admit({
+            ownerThreadId: other,
+            ingress: { kind: "peer", senderThreadId: PEER },
+            commandId: "command:forged",
+            messageId: "message:forged",
+            message: "Forged",
+            envelope: JSON.stringify(forged),
+          });
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+        yield* Effect.gen(function* () {
+          yield* settle;
+          const store = yield* OwnerWorkStore.OwnerWorkStore;
+          const pending = yield* store.pendingDispatches();
+          assert.deepStrictEqual(
+            pending.map((dispatch) => dispatch.ownerThreadId),
+            [other],
+          );
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        assert.isFalse(fixture.accepted.includes("command:other"));
+        assert.isFalse(fixture.accepted.includes("command:forged"));
+      }),
+    ),
+  );
+
+  it.live("keeps a held upload through a failure between admission and owner retention", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        const attachmentsDir = NodePath.join(NodePath.dirname(dbPath), "attachments");
+        NodeFS.mkdirSync(attachmentsDir);
+        const upload = "pending-00000000-0000-4000-8000-000000000009";
+        const uploadPath = NodePath.join(attachmentsDir, `${upload}.png`);
+        NodeFS.writeFileSync(uploadPath, "pixels");
+        const uploadedAt = 1_800_000_000;
+        const sweepAt = (uploadedAt + 2 * 24 * 60 * 60) * 1000;
+        NodeFS.utimesSync(uploadPath, uploadedAt, uploadedAt);
+        const heldDir = NodePath.join(attachmentsDir, ".held");
+        const recordOf = (key: string) =>
+          NodePath.join(
+            heldDir,
+            `${NodeCrypto.createHash("sha256").update(key).digest("hex").slice(0, 32)}.json`,
+          );
+        const admit = (messageId: string, envelope: string) =>
+          Effect.gen(function* () {
+            const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+            return yield* loop.admit({
+              ownerThreadId: OWNER,
+              ingress: { kind: "user" },
+              commandId: `command:${messageId}`,
+              messageId,
+              message: `Task ${messageId}`,
+              envelope,
+            });
+          });
+        const layer = OwnerWorkLoop.layerService.pipe(
+          Layer.provideMerge(
+            OwnerWorkStore.layer.pipe(
+              Layer.provide(SqlitePersistence.layerFromPath(dbPath)),
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+          Layer.provide(
+            Layer.mergeAll(
+              fixture.threads,
+              fixture.orchestrator,
+              fixture.projections,
+              Layer.mock(ServerConfig.ServerConfig)({ attachmentsDir } as never),
+            ),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          yield* admit("message:a", "{}");
+          // The owner's own record cannot be written: the process "dies" right after the commit.
+          NodeFS.mkdirSync(recordOf(`owner-work:${OWNER}`), { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(recordOf(`owner-work:${OWNER}`), "x"), "");
+          const held = yield* admit("message:b", JSON.stringify({ attachments: [{ id: upload }] }));
+          assert.isTrue(held?.queued === true);
+          // The pin written before the commit still protects it from a restart's sweep.
+          sweepStalePendingAttachments({ attachmentsDir, nowMs: sweepAt });
+          assert.isTrue(NodeFS.existsSync(uploadPath));
+          // Once the owner's record is written, it takes over and the pin is released.
+          NodeFS.rmSync(recordOf(`owner-work:${OWNER}`), { recursive: true, force: true });
+          yield* admit("message:b", JSON.stringify({ attachments: [{ id: upload }] }));
+          assert.isFalse(
+            NodeFS.existsSync(recordOf(`owner-work-item:${workItemId(OWNER, "message:b")}`)),
+          );
+          sweepStalePendingAttachments({ attachmentsDir, nowMs: sweepAt });
+          assert.isTrue(NodeFS.existsSync(uploadPath));
+        }).pipe(Effect.provide(layer));
+        // A pin that cannot be written refuses the admission before anything commits.
+        NodeFS.rmSync(heldDir, { recursive: true, force: true });
+        NodeFS.writeFileSync(heldDir, "");
+        const refused = yield* admit(
+          "message:c",
+          JSON.stringify({ attachments: [{ id: upload }] }),
+        ).pipe(Effect.provide(layer), Effect.flip);
+        assert.include(refused.message, "retention failed");
+        const state = yield* Effect.gen(function* () {
+          return yield* (yield* OwnerWorkStore.OwnerWorkStore).load(OWNER);
+        }).pipe(Effect.provide(layer));
+        assert.isUndefined(state.items.find((i) => i.id === workItemId(OWNER, "message:c")));
+      }),
+    ),
+  );
+
+  it.live("retries an initial send interrupted before its receipt, once, without a restart", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          const loop = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          const command = {
+            type: "message.dispatch",
+            commandId: "command:i1",
+            threadId: OWNER,
+            messageId: "i1",
+            text: "Fix the flaky test",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+            dispatchMode: { type: "queue_after_active" },
+          } as never;
+          const ingress = <E>(send: (owned: OrchestrationV2Command) => Effect.Effect<string, E>) =>
+            OwnerWorkIngress.withUserIngress(loop, threads, command, send, () => "controlled");
+          // The first send is interrupted before it applies: no receipt, the reservation pending.
+          const first = yield* Effect.exit(ingress(() => Effect.interrupt));
+          assert.isTrue(first._tag === "Failure");
+          assert.isFalse(fixture.accepted.includes("command:i1"));
+          assert.strictEqual(yield* statusOf(OWNER, workItemId(OWNER, "i1")), "active");
+          // The same command retried on the idle owner sends it now, exactly once.
+          const dispatch = (owned: OrchestrationV2Command) =>
+            threads.dispatch(owned).pipe(Effect.as("dispatched"));
+          assert.strictEqual(yield* ingress(dispatch), "dispatched");
+          yield* settle;
+          // A further retry after it was delivered is the ordinary, deduped send.
+          yield* ingress(dispatch);
+          yield* settle;
+          assert.deepStrictEqual(
+            fixture.turns.filter((id) => id === "command:i1"),
+            ["command:i1"],
+          );
+          assert.deepStrictEqual(ownerDispatches(fixture), []);
+          assert.strictEqual(yield* statusOf(OWNER, workItemId(OWNER, "i1")), "active");
+        }).pipe(
+          Effect.provide(Layer.mergeAll(fixture.threads, serverLayer(fixture, dbPath, "service"))),
+        );
+      }),
+    ),
+  );
+  it.live("holds a first send the user cancels while its retention is awaited", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        const attachmentsDir = NodePath.join(NodePath.dirname(dbPath), "attachments");
+        NodeFS.mkdirSync(attachmentsDir);
+        const reached = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let armed = false;
+        // A barrier inside admission's awaited retention, after the admission snapshot committed.
+        const gatedStore = Layer.effect(
+          OwnerWorkStore.OwnerWorkStore,
+          Effect.map(OwnerWorkStore.OwnerWorkStore, (store) =>
+            OwnerWorkStore.OwnerWorkStore.of({
+              ...store,
+              load: (ownerThreadId) =>
+                armed
+                  ? Effect.sync(() => {
+                      armed = false;
+                    }).pipe(
+                      Effect.andThen(Deferred.succeed(reached, undefined)),
+                      Effect.andThen(Deferred.await(release)),
+                      Effect.andThen(store.load(ownerThreadId)),
+                    )
+                  : store.load(ownerThreadId),
+            }),
+          ),
+        ).pipe(
+          Layer.provideMerge(
+            OwnerWorkStore.layer.pipe(
+              Layer.provide(SqlitePersistence.layerFromPath(dbPath)),
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        );
+        const layer = OwnerWorkLoop.layerService.pipe(
+          Layer.provideMerge(gatedStore),
+          Layer.provideMerge(
+            Layer.mergeAll(
+              fixture.threads,
+              fixture.orchestrator,
+              fixture.projections,
+              Layer.mock(ServerConfig.ServerConfig)({ attachmentsDir } as never),
+            ),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const loop = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          const command = {
+            type: "message.dispatch",
+            commandId: "command:r1",
+            threadId: OWNER,
+            messageId: "r1",
+            text: "Rotate the keys",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+            dispatchMode: { type: "queue_after_active" },
+          } as never;
+          const sent: Array<string> = [];
+          armed = true;
+          const fiber = yield* Effect.forkChild(
+            OwnerWorkIngress.withUserIngress(
+              loop,
+              threads,
+              command,
+              (owned) =>
+                Effect.sync(() => sent.push("r1")).pipe(
+                  Effect.andThen(threads.dispatch(owned)),
+                  Effect.as("dispatched"),
+                ),
+              () => "controlled",
+            ),
+          );
+          yield* Deferred.await(reached);
+          // The user's cancel commits while admission still awaits its retention write.
+          const cancelled = yield* (yield* OwnerWorkLoop.OwnerWorkLoop).control({
+            ownerThreadId: OWNER,
+            ref: workItemId(OWNER, "r1"),
+            action: "cancel",
+          });
+          assert.isTrue(cancelled.ok);
+          yield* Deferred.succeed(release, undefined);
+          assert.strictEqual(yield* Fiber.join(fiber), "controlled");
+          assert.deepStrictEqual(sent, []);
+          assert.isFalse(fixture.accepted.includes("command:r1"));
+          assert.strictEqual(yield* statusOf(OWNER, workItemId(OWNER, "r1")), "cancelled");
+          // Recovery has nothing to start: the cancelled reservation was never claimed.
+          const store = yield* OwnerWorkStore.OwnerWorkStore;
+          assert.deepStrictEqual(yield* store.pendingDispatches(), []);
+        }).pipe(Effect.provide(layer));
+      }),
+    ),
+  );
+
+  it.live("holds replays of a reservation that A's live run has not yet delivered", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+          yield* send("a", "Task A");
+          yield* send("b", "Add audit log");
+          // A reports while its run is still live: B is reserved but not yet sent.
+          yield* call(OWNER, "task_completed", { itemId: item("a"), evidence: "CI green at abc" });
+          yield* PubSub.publish(fixture.events, {
+            type: "run.updated",
+            threadId: OWNER,
+            payload: { id: "run:a", threadId: OWNER, status: "running" },
+          } as unknown as OrchestrationV2DomainEvent);
+          yield* settle;
+          assert.strictEqual(yield* statusOf(OWNER, item("b")), "active");
+          // A replay of B's original send before A exits stays held.
+          yield* send("b", "Add audit log");
+          yield* settle;
+          assert.isFalse(fixture.accepted.includes("command:b"));
+          // Cancelled during the window, a replay still stays held, even after A exits.
+          yield* loop.control({ ownerThreadId: OWNER, ref: item("b"), action: "cancel" });
+          yield* send("b", "Add audit log");
+          yield* PubSub.publish(fixture.events, {
+            type: "run.updated",
+            threadId: OWNER,
+            payload: { id: "run:a", threadId: OWNER, status: "completed" },
+          } as unknown as OrchestrationV2DomainEvent);
+          yield* settle;
+          yield* send("b", "Add audit log");
+          yield* settle;
+          assert.isFalse(fixture.accepted.includes("command:b"));
+          assert.strictEqual(yield* statusOf(OWNER, item("b")), "cancelled");
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+      }),
+    ),
+  );
+
+  it.live("resumes a paused undelivered reservation with its original message", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+          yield* send("a", "Task A");
+          yield* send("b", "Add audit log");
+          yield* call(OWNER, "task_completed", { itemId: item("a"), evidence: "CI green at abc" });
+          yield* loop.control({ ownerThreadId: OWNER, ref: item("b"), action: "pause" });
+          yield* loop.control({ ownerThreadId: OWNER, ref: item("b"), action: "resume" });
+          yield* PubSub.publish(fixture.events, {
+            type: "run.updated",
+            threadId: OWNER,
+            payload: { id: "run:a", threadId: OWNER, status: "completed" },
+          } as unknown as OrchestrationV2DomainEvent);
+          yield* settle;
+          // Delivered once, as the original source message, never as a resume summary prompt.
+          assert.deepStrictEqual(
+            fixture.accepted.filter(
+              (id) => id.startsWith("command:b") || id.includes("owner-work"),
+            ),
+            ["command:b"],
+          );
+          assert.strictEqual(
+            (fixture.sent.get("command:b") as { text: string }).text,
+            "Add audit log",
+          );
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+      }),
+    ),
+  );
+
+  it.live("keeps queued bodies opaque, holds a cancelled replay, and fences waits", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+          yield* send("a", "Task A");
+          yield* send("b", "Secret plan for B");
+          yield* settle;
+          // A later queued item's title and body are not readable by A's turn.
+          const listed = structured(yield* call(OWNER, "t3_work_list"))
+            .open as unknown as ReadonlyArray<{
+            readonly id: string;
+            readonly title: string;
+            readonly nextStep: string;
+          }>;
+          const queued = listed.find((entry) => entry.id === item("b"))!;
+          assert.strictEqual(queued.title, QUEUED_TITLE);
+          assert.strictEqual(queued.nextStep, "");
+          assert.notInclude(JSON.stringify(listed), "Secret plan");
+
+          // The user cancels B before delivery; a replay of the same send stays held.
+          yield* loop.control({ ownerThreadId: OWNER, ref: item("b"), action: "cancel" });
+          yield* send("b", "Secret plan for B");
+          yield* settle;
+          assert.isFalse(fixture.accepted.includes("command:b"));
+          assert.strictEqual(yield* statusOf(OWNER, item("b")), "cancelled");
+
+          // A wait on a task that already finished resumes A as soon as it is registered.
+          fixture.live.subagents.push({ id: "task-done", status: "completed" });
+          yield* call(OWNER, "task_blocked", {
+            itemId: item("a"),
+            dependency: { kind: "task", taskId: "task-done" },
+          });
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+
+          // Stop pauses a blocked current item; its later wake does not resume it.
+          yield* call(OWNER, "task_blocked", {
+            itemId: item("a"),
+            dependency: { kind: "task", taskId: "task-2" },
+          });
+          yield* loop.stoppedByUser(OWNER);
+          yield* PubSub.publish(fixture.events, subagentDone("task-2", "completed"));
+          yield* settle;
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "paused");
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+      }),
+    ),
+  );
+});

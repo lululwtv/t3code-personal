@@ -18,6 +18,7 @@ import {
 } from "@t3tools/contracts";
 import type {
   IssueTrackerError,
+  IssueWriteExpectation,
   StandaloneIssueTrackerApi,
   TrackerIssueSummary,
 } from "@t3tools/source-control-core/server/IssueTracker";
@@ -238,6 +239,21 @@ const matchesUser = (user: JiraApi.JiraUser, named: string) =>
   sameText(user.displayName, named) ||
   sameText(user.emailAddress, named);
 
+/**
+ * An exact account id wins; a display name or email must name exactly one account, since two
+ * people can share a display name. `"ambiguous"` when it names several.
+ */
+const pickUser = (
+  users: ReadonlyArray<JiraApi.JiraUser>,
+  named: string,
+): JiraApi.JiraUser | "ambiguous" | undefined => {
+  const byId = users.find((user) => user.accountId === named);
+  if (byId !== undefined) return byId;
+  const byName = users.filter((user) => matchesUser(user, named));
+  // Pages can repeat an account; only distinct accounts make a name ambiguous.
+  return new Set(byName.map((user) => user.accountId)).size > 1 ? "ambiguous" : byName[0];
+};
+
 export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraApi> = Effect.gen(
   function* () {
     const jira = yield* JiraApi.JiraApi;
@@ -279,7 +295,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
       project: string,
       named: string,
     ) {
-      const byName = (yield* jira.findUsers(named)).find((user) => matchesUser(user, named));
+      const byName = pickUser(yield* jira.findUsers(named), named);
       // A picker search past the pages read sends an account id, which user search does not match.
       if (byName !== undefined || /[\s@]/u.test(named)) return byName;
       const { users } = yield* jira.assignable(project, { accountId: named });
@@ -300,9 +316,14 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
       const project = projectKey(scope);
       const { users } = yield* jira.assignable(project);
       // Jira hides users after paging, so the pages read never prove someone is missing.
-      const found =
-        users.find((user) => matchesUser(user, first)) ??
-        (yield* assignableBeyondPages(project, first));
+      const found = pickUser(users, first) ?? (yield* assignableBeyondPages(project, first));
+      if (found === "ambiguous") {
+        return yield* JiraApi.fail(
+          operation,
+          "failed",
+          `"${first}" names more than one account; assign by account id.`,
+        );
+      }
       if (found === undefined) {
         return yield* JiraApi.fail(
           operation,
@@ -322,9 +343,28 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
           : Effect.succeed(label.trim()),
       );
 
+    /** A key can move with its issue to another project; only stable ids prove it is the same one. */
+    const expectedHere = (
+      operation: string,
+      issue: JiraApi.JiraIssue,
+      expected: IssueWriteExpectation | undefined,
+    ) =>
+      expected === undefined ||
+      (issue.id === expected.issueId &&
+        issue.fields.project?.id === expected.scopeId &&
+        (expected.marker === undefined ||
+          adfToMarkdown(issue.fields.description).includes(expected.marker)))
+        ? Effect.void
+        : JiraApi.fail(
+            operation,
+            "failed",
+            `${issue.key} is no longer the expected issue in the expected project; nothing is written.`,
+          );
+
     const api: StandaloneIssueTrackerApi = {
       kind: JiraApi.KIND,
       capabilities: CAPABILITIES,
+      verifiesExpected: true,
       standalone: DESCRIPTOR,
       parseIssueUrl: parseJiraIssueUrl,
 
@@ -435,6 +475,25 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
           commentsCursor: page.total > page.comments.length ? String(page.comments.length) : null,
           events: toEvents(issue.changelog?.histories ?? []),
           linkedPullRequests: [],
+          // The project id, not its key: a key can be renamed and then reused.
+          ...(issue.fields.project?.id === undefined
+            ? {}
+            : {
+                identity: {
+                  scopeId: issue.fields.project.id,
+                  issueId: issue.id,
+                  assigneeIds:
+                    issue.fields.assignee == null ? [] : [issue.fields.assignee.accountId],
+                  ...(issue.fields.status.id === undefined
+                    ? {}
+                    : { stateId: issue.fields.status.id }),
+                  transitions: (issue.transitions ?? []).flatMap((transition) =>
+                    transition.to.id === undefined
+                      ? []
+                      : [{ id: transition.id, toStateId: transition.to.id }],
+                  ),
+                },
+              }),
         };
       }),
 
@@ -453,12 +512,50 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
       }),
 
       create: Effect.fn("JiraIssueTracker.create")(function* (input) {
-        const project = projectKey(input.scope);
+        const exact = input.scopeId !== undefined || input.assigneeIds !== undefined;
+        if (
+          exact &&
+          (input.scopeId === undefined ||
+            input.assigneeIds === undefined ||
+            input.assigneeIds.length !== input.assignees.length)
+        ) {
+          return yield* JiraApi.fail(
+            "create",
+            "failed",
+            "A create by stable id needs the project id and an account id for every assignee.",
+          );
+        }
+        // A project key can be renamed and reused, so an exact create addresses the project by id.
+        const project = input.scopeId ?? projectKey(input.scope);
+        const exactAssignee = Effect.fn("JiraIssueTracker.exactAssignee")(function* (
+          ids: ReadonlyArray<string>,
+        ) {
+          const [first, ...rest] = ids;
+          if (first === undefined) return null;
+          if (rest.length > 0) {
+            return yield* JiraApi.fail(
+              "create",
+              "failed",
+              "A Jira issue has one assignee at most.",
+            );
+          }
+          const { users } = yield* jira.assignable(project, { accountId: first });
+          if (!users.some((user) => user.accountId === first)) {
+            return yield* JiraApi.fail(
+              "create",
+              "failed",
+              `Account ${first} cannot be assigned issues in this Jira project.`,
+            );
+          }
+          return first;
+        });
         const [origin, types, labels, assignee] = yield* Effect.all([
           jira.origin,
           jira.issueTypes(project),
           labelNames("create", input.labels),
-          accountId("create", input.scope, input.assignees),
+          input.assigneeIds === undefined
+            ? accountId("create", input.scope, input.assignees)
+            : exactAssignee(input.assigneeIds),
         ]);
         // Jira files nothing without a type; a Task is the one nearly every project has.
         const type =
@@ -472,7 +569,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
           );
         }
         const created = yield* jira.createIssue({
-          project: { key: project },
+          project: input.scopeId === undefined ? { key: project } : { id: input.scopeId },
           issuetype: { id: type.id },
           summary: input.title,
           ...(input.body.trim().length === 0 ? {} : { description: markdownToAdf(input.body) }),
@@ -520,6 +617,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
       setState: Effect.fn("JiraIssueTracker.setState")(function* (input) {
         const key = yield* requireProjectKey("setState", input);
         const issue = yield* jira.getIssue(key);
+        yield* expectedHere("setState", issue, input.expected);
         if (issue.fields.status.name === input.state) return;
         const transitions = issue.transitions ?? [];
         // A move's own name picks one of several that reach the same status (Resolve, Cancel).
@@ -540,7 +638,26 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
             `This issue's workflow has no move to "${input.state}" from "${issue.fields.status.name}".`,
           );
         }
-        yield* jira.transition(key, wanted.id);
+        // An exact write names the verified issue by id; its key could have moved.
+        yield* jira.transition(input.expected === undefined ? key : issue.id, wanted.id);
+      }),
+
+      transition: Effect.fn("JiraIssueTracker.transition")(function* (input) {
+        const key = yield* requireProjectKey("transition", input);
+        const issue = yield* jira.getIssue(key);
+        yield* expectedHere("transition", issue, input.expected);
+        const offered = (issue.transitions ?? []).find(
+          (transition) => transition.id === input.transitionId,
+        );
+        // Re-read right before the write: a workflow edit can retarget or withdraw a move.
+        if (offered === undefined || offered.to.id !== input.toStateId) {
+          return yield* JiraApi.fail(
+            "transition",
+            "failed",
+            `${key} does not offer move ${input.transitionId} to status ${input.toStateId} now.`,
+          );
+        }
+        yield* jira.transition(input.expected === undefined ? key : issue.id, offered.id);
       }),
 
       listCandidates: (input) =>
@@ -554,14 +671,20 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
               projectKey(input.scope),
               input.query === undefined ? undefined : { query: input.query },
             ),
+            jira.project(projectKey(input.scope)),
           ],
-          { concurrency: 2 },
+          { concurrency: 3 },
         ).pipe(
-          Effect.map(([labels, people]) => ({
+          Effect.map(([labels, people, project]) => ({
+            scopeId: project.id,
             labels: labels.names.flatMap((name) =>
               name.trim() ? [{ name, color: null, description: null }] : [],
             ),
-            assignees: people.users.map((user) => ({ ...toActor(user), id: user.accountId })),
+            assignees: people.users.map((user) => ({
+              ...toActor(user),
+              id: user.accountId,
+              accountId: user.accountId,
+            })),
             // Jira filters each assignable page after reading it, so no page shows the list ended.
             assigneeSearch: true,
             truncated: labels.truncated || people.truncated,

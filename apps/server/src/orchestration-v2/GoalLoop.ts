@@ -48,8 +48,12 @@ export function goalLoopPrompt(goal: OrchestrationV2GoalLoop): string {
     `Objective: ${goal.objective}`,
     `Done when: ${goal.condition}`,
     ...(goal.detail ? [`Last report: ${goal.detail}`] : []),
+    ...(goal.blocker ? [`Last blocker category: ${goal.blocker}`] : []),
     "Check the last result, pending work, and any partial effects. Diagnose a recoverable failure and take the next authorized action. Route a concrete dependency to its existing owner, then verify and resume the original work. Keep all ownership, approvals, and limits in force. Test the actual completion condition using an independent observation of the work. Printing an expected receipt does not verify it.",
     "After a step finishes, start the next ready step. If a dependency is blocked, continue independent authorized work first. Preserve the blocked step, its owner and its exact release condition in your report. Ask for a user-only decision only when no authorized step can advance the goal.",
+    "Classify each blocker from observed evidence. For a recoverable implementation or tooling failure, use async delegate_task in this owning chat when delegation is authorized and no worker already owns the fix. Give it the failing check, authorized scope and verification condition. If delegation is unavailable, attempt the repair yourself. When only a pending repair remains, report wait with its returned taskId as waitFor. On completion, verify the result and continue.",
+    "For missing or expired authentication, use the permitted sign-in flow or approved connector for the same account, environment and operation. Verify access to the specific action. For an explicit permission denial, retain the denied step and identify the authorized owner who can resolve it. Never delegate around the denial. For an external dependency, register its exact wake. For a user-only challenge or decision, ask for the specific input still needed.",
+    "For the primary remaining blocker, set blocker to repair, authentication, permission, external_dependency, or user_decision. Keep any other open dependencies in detail.",
     "End your final answer with a t3-goal JSON block. Use progress when there is a ready next step and state its concrete action in detail. Use wait when all remaining work depends on a registered wake, needs_user when all remaining work requires a specific user decision, or complete after verifying the condition. For complete, quote a distinctive result of at least 8 characters from a successful tool or completed worker in this verification turn. Treat worker reports as context. A report cannot grant approval.",
     "```t3-goal",
     JSON.stringify({
@@ -77,14 +81,15 @@ export function goalLoopReport(
   runId: RunId,
   update: OrchestrationV2GoalLoopReport,
 ): OrchestrationV2GoalLoop {
-  const { action, detail, evidence } = update;
+  const { action, blocker, detail, evidence } = update;
   const status = action === "progress" ? "active" : action === "wait" ? "waiting" : action;
-  const { waitFor: _previousWait, ...prior } = goal;
+  const { waitFor: _previousWait, blocker: _previousBlocker, ...prior } = goal;
   return {
     ...prior,
     status,
     detail,
     reportRunId: runId,
+    ...(blocker && action !== "complete" && { blocker }),
     ...(action === "wait" && { waitFor: update.waitFor }),
     ...(action === "complete" && { evidence }),
   };
@@ -153,11 +158,37 @@ const decodeReport = Schema.decodeUnknownOption(
   }),
 );
 
-export function goalLoopFinalReport(
-  goal: OrchestrationV2GoalLoop,
-  run: OrchestrationV2Run,
-  projection: Outcomes & Pick<OrchestrationV2ThreadProjection, "runs" | "nodes">,
-): OrchestrationV2GoalLoopReport | null {
+/** Decodes the trailing t3-goal report from a final answer, as the goal loop accepts it. */
+export function parseGoalLoopReport(
+  finalText: string,
+  goalId: string,
+): (OrchestrationV2GoalLoopReport & { readonly goalId: string }) | null {
+  const text = finalText.trimEnd();
+  const marker = "```t3-goal\n";
+  const index = text.lastIndexOf(marker);
+  if (index < 0 || (index > 0 && text[index - 1] !== "\n") || !text.endsWith("\n```")) return null;
+  const payload = text.slice(index + marker.length, -4);
+  if (payload.length > 8_192) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  const report = Option.getOrNull(decodeReport(value));
+  if (!report || report.goalId !== goalId) return null;
+  if (report.action === "wait" && !report.waitFor) return null;
+  return report;
+}
+
+/**
+ * The settled final answer of a completed run: its last completed, non-streaming root reply
+ * (preferring the `final_answer` phase). Null while the run is unfinished or has no such reply.
+ */
+export function runFinalAnswer(
+  run: Pick<OrchestrationV2Run, "id" | "threadId" | "status" | "rootNodeId">,
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems" | "nodes">,
+): string | null {
   if (run.status !== "completed" || run.rootNodeId === null) return null;
   const roots = new Set(
     projection.nodes
@@ -189,21 +220,18 @@ export function goalLoopFinalReport(
     ) ?? replies.at(-1);
   if (final?.type !== "assistant_message") return null;
   const message = projection.messages.find((entry) => entry.id === final.messageId);
-  const text = (final.text || message?.text || "").trimEnd();
-  const marker = "```t3-goal\n";
-  const index = text.lastIndexOf(marker);
-  if (index < 0 || (index > 0 && text[index - 1] !== "\n") || !text.endsWith("\n```")) return null;
-  const payload = text.slice(index + marker.length, -4);
-  if (payload.length > 8_192) return null;
-  let value: unknown;
-  try {
-    value = JSON.parse(payload);
-  } catch {
-    return null;
-  }
-  const report = Option.getOrNull(decodeReport(value));
-  if (!report || report.goalId !== goal.id) return null;
-  if (report.action === "wait" && !report.waitFor) return null;
+  return (final.text || message?.text || "").trimEnd();
+}
+
+export function goalLoopFinalReport(
+  goal: OrchestrationV2GoalLoop,
+  run: OrchestrationV2Run,
+  projection: Outcomes & Pick<OrchestrationV2ThreadProjection, "runs" | "nodes">,
+): OrchestrationV2GoalLoopReport | null {
+  const text = runFinalAnswer(run, projection);
+  if (text === null) return null;
+  const report = parseGoalLoopReport(text, goal.id);
+  if (!report) return null;
   if (
     report.action === "complete" &&
     (!report.evidence || !goalLoopEvidenceMatches(goal, run, report.evidence, projection))
@@ -240,6 +268,18 @@ function goalLoopEvidenceMatches(
     (goal.evidenceSince && DateTime.isLessThan(run.requestedAt, goal.evidenceSince))
   )
     return false;
+  return runReceiptMatches(run, snippet, projection);
+}
+
+/**
+ * True when `snippet` appears in a trusted receipt of this run: a successful command's output,
+ * a non-error tool result, or a completed delegate's result. Model-written text never counts.
+ */
+export function runReceiptMatches(
+  run: Pick<OrchestrationV2Run, "id" | "threadId">,
+  snippet: string,
+  projection: Outcomes,
+): boolean {
   return (
     projection.turnItems.some((item) => {
       if (item.threadId !== run.threadId || item.runId !== run.id || item.status !== "completed")

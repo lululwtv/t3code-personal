@@ -1,0 +1,908 @@
+import {
+  CommandId,
+  MessageId,
+  OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+  type RunId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+
+import { writeHeldPendingAttachments } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import { forkParked } from "../serverActivation.ts";
+import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
+import { terminalPullRequestHead } from "./pullRequestWatch.ts";
+import { attachmentIsPendingUpload } from "./AttachmentClaims.ts";
+import {
+  blockTask,
+  currentItem,
+  MIN_EVIDENCE_LENGTH,
+  responseSettled,
+  claimDispatch,
+  dispatchSent,
+  releaseClaim,
+  holdTask,
+  isOpen,
+  isWithdrawn,
+  pendingInitialReservation,
+  sourceDelivered,
+  recordRequest,
+  resolveItemRef,
+  taskCompleted,
+  turnEnded,
+  withdrawRequest,
+  workItemId,
+  type OwnerWorkState,
+  type CompletionRun,
+  type WorkDependency,
+  type WorkDispatch,
+  type WorkResult,
+  type WorkSource,
+} from "./OwnerWork.ts";
+import { runFinalAnswer, runReceiptMatches } from "./GoalLoop.ts";
+import * as OwnerWorkStore from "./OwnerWorkStore.ts";
+import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
+import type { ThreadManagementSendInput } from "./ThreadManagementService.ts";
+
+const TITLE_LIMIT = 120;
+const NEXT_STEP_LIMIT = 20_000;
+/** Bounded redelivery for one wake; a reservation that still fails waits for the next wake. */
+const DELIVERY_RETRY = { schedule: Schedule.exponential("500 millis"), times: 3 } as const;
+
+/** Who admitted the work. Derived by the server from the authenticated ingress, never from text. */
+export type WorkIngress =
+  | { readonly kind: "user" }
+  | { readonly kind: "peer"; readonly senderThreadId: ThreadId };
+
+/**
+ * Replays a user's admitted `message.dispatch` through the same intake as the original send, so
+ * pending attachments are claimed again. Without it, only commands with settled attachments
+ * replay, straight to thread management.
+ */
+export class OwnerWorkUserReplay extends Context.Service<
+  OwnerWorkUserReplay,
+  {
+    readonly dispatch: (
+      command: OrchestrationV2Command,
+    ) => Effect.Effect<unknown, OwnerWorkLoopError>;
+  }
+>()("t3/orchestration-v2/OwnerWorkLoop/OwnerWorkUserReplay") {}
+
+/** Envelopes are stored as JSON text. */
+export const EnvelopeJson = Schema.fromJsonString(Schema.Unknown);
+const decodeEnvelope = Schema.decodeUnknownEffect(EnvelopeJson);
+
+const decodeCommand = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2Command));
+
+export interface Admission {
+  readonly ownerThreadId: ThreadId;
+  readonly itemId: string;
+  /** Set when this admission is the initial start; acknowledge it once the send is accepted. */
+  readonly startDispatchId: string | null;
+  /**
+   * The item waits behind the current one: its message is persisted but must not reach the
+   * provider until `task_completed` reserves it.
+   */
+  readonly queued: boolean;
+}
+
+/**
+ * Runtime side of the owner work loop (#49). Every actor is derived by the server from the
+ * authenticated caller or the observed event, never from model-supplied text.
+ */
+export class OwnerWorkLoop extends Context.Service<
+  OwnerWorkLoop,
+  {
+    /**
+     * The shared admission seam for trusted ingress: persist the item before the message is sent,
+     * so a crash after the send cannot lose it. Pair with `admitted` or `withdraw`.
+     */
+    readonly admit: (input: {
+      readonly ownerThreadId: ThreadId;
+      readonly ingress: WorkIngress;
+      readonly commandId: string;
+      readonly messageId: string;
+      readonly message: string;
+      /** The authenticated dispatch as sent, replayed unchanged if the send never applied. */
+      readonly envelope: string;
+    }) => Effect.Effect<Admission | null, OwnerWorkLoopError>;
+    /** The admitting send was accepted; an initial start needs no other turn. */
+    readonly admitted: (admission: Admission) => Effect.Effect<void>;
+    /** The admitting send failed; the item was never delivered. */
+    readonly withdraw: (admission: Admission) => Effect.Effect<void>;
+    /** A trusted user's pause, cancel or resume. `ref` is `#seq` or an item ID. */
+    readonly control: (input: {
+      readonly ownerThreadId: ThreadId;
+      readonly action: "pause" | "cancel" | "resume";
+      readonly ref: string;
+    }) => Effect.Effect<WorkResult, OwnerWorkLoopError>;
+    /** The user stopped the owner's run: park its active item until the user resumes it. */
+    readonly stoppedByUser: (ownerThreadId: ThreadId) => Effect.Effect<void>;
+    /**
+     * The owning run reports success. It must be the caller's live run that received the item's
+     * delivered revision, and the evidence must appear in that run's trusted receipts; a
+     * `readOnly` claim instead waits for the run's settled final answer to carry it.
+     */
+    readonly complete: (input: {
+      readonly callerThreadId: ThreadId;
+      readonly itemId: string;
+      readonly evidence: string;
+      readonly readOnly?: boolean;
+    }) => Effect.Effect<WorkResult, OwnerWorkLoopError>;
+    /** The owning run parks its current item on an exact dependency. */
+    readonly block: (input: {
+      readonly callerThreadId: ThreadId;
+      readonly itemId: string;
+      readonly dependency: BlockDependency;
+    }) => Effect.Effect<WorkResult, OwnerWorkLoopError>;
+    readonly list: (callerThreadId: ThreadId) => Effect.Effect<OwnerWorkState, OwnerWorkLoopError>;
+    /**
+     * The pull request watch observed this exact head reach a terminal state (checks settled,
+     * merged or closed). Only the reactor's own reads call it; model text never does.
+     */
+    readonly pullRequestSettled: (input: {
+      readonly url: string;
+      readonly headSha: string;
+    }) => Effect.Effect<void>;
+  }
+>()("t3/orchestration-v2/OwnerWorkLoop") {}
+
+/**
+ * What an owner may wait on. A pull request wait names only its URL: the server binds it to the
+ * caller's own active watch of that pull request and the exact head that watch last observed.
+ */
+export type BlockDependency =
+  | Exclude<WorkDependency, { readonly kind: "pull_request" }>
+  | { readonly kind: "pull_request"; readonly url: string };
+
+export class OwnerWorkLoopError extends Schema.TaggedError<OwnerWorkLoopError>()(
+  "OwnerWorkLoopError",
+  { message: Schema.String },
+) {}
+
+const toLoopError = (cause: unknown) =>
+  new OwnerWorkLoopError({ message: cause instanceof Error ? cause.message : String(cause) });
+
+const firstLine = (text: string) => {
+  const line = text.trim().split("\n")[0]?.trim() ?? "";
+  return line.length > TITLE_LIMIT ? `${line.slice(0, TITLE_LIMIT - 1)}…` : line || "Assignment";
+};
+
+/** Server-observed events that release an exact dependency. */
+const dependencyFromEvent = (event: OrchestrationV2DomainEvent): WorkDependency | null => {
+  switch (event.type) {
+    case "subagent.updated": {
+      const status = event.payload.status;
+      return status === "completed" ||
+        status === "failed" ||
+        status === "cancelled" ||
+        status === "interrupted"
+        ? { kind: "task", taskId: event.payload.id }
+        : null;
+    }
+    case "runtime-request.updated":
+      return event.payload.status === "pending"
+        ? null
+        : { kind: "approval", requestId: event.payload.id };
+    default:
+      return null;
+  }
+};
+
+const dispatchPrompt = (state: OwnerWorkState, dispatch: WorkDispatch) => {
+  const item = state.items.find((entry) => entry.id === dispatch.itemId);
+  return [
+    `Resume owner work item #${item?.seq ?? "?"}: ${item?.title ?? dispatch.itemId}`,
+    `Item: ${dispatch.itemId}`,
+    ...(item ? [`Next step: ${item.nextStep}`] : []),
+    "",
+    "Act on it now rather than only describing a plan. Call `task_completed` with this item and verifiable evidence when it is done, or `task_blocked` with its exact dependency.",
+  ].join("\n");
+};
+
+/** Continuation links followed from the live run back to the run that received the delivery. */
+const CONTINUATION_HOPS = 4;
+
+/**
+ * Pending upload IDs a held source still needs. An open item's stay until its source is delivered.
+ * A claimed source send outlives a later cancel, since recovery still sends it, so its uploads stay
+ * until that claim settles as sent or released.
+ */
+export const heldPendingAttachmentIds = (state: OwnerWorkState): ReadonlyArray<string> =>
+  state.items.flatMap((item) => {
+    if (item.source === null) return [];
+    const sources = state.dispatches.filter(
+      (dispatch) => dispatch.itemId === item.id && dispatch.kind === "source",
+    );
+    const claimed = sources.some((dispatch) => dispatch.status === "claimed");
+    const delivered = sources.some((dispatch) => dispatch.status === "sent");
+    return claimed || (isOpen(item) && !delivered) ? pendingUploadIds(item.source.envelope) : [];
+  });
+
+/** Pending upload IDs an admitted envelope names. */
+const pendingUploadIds = (envelope: string): ReadonlyArray<string> => {
+  try {
+    const parsed = JSON.parse(envelope) as { readonly attachments?: unknown };
+    return Array.isArray(parsed.attachments)
+      ? parsed.attachments.flatMap((attachment: unknown) => {
+          const id = (attachment as { readonly id?: unknown } | null)?.id;
+          return typeof id === "string" && attachmentIsPendingUpload({ id } as never) ? [id] : [];
+        })
+      : [];
+  } catch {
+    return [];
+  }
+};
+
+const make = Effect.gen(function* () {
+  const store = yield* OwnerWorkStore.OwnerWorkStore;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+
+  const writeRetention = (key: string, attachmentIds: ReadonlyArray<string>) =>
+    Option.isNone(config)
+      ? Effect.void
+      : Effect.try({
+          try: () =>
+            writeHeldPendingAttachments({
+              attachmentsDir: config.value.attachmentsDir,
+              key,
+              attachmentIds,
+            }),
+          catch: (cause) =>
+            new OwnerWorkLoopError({ message: `Owner work attachment retention failed: ${cause}` }),
+        });
+
+  /** Mirrors the owner's held uploads into the retention record the startup sweep honors. */
+  const retainStrict = (ownerThreadId: string) =>
+    Option.isNone(config)
+      ? Effect.void
+      : store.load(ownerThreadId).pipe(
+          Effect.mapError(toLoopError),
+          Effect.flatMap((state) =>
+            writeRetention(`owner-work:${ownerThreadId}`, heldPendingAttachmentIds(state)),
+          ),
+        );
+  const retain = (ownerThreadId: string) =>
+    retainStrict(ownerThreadId).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Owner work attachment retention failed", { cause }),
+      ),
+    );
+
+  const userReplay = yield* Effect.serviceOption(OwnerWorkUserReplay);
+  const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+  const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
+
+  /**
+   * The owner's own watch of this pull request, from the authoritative thread projection. An
+   * ended watch still counts so a restart after the merge can prove the head it last observed.
+   */
+  const watchedPullRequest = Effect.fn("OwnerWorkLoop.watchedPullRequest")(function* (
+    owner: ThreadId,
+    url: string,
+    options: { readonly activeOnly: boolean },
+  ) {
+    if (Option.isNone(projections)) return null;
+    const thread = yield* projections.value.findThread(owner);
+    if (thread === null) return null;
+    const wanted = url.trim();
+    for (const link of thread.pullRequests ?? []) {
+      const watch = options.activeOnly ? link.watch : (link.watch ?? link.endedWatch);
+      if (link.url !== wanted || watch === undefined || watch.headSha === null) continue;
+      return { projectId: thread.projectId, link, headSha: watch.headSha };
+    }
+    return null;
+  });
+
+  /** `run` and the runs it continues (server restarts, usage-limit or manual), newest first. */
+  const runChain = Effect.fn("OwnerWorkLoop.runChain")(function* (
+    threadId: ThreadId,
+    run: OrchestrationV2Run,
+  ) {
+    if (Option.isNone(projections)) return [run];
+    const chain: Array<OrchestrationV2Run> = [run];
+    for (let hop = 0; hop < CONTINUATION_HOPS; hop++) {
+      const last = chain[chain.length - 1]!;
+      const origin =
+        last.restartContinuationOfRunId ??
+        last.usageLimitContinuationOfRunId ??
+        last.manualContinuationOfRunId;
+      if (origin === undefined) break;
+      const previous = yield* projections.value.getRun(threadId, origin);
+      if (previous === undefined) break;
+      chain.push(previous);
+    }
+    return chain;
+  });
+
+  /** The caller's live run chain. Without projections nothing is live, so completion fails closed. */
+  const liveRunChain = Effect.fn("OwnerWorkLoop.liveRunChain")(function* (threadId: ThreadId) {
+    if (Option.isNone(projections)) return [];
+    const live = (yield* projections.value.getRunningTurnContext(threadId)).run;
+    if (live === undefined || live.status !== "running") return [];
+    return yield* runChain(threadId, live);
+  });
+
+  const completionProof = Effect.fn("OwnerWorkLoop.completionProof")(function* (
+    threadId: ThreadId,
+    evidence: string,
+  ) {
+    const chain = yield* liveRunChain(threadId);
+    const live = chain[0];
+    if (live === undefined || Option.isNone(projections)) {
+      return { run: null, receipt: false };
+    }
+    const run: CompletionRun = {
+      runId: live.id,
+      userMessageId: chain[chain.length - 1]!.userMessageId,
+    };
+    const snippet = evidence.trim();
+    if (snippet.length < MIN_EVIDENCE_LENGTH) return { run, receipt: false };
+    const runIds = chain.map((entry) => entry.id);
+    const records = yield* projections.value.getThreadRecords(
+      threadId,
+      ["messages", "turnItems", "subagents"],
+      { turnItemRunIds: runIds, messageRunIds: runIds },
+    );
+    return { run, receipt: chain.some((entry) => runReceiptMatches(entry, snippet, records)) };
+  });
+
+  /** A finished run with the message that started its continuation chain; null when unknown. */
+  const finishedRun = Effect.fn("OwnerWorkLoop.finishedRun")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    if (Option.isNone(projections)) return null;
+    const finished = yield* projections.value.getRun(threadId, runId);
+    if (finished === undefined) return null;
+    const chain = yield* runChain(threadId, finished);
+    const run: CompletionRun = { runId, userMessageId: chain[chain.length - 1]!.userMessageId };
+    return run;
+  });
+
+  /** The settled final answer of a finished run, from projections only. */
+  const finalAnswer = Effect.fn("OwnerWorkLoop.finalAnswer")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    if (Option.isNone(projections)) return null;
+    const run = yield* projections.value.getRun(threadId, runId);
+    if (run === undefined) return null;
+    const records = yield* projections.value.getThreadRecords(
+      threadId,
+      ["messages", "turnItems", "nodes"],
+      { turnItemRunIds: [runId], messageRunIds: [runId] },
+    );
+    return runFinalAnswer(run, records);
+  });
+
+  /**
+   * The stored envelope must name the source's own command, message and owner, and keep its
+   * sender's authority; anything else is refused and the reservation stays pending.
+   */
+  const replaySource = Effect.fn("OwnerWorkLoop.replaySource")(function* (
+    source: WorkSource,
+    ownerThreadId: ThreadId,
+  ) {
+    const mismatch = (detail: string) =>
+      new OwnerWorkLoopError({ message: `Owner work envelope rejected: ${detail}` });
+    if (source.sender === "user") {
+      const command = yield* decodeCommand(source.envelope).pipe(Effect.mapError(toLoopError));
+      if (
+        command.type !== "message.dispatch" ||
+        command.commandId !== source.commandId ||
+        command.messageId !== source.messageId ||
+        command.threadId !== ownerThreadId ||
+        command.createdBy !== "user"
+      ) {
+        return yield* mismatch("user dispatch does not match its source");
+      }
+      if (Option.isSome(userReplay)) {
+        return yield* userReplay.value.dispatch(command);
+      }
+      if (command.attachments.some(attachmentIsPendingUpload)) {
+        return yield* mismatch("pending attachments need the intake replay");
+      }
+      return yield* threads.dispatch(command).pipe(Effect.mapError(toLoopError));
+    }
+    const input = (yield* decodeEnvelope(source.envelope).pipe(
+      Effect.mapError(toLoopError),
+    )) as ThreadManagementSendInput;
+    if (
+      input.commandId !== source.commandId ||
+      input.messageId !== source.messageId ||
+      input.threadId !== ownerThreadId ||
+      input.senderThreadId !== source.sender.threadId ||
+      input.createdBy !== "agent"
+    ) {
+      return yield* mismatch("peer send does not match its source");
+    }
+    return yield* threads.sendToThread(input).pipe(Effect.mapError(toLoopError));
+  });
+
+  const send = Effect.fn("OwnerWorkLoop.send")(function* (
+    dispatch: WorkDispatch,
+    state: OwnerWorkState,
+    shell: { readonly projectId: Parameters<typeof threads.sendToThread>[0]["projectId"] },
+  ) {
+    const ownerThreadId = ThreadId.make(dispatch.ownerThreadId);
+    const item = state.items.find((entry) => entry.id === dispatch.itemId);
+    const source = item?.source;
+    if (dispatch.kind === "source" && item && source) {
+      // Replays the admitting send exactly: an applied command returns its receipt.
+      if (yield* threads.hasReceipt(CommandId.make(source.commandId))) return;
+      yield* replaySource(source, ownerThreadId);
+      return;
+    }
+    yield* threads.sendToThread({
+      projectId: shell.projectId,
+      commandId: CommandId.make(`server:owner-work:${dispatch.id}`),
+      threadId: ownerThreadId,
+      messageId: MessageId.make(`owner-work-message:${dispatch.id}`),
+      text: dispatchPrompt(state, dispatch),
+      attachments: [],
+      mode: "queue",
+      createdBy: "system",
+      creationSource: "server",
+    });
+  });
+
+  /**
+   * Idempotent: the command and message IDs derive from the dispatch or its source, so a resend
+   * after a crash between delivery and acknowledgement replays the same receipt instead of a new
+   * turn. An archived, deleted or missing owner keeps the reservation pending for its next wake.
+   */
+  const deliver = Effect.fn("OwnerWorkLoop.deliver")(
+    function* (dispatch: WorkDispatch) {
+      const ownerThreadId = ThreadId.make(dispatch.ownerThreadId);
+      const shell = yield* threads.getThreadShell(ownerThreadId);
+      if (shell === null || shell.archivedAt !== null || shell.deletedAt !== null) return false;
+      // The claim commits in one transaction with the user's holds: a hold that committed first
+      // refuses it, so the send never starts; the snapshot it returns is the one sent.
+      const claimed = yield* store.apply(dispatch.ownerThreadId, (state) =>
+        claimDispatch(state, dispatch.id),
+      );
+      if (!claimed.ok || claimed.next === null) return false;
+      yield* send(claimed.next, claimed.state, shell).pipe(
+        Effect.retry(DELIVERY_RETRY),
+        Effect.tapError(() =>
+          store
+            .apply(dispatch.ownerThreadId, (latest) => releaseClaim(latest, dispatch.id))
+            .pipe(Effect.andThen(retain(dispatch.ownerThreadId))),
+        ),
+      );
+      yield* store.apply(dispatch.ownerThreadId, (latest) => dispatchSent(latest, dispatch.id));
+      yield* retain(dispatch.ownerThreadId);
+      return true;
+    },
+    (effect, dispatch) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Owner work dispatch failed; it stays pending", {
+            dispatchId: dispatch.id,
+            cause,
+          }).pipe(Effect.as(false)),
+        ),
+      ),
+  );
+
+  /**
+   * The admitting send's commit point, taken after every awaited step of admission (retention
+   * included): a cancel or pause that committed in the meantime refuses it, and the send is held.
+   */
+  const claimStart = (ownerThreadId: string, dispatchId: string) =>
+    store
+      .apply(ownerThreadId, (state) => claimDispatch(state, dispatchId))
+      .pipe(
+        Effect.map((claimed) => claimed.ok),
+        Effect.mapError(toLoopError),
+      );
+
+  const deliverNext = (result: WorkResult) =>
+    result.ok && result.next !== null && result.next.status === "pending"
+      ? deliver(result.next)
+      : Effect.void;
+
+  const run = (ownerThreadId: string, transition: (state: OwnerWorkState) => WorkResult) =>
+    store.apply(ownerThreadId, transition).pipe(
+      Effect.tap((result) => deliverNext(result)),
+      Effect.tap(() => retain(ownerThreadId)),
+      Effect.mapError(toLoopError),
+    );
+
+  const logged =
+    (message: string) =>
+    <A, E>(effect: Effect.Effect<A, E>) =>
+      effect.pipe(
+        Effect.asVoid,
+        Effect.catchCause((cause) => Effect.logWarning(message, { cause })),
+      );
+
+  const resolve = (dependency: WorkDependency) =>
+    store.resolveDependency(dependency, { kind: "system" }).pipe(
+      Effect.flatMap((results) => Effect.forEach(results, deliverNext, { discard: true })),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Owner work dependency wake failed", { dependency, cause }),
+      ),
+    );
+
+  /**
+   * An exact wait whose task or approval already settled never emits its event again, so it is
+   * checked against the authoritative projection: at startup and right after it is registered.
+   * A pull request wait is checked with a fresh read of its watched head, so one that was
+   * already terminal wakes once even when the watch reactor sees no change to report.
+   */
+  const reconcileDependency = Effect.fn("OwnerWorkLoop.reconcileDependency")(
+    function* (ownerThreadId: string, dependency: WorkDependency) {
+      if (Option.isNone(projections)) return;
+      const owner = ThreadId.make(ownerThreadId);
+      let settled = false;
+      if (dependency.kind === "task") {
+        const records = yield* projections.value.getThreadRecords(owner, ["subagents"]);
+        const task = records.subagents.find((entry) => entry.id === dependency.taskId);
+        settled =
+          task !== undefined &&
+          ["completed", "failed", "cancelled", "interrupted"].includes(task.status);
+      } else if (dependency.kind === "approval") {
+        const request = yield* projections.value.getRuntimeRequest(
+          owner,
+          dependency.requestId as never,
+        );
+        settled = request !== undefined && request.status !== "pending";
+      } else if (dependency.kind === "pull_request" && Option.isSome(pullRequests)) {
+        // Only a fresh host read of the same watched URL proves the exact head terminal.
+        const watched = yield* watchedPullRequest(owner, dependency.url, { activeOnly: false });
+        if (watched === null || watched.headSha !== dependency.headSha) return;
+        const detail = yield* pullRequests.value.detail({
+          projectId: watched.projectId,
+          host: normalizeThreadPullRequestKey(watched.link).host,
+          repository: watched.link.repository,
+          number: watched.link.number,
+          allowStale: false,
+        });
+        settled = terminalPullRequestHead(detail) === dependency.headSha;
+      }
+      if (settled) yield* resolve(dependency);
+    },
+    (effect, _ownerThreadId, dependency) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Owner work dependency reconciliation failed", { dependency, cause }),
+        ),
+      ),
+  );
+
+  /** Binds a pull request wait to the caller's active watch and its exact observed head. */
+  const exactDependency = Effect.fn("OwnerWorkLoop.exactDependency")(function* (
+    owner: ThreadId,
+    dependency: BlockDependency,
+  ) {
+    if (dependency.kind !== "pull_request") return dependency as WorkDependency;
+    const watched = yield* watchedPullRequest(owner, dependency.url, { activeOnly: true }).pipe(
+      Effect.mapError(toLoopError),
+    );
+    if (watched === null) {
+      return yield* new OwnerWorkLoopError({
+        message:
+          "This thread is not watching that pull request on an observed head. Call watch_pull_request first, then block on its URL.",
+      });
+    }
+    return {
+      kind: "pull_request",
+      url: watched.link.url,
+      headSha: watched.headSha,
+    } satisfies WorkDependency;
+  });
+
+  const service = OwnerWorkLoop.of({
+    admit: Effect.fn("OwnerWorkLoop.admit")(function* (input) {
+      const itemId = workItemId(input.ownerThreadId, input.messageId);
+      // Pinned before the admission commits: a crash or failure between the commit and the
+      // owner's retention record can never leave a held upload to the startup sweep.
+      const uploads = pendingUploadIds(input.envelope);
+      const pin = `owner-work-item:${itemId}`;
+      if (uploads.length > 0) yield* writeRetention(pin, uploads);
+      const result = yield* store
+        .apply(input.ownerThreadId, (state) =>
+          recordRequest(state, {
+            ownerThreadId: input.ownerThreadId,
+            sourceId: input.messageId,
+            actor:
+              input.ingress.kind === "user"
+                ? { kind: "user" }
+                : { kind: "peer", threadId: input.ingress.senderThreadId },
+            title: firstLine(input.message),
+            nextStep: input.message.trim().slice(0, NEXT_STEP_LIMIT),
+            source: {
+              commandId: input.commandId,
+              messageId: input.messageId,
+              sender:
+                input.ingress.kind === "user" ? "user" : { threadId: input.ingress.senderThreadId },
+              envelope: input.envelope,
+            },
+          }),
+        )
+        .pipe(Effect.mapError(toLoopError));
+      if (!result.ok) {
+        if (uploads.length > 0) yield* writeRetention(pin, []).pipe(Effect.ignore);
+        return null;
+      }
+      // The owner's record takes over the pin only once it is durably written.
+      if (uploads.length > 0) {
+        yield* retainStrict(input.ownerThreadId).pipe(
+          Effect.andThen(writeRetention(pin, [])),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Owner work attachment retention failed; pin kept", { cause }),
+          ),
+        );
+      } else {
+        yield* retain(input.ownerThreadId);
+      }
+      const item = result.state.items.find((entry) => entry.id === itemId);
+      if (item === undefined) return null;
+      // Only an actual delivery of the source lets a replay through to the ordinary send (which
+      // dedupes it). A replay of a message never delivered (reserved but unsent behind a still
+      // running item, cancelled, paused) stays held; its reservation delivers it.
+      if (sourceDelivered(result.state, itemId) || isWithdrawn(result.state, item)) return null;
+      // The same send retried after it was interrupted before acknowledgement: its own
+      // admission-time reservation has no run to deliver it, so the retry sends it, unchanged.
+      // A successor reserved behind a preceding run, or held work, is never retried here.
+      const initial = pendingInitialReservation(result.state, itemId);
+      if (
+        result.duplicate &&
+        item.status === "active" &&
+        initial !== undefined &&
+        item.source?.commandId === input.commandId &&
+        item.source.envelope === input.envelope
+      ) {
+        if (!(yield* claimStart(input.ownerThreadId, initial.id))) {
+          return {
+            ownerThreadId: input.ownerThreadId,
+            itemId,
+            startDispatchId: null,
+            queued: true,
+          };
+        }
+        return {
+          ownerThreadId: input.ownerThreadId,
+          itemId,
+          startDispatchId: initial.id,
+          queued: false,
+        };
+      }
+      if (result.duplicate || !isOpen(item)) {
+        return { ownerThreadId: input.ownerThreadId, itemId, startDispatchId: null, queued: true };
+      }
+      // Initial admission: it starts directly only when it is the first open work.
+      const startDispatch = result.next?.kind === "source" ? result.next : null;
+      if (startDispatch !== null && !(yield* claimStart(input.ownerThreadId, startDispatch.id))) {
+        return { ownerThreadId: input.ownerThreadId, itemId, startDispatchId: null, queued: true };
+      }
+      return {
+        ownerThreadId: input.ownerThreadId,
+        itemId,
+        startDispatchId: startDispatch?.id ?? null,
+        queued: startDispatch === null,
+      };
+    }),
+    admitted: Effect.fn("OwnerWorkLoop.admitted")((admission) =>
+      admission.startDispatchId === null
+        ? Effect.void
+        : store
+            .apply(admission.ownerThreadId, (state) =>
+              dispatchSent(state, admission.startDispatchId!),
+            )
+            .pipe(
+              Effect.andThen(retain(admission.ownerThreadId)),
+              logged("Owner work admission acknowledgement failed"),
+            ),
+    ),
+    withdraw: Effect.fn("OwnerWorkLoop.withdraw")((admission) =>
+      store
+        .apply(admission.ownerThreadId, (state) => withdrawRequest(state, admission.itemId))
+        .pipe(
+          Effect.andThen(retain(admission.ownerThreadId)),
+          logged("Owner work withdrawal failed"),
+        ),
+    ),
+    control: Effect.fn("OwnerWorkLoop.control")((input) =>
+      run(input.ownerThreadId, (state) => {
+        const item = resolveItemRef(state, input.ref);
+        return item === undefined
+          ? { ok: false, reason: "unknown_item" }
+          : holdTask(state, { itemId: item.id, actor: { kind: "user" }, action: input.action });
+      }),
+    ),
+    stoppedByUser: Effect.fn("OwnerWorkLoop.stoppedByUser")((ownerThreadId) =>
+      run(ownerThreadId, (state) => {
+        const current = currentItem(state);
+        // A blocked current item pauses too, so its dependency wake cannot resume it.
+        return current?.status === "active" || current?.status === "blocked"
+          ? holdTask(state, { itemId: current.id, actor: { kind: "user" }, action: "pause" })
+          : { ok: true, state, duplicate: true, next: null };
+      }).pipe(logged("Owner work stop hold failed")),
+    ),
+    // The completing call comes from the owner's own run, which is still in flight: the next
+    // item's reservation is committed now but delivered only when that run ends (see `layer`),
+    // or by startup recovery, so the next item never displaces or steers the reporting run.
+    complete: Effect.fn("OwnerWorkLoop.complete")(function* (input) {
+      const proof = yield* completionProof(input.callerThreadId, input.evidence);
+      return yield* store.apply(input.callerThreadId, (state) =>
+        taskCompleted(state, {
+          itemId: input.itemId,
+          actor: { kind: "owner" },
+          evidence: input.evidence,
+          run: proof.run,
+          receipt: proof.receipt,
+          ...(input.readOnly === true && { readOnly: true }),
+        }),
+      );
+    }, Effect.mapError(toLoopError)),
+    block: Effect.fn("OwnerWorkLoop.block")(function* (input) {
+      const dependency = yield* exactDependency(input.callerThreadId, input.dependency);
+      const result = yield* run(input.callerThreadId, (state) =>
+        blockTask(state, { itemId: input.itemId, actor: { kind: "owner" }, dependency }),
+      );
+      if (result.ok) yield* reconcileDependency(input.callerThreadId, dependency);
+      return result;
+    }),
+    pullRequestSettled: Effect.fn("OwnerWorkLoop.pullRequestSettled")((input) =>
+      resolve({ kind: "pull_request", url: input.url, headSha: input.headSha }),
+    ),
+    list: Effect.fn("OwnerWorkLoop.list")((callerThreadId) =>
+      store.load(callerThreadId).pipe(Effect.mapError(toLoopError)),
+    ),
+  });
+
+  const recoverPending = (ownerThreadId?: string) =>
+    store.pendingDispatches().pipe(
+      Effect.flatMap((pending) =>
+        Effect.forEach(
+          pending.filter((d) => ownerThreadId === undefined || d.ownerThreadId === ownerThreadId),
+          deliver,
+          { discard: true },
+        ),
+      ),
+      Effect.catchCause((cause) => Effect.logWarning("Owner work recovery failed", { cause })),
+    );
+
+  /**
+   * Startup: a task or approval that settled while the server was down never emits its event
+   * again, so each exact wait is checked against the authoritative projection. Pull request
+   * waits are woken only by the watch reactor's next exact head observation.
+   */
+  const reconcileDependencies = Effect.gen(function* () {
+    if (Option.isNone(projections)) return;
+    const waits = yield* store.blockedDependencies();
+    yield* Effect.forEach(
+      waits,
+      ({ ownerThreadId, dependency }) => reconcileDependency(ownerThreadId, dependency),
+      { discard: true },
+    );
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Owner work dependency reconciliation failed", { cause }),
+    ),
+  );
+
+  // A read-only claim is decided first, at the run's settled final answer; only an item that is
+  // still active afterwards gets a continuation.
+  const continueAfterTurn = (ownerThreadId: string, runId: string) =>
+    finalAnswer(ThreadId.make(ownerThreadId), runId as RunId).pipe(
+      Effect.flatMap((answer) =>
+        run(ownerThreadId, (state) =>
+          responseSettled(state, { actor: { kind: "system" }, runId, finalAnswer: answer }),
+        ),
+      ),
+      Effect.andThen(finishedRun(ThreadId.make(ownerThreadId), runId as RunId)),
+      Effect.flatMap((finished) =>
+        run(ownerThreadId, (state) =>
+          turnEnded(state, { actor: { kind: "system" }, run: finished }),
+        ),
+      ),
+      logged("Owner work continuation failed"),
+    );
+
+  /**
+   * Startup: a read-only claim whose run completed while the server was down never sees that
+   * run's event again (the stream starts at the newest sequence), so it is settled from the
+   * terminal projection here, with the same final-answer check and FIFO advance.
+   */
+  const reconcileClaims = Effect.gen(function* () {
+    if (Option.isNone(projections)) return;
+    const claims = yield* store.pendingClaims();
+    yield* Effect.forEach(
+      claims,
+      ({ ownerThreadId, runId }) =>
+        projections.value
+          .getRun(ThreadId.make(ownerThreadId), runId as RunId)
+          .pipe(
+            Effect.flatMap((claimed) =>
+              claimed?.status === "completed"
+                ? continueAfterTurn(ownerThreadId, runId)
+                : Effect.void,
+            ),
+          ),
+      { discard: true },
+    );
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Owner work claim reconciliation failed", { cause }),
+    ),
+  );
+
+  return {
+    service,
+    resolve,
+    recoverPending,
+    reconcileDependencies,
+    reconcileClaims,
+    continueAfterTurn,
+  };
+});
+
+const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
+  "completed",
+  "interrupted",
+  "failed",
+  "cancelled",
+  "rolled_back",
+]);
+
+/** The service alone, for callers and tests that drive wakes explicitly. */
+export const layerService = Layer.effect(
+  OwnerWorkLoop,
+  make.pipe(Effect.map(({ service }) => service)),
+);
+
+/**
+ * The service plus its wakes: startup recovery of committed reservations, exact dependency
+ * events, and unarchive. There is no timer; an idle loop starts no model turn.
+ */
+export const layer = Layer.effect(
+  OwnerWorkLoop,
+  Effect.gen(function* () {
+    const {
+      service,
+      resolve,
+      recoverPending,
+      reconcileDependencies,
+      reconcileClaims,
+      continueAfterTurn,
+    } = yield* make;
+    const engine = yield* Orchestrator.OrchestratorV2;
+    yield* forkParked(
+      Stream.runForEach(engine.streamDomainEvents, (event) => {
+        if (event.type === "thread.unarchived") return recoverPending(event.threadId);
+        // Only a normally finished turn continues; failed or interrupted ones may have left
+        // ambiguous side effects and wait for the user.
+        if (event.type === "run.updated") {
+          const { status, threadId, id } = event.payload;
+          if (!TERMINAL_RUN_STATUSES.has(status)) return Effect.void;
+          // A reservation committed mid-run (a completion) is delivered once the run has exited.
+          return (status === "completed" ? continueAfterTurn(threadId, id) : Effect.void).pipe(
+            Effect.andThen(recoverPending(threadId)),
+          );
+        }
+        const dependency = dependencyFromEvent(event);
+        return dependency === null ? Effect.void : resolve(dependency);
+      }),
+    );
+    yield* forkParked(
+      reconcileDependencies.pipe(Effect.andThen(reconcileClaims), Effect.andThen(recoverPending())),
+    );
+    return service;
+  }),
+);

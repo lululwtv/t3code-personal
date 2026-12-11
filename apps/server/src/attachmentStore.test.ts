@@ -12,6 +12,7 @@ import {
   planAttachmentClaim,
   parseThreadSegmentFromAttachmentId,
   sweepStalePendingAttachments,
+  writeHeldPendingAttachments,
   threadHtmlRenderAttachmentIds,
 } from "./attachmentStore.ts";
 
@@ -87,6 +88,45 @@ describe("attachmentStore", () => {
       expect(NodeFS.existsSync(sidecarPath)).toBe(false);
       expect(NodeFS.existsSync(partialPath)).toBe(false);
       expect(NodeFS.existsSync(threadPath)).toBe(true);
+    } finally {
+      NodeFS.rmSync(attachmentsDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("held pending attachments", () => {
+  it("keeps held uploads past expiry across restarts until released", () => {
+    const attachmentsDir = NodeFS.mkdtempSync(
+      NodePath.join(NodeOS.tmpdir(), "t3code-attachment-held-"),
+    );
+    try {
+      const uploadedAt = 1_800_000_000_000;
+      const heldId = "pending-00000000-0000-4000-8000-000000000003";
+      const looseId = "pending-00000000-0000-4000-8000-000000000004";
+      const heldPath = NodePath.join(attachmentsDir, `${heldId}.png`);
+      const loosePath = NodePath.join(attachmentsDir, `${looseId}.png`);
+      for (const filePath of [heldPath, loosePath]) {
+        NodeFS.writeFileSync(filePath, Buffer.from("pixels"));
+        NodeFS.utimesSync(filePath, uploadedAt / 1000, uploadedAt / 1000);
+      }
+      writeHeldPendingAttachments({ attachmentsDir, key: "owner-work:a", attachmentIds: [heldId] });
+
+      // A startup sweep more than a day later, as after a restart, keeps only the held upload.
+      const later = uploadedAt + 25 * 60 * 60 * 1000;
+      expect(sweepStalePendingAttachments({ attachmentsDir, nowMs: later })).toEqual({
+        deleted: 1,
+      });
+      expect(NodeFS.existsSync(heldPath)).toBe(true);
+      expect(NodeFS.existsSync(loosePath)).toBe(false);
+      expect(
+        sweepStalePendingAttachments({ attachmentsDir, nowMs: later + 7 * 24 * 60 * 60 * 1000 }),
+      ).toEqual({ deleted: 0 });
+
+      writeHeldPendingAttachments({ attachmentsDir, key: "owner-work:a", attachmentIds: [] });
+      expect(sweepStalePendingAttachments({ attachmentsDir, nowMs: later })).toEqual({
+        deleted: 1,
+      });
+      expect(NodeFS.existsSync(heldPath)).toBe(false);
     } finally {
       NodeFS.rmSync(attachmentsDir, { recursive: true, force: true });
     }

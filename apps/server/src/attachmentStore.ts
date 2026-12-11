@@ -260,6 +260,55 @@ export function planAttachmentClaim(input: {
   };
 }
 
+/** Pending uploads named by owner work still held for delivery; the sweep keeps them. */
+const HELD_PENDING_DIR = ".held";
+
+const heldPendingPath = (attachmentsDir: string, key: string) =>
+  NodePath.join(
+    attachmentsDir,
+    HELD_PENDING_DIR,
+    `${NodeCrypto.createHash("sha256").update(key).digest("hex").slice(0, 32)}.json`,
+  );
+
+/** Records (or with no IDs, releases) the pending uploads one holder still needs. */
+export function writeHeldPendingAttachments(input: {
+  readonly attachmentsDir: string;
+  readonly key: string;
+  readonly attachmentIds: ReadonlyArray<string>;
+}): void {
+  const path = heldPendingPath(input.attachmentsDir, input.key);
+  if (input.attachmentIds.length === 0) {
+    NodeFS.rmSync(path, { force: true });
+    return;
+  }
+  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
+  const temp = `${path}.${process.pid}.tmp`;
+  NodeFS.writeFileSync(temp, JSON.stringify([...new Set(input.attachmentIds)]));
+  NodeFS.renameSync(temp, path);
+}
+
+function readHeldPendingAttachmentIds(attachmentsDir: string): ReadonlySet<string> {
+  const held = new Set<string>();
+  const dir = NodePath.join(attachmentsDir, HELD_PENDING_DIR);
+  let files: string[];
+  try {
+    files = NodeFS.readdirSync(dir).filter((file) => file.endsWith(".json"));
+  } catch {
+    return held;
+  }
+  for (const file of files) {
+    try {
+      const ids: unknown = JSON.parse(NodeFS.readFileSync(NodePath.join(dir, file), "utf8"));
+      if (Array.isArray(ids)) {
+        for (const id of ids) if (typeof id === "string") held.add(id);
+      }
+    } catch {
+      continue;
+    }
+  }
+  return held;
+}
+
 export function sweepStalePendingAttachments(input: {
   readonly attachmentsDir: string;
   readonly nowMs: number;
@@ -270,6 +319,7 @@ export function sweepStalePendingAttachments(input: {
   } catch {
     return { deleted: 0 };
   }
+  const held = readHeldPendingAttachmentIds(input.attachmentsDir);
 
   let deleted = 0;
   for (const entry of entries) {
@@ -280,7 +330,8 @@ export function sweepStalePendingAttachments(input: {
       );
       if (
         !attachmentId ||
-        parseThreadSegmentFromAttachmentId(attachmentId) !== PENDING_ATTACHMENT_THREAD_SEGMENT
+        parseThreadSegmentFromAttachmentId(attachmentId) !== PENDING_ATTACHMENT_THREAD_SEGMENT ||
+        held.has(attachmentId)
       ) {
         continue;
       }

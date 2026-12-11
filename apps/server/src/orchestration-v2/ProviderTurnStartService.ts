@@ -1301,12 +1301,13 @@ export const layer: Layer.Layer<
       }
       const session = sessionResult.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
-      const ownerInstructionsResult = (yield* ownerInstructionsApply(
+      const ownerApplies = yield* ownerInstructionsApply(
         projection.thread,
         providerMessage,
         session.driver,
         projectionStore.getThread,
-      ))
+      );
+      const ownerInstructionsResult = ownerApplies
         ? yield* Effect.result(
             readOwnerInstructions(
               fileSystem,
@@ -2929,6 +2930,7 @@ export const layer: Layer.Layer<
         : session;
       return runExecution.startRootRun({
         ...ownerInstructions,
+        ...(ownerApplies ? { ownerSkills: true as const } : {}),
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
         providerSessionId,

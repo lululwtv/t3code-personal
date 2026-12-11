@@ -2,6 +2,7 @@ import {
   AgentToolsListError,
   GitCommandError,
   OrchestrationDispatchCommandError,
+  RoadmapListError,
 } from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
@@ -162,6 +163,9 @@ import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
+import * as OwnerWorkIngress from "./orchestration-v2/OwnerWorkIngress.ts";
+import * as OwnerWorkStore from "./orchestration-v2/OwnerWorkStore.ts";
+import * as OwnerWorkLoop from "./orchestration-v2/OwnerWorkLoop.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
@@ -2002,6 +2006,20 @@ export const layerWsRpc = (
       const currentSessionId = currentSession.sessionId;
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const ownerWork = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+      // The composer and the paired bridge both arrive here as the authenticated user (#49).
+      const dispatchUserCommand = (
+        command: Parameters<typeof ThreadMessageIntake.dispatchCommand>[0],
+        sender: Parameters<typeof ThreadMessageIntake.dispatchCommand>[1],
+      ) =>
+        OwnerWorkIngress.withUserIngress(
+          ownerWork,
+          threadManagement,
+          command,
+          (owned) => ThreadMessageIntake.dispatchCommand(owned, sender),
+          // A `!work` control is recorded on the owner's list; it starts no model turn.
+          () => ({ sequence: 0, storedEvents: [], replayed: true as const }),
+        );
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
         | ThreadLaunchService.ThreadLaunchService
@@ -2679,7 +2697,7 @@ export const layerWsRpc = (
                 .enqueueCommand(
                   (command.type === "prepared-run.retry"
                     ? threadLaunch.retryPreparation(command)
-                    : ThreadMessageIntake.dispatchCommand(
+                    : dispatchUserCommand(
                         ThreadManagementService.withCreationProvenance(command, {
                           createdBy: "user",
                           creationSource:
@@ -2713,7 +2731,15 @@ export const layerWsRpc = (
           ),
         [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) => threadManagement.stopWorkflow(input),
         [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: (input) =>
-          threadManagement.forceStopThread(input),
+          threadManagement
+            .forceStopThread(input)
+            .pipe(
+              Effect.tap(() =>
+                Option.isSome(ownerWork)
+                  ? ownerWork.value.stoppedByUser(input.threadId)
+                  : Effect.void,
+              ),
+            ),
         [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: (input) =>
           readWorkflowScript({ scriptPath: input.scriptPath }),
         [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: (input) =>
@@ -2996,6 +3022,25 @@ export const layerWsRpc = (
                             }),
                         createdBy: "user",
                         creationSource: input.creationSource ?? "web",
+                        // A new chat's first message is the owner's first work item (#49),
+                        // recorded with its actual IDs once accepted and before the provider
+                        // starts, already delivered, so it never replays.
+                        ...(Option.isNone(ownerWork) || input.initialMessage === undefined
+                          ? {}
+                          : {
+                              onInitialMessageAccepted: (
+                                accepted: Parameters<
+                                  NonNullable<
+                                    ThreadLaunchService.ThreadLaunchInput["onInitialMessageAccepted"]
+                                  >
+                                >[0],
+                              ) =>
+                                OwnerWorkIngress.recordLaunchedMessage(ownerWork.value, {
+                                  ...accepted,
+                                  text: input.initialMessage!.text,
+                                  creationSource: input.creationSource ?? "web",
+                                }),
+                            }),
                       }),
                     ),
                     Effect.provide(intakeContext),
@@ -3195,6 +3240,12 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
+        [WS_METHODS.roadmapList]: () =>
+          OwnerWorkStore.OwnerWorkStore.use((store) => store.listRoadmap()).pipe(
+            Effect.provide(OwnerWorkStore.layer),
+            Effect.tapError((error) => Effect.logWarning("Could not load the roadmap", error)),
+            Effect.mapError(() => new RoadmapListError({ message: "Could not load the roadmap." })),
+          ),
         [WS_METHODS.serverGetConfig]: (_input) =>
           loadServerConfig({
             usageLimitsCommand: false,
