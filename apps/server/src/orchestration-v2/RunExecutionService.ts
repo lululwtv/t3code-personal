@@ -633,6 +633,7 @@ export type RunExecutionServiceV2Error = typeof RunExecutionServiceV2Error.Type;
 
 export interface RunExecutionServiceV2StartRootRunInput {
   readonly ownerInstructions?: string;
+  readonly ownerSkills?: true;
   readonly claudeCustomHomeDisallowedTools?: readonly string[];
   readonly commandId: CommandId;
   readonly appThread: OrchestrationV2AppThread;
@@ -2320,6 +2321,7 @@ export const layer: Layer.Layer<
           ...(input.ownerInstructions === undefined
             ? {}
             : { ownerInstructions: input.ownerInstructions }),
+          ...(input.ownerSkills === undefined ? {} : { ownerSkills: input.ownerSkills }),
           ...(input.claudeCustomHomeDisallowedTools === undefined
             ? {}
             : { claudeCustomHomeDisallowedTools: input.claudeCustomHomeDisallowedTools }),
