@@ -309,7 +309,8 @@ export function withdrawRequest(state: OwnerWorkState, itemId: string): WorkResu
   return changed({
     items: replace(state, { ...item, status: "cancelled", heldStatus: null }).items,
     dispatches: state.dispatches.map((dispatch) =>
-      dispatch.itemId === item.id && (dispatch.status === "pending" || dispatch.status === "claimed")
+      dispatch.itemId === item.id &&
+      (dispatch.status === "pending" || dispatch.status === "claimed")
         ? { ...dispatch, status: "withdrawn" as const }
         : dispatch,
     ),

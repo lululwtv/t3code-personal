@@ -104,15 +104,15 @@ export const make = Effect.gen(function* () {
   const settled = new Set<string>();
   const failures = new Map<string, number>();
 
-  const acceptedAt = (owner: ThreadId, runId: string) =>
-    projections.getRun(owner, runId as RunId).pipe(
-      Effect.map((run) => run?.completedAt ?? null),
-      Effect.orElseSucceed(() => null),
-      Effect.flatMap((completed) =>
-        completed === null ? DateTime.now : Effect.succeed(completed),
-      ),
-      Effect.map(DateTime.formatIso),
-    );
+  const acceptedAt = Effect.fn("TaskTicketOwnerWork.acceptedAt")(function* (
+    owner: ThreadId,
+    runId: string,
+  ) {
+    const run = yield* projections
+      .getRun(owner, runId as RunId)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    return DateTime.formatIso(run?.completedAt ?? (yield* DateTime.now));
+  });
 
   /** Durable progress: settled work needs no tracker call, even after a restart. */
   const stored = (projectId: ProjectId, itemId: string) =>

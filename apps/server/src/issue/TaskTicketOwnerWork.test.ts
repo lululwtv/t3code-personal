@@ -60,7 +60,7 @@ const engine = Layer.succeed(Orchestrator.OrchestratorV2, {
   streamDomainEvents: Stream.empty,
 } as unknown as Orchestrator.OrchestratorV2["Service"]);
 const projections = Layer.succeed(ProjectionStore.ProjectionStoreV2, {
-  getRun: () => Effect.succeed(undefined),
+  getRun: () => Effect.undefined,
 } as unknown as ProjectionStore.ProjectionStoreV2["Service"]);
 
 const Db = Layer.mergeAll(OwnerWorkStore.layer, TaskTicketPersistence.layer).pipe(

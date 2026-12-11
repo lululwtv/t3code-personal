@@ -457,7 +457,10 @@ describe("OwnerWork transitions", () => {
     assert.isTrue(ok(claimDispatch(claimed.state, reservation)).duplicate);
     const late = ok(holdTask(claimed.state, { itemId: id("a"), actor: user, action: "cancel" }));
     assert.strictEqual(late.state.dispatches[0]?.status, "claimed");
-    assert.strictEqual(ok(dispatchSent(late.state, reservation)).state.dispatches[0]?.status, "sent");
+    assert.strictEqual(
+      ok(dispatchSent(late.state, reservation)).state.dispatches[0]?.status,
+      "sent",
+    );
     // A failed claimed send returns to pending while its revision runs, else it is cancelled.
     assert.strictEqual(
       ok(releaseClaim(claimed.state, reservation)).state.dispatches[0]?.status,

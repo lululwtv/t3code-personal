@@ -661,7 +661,12 @@ const make = Effect.gen(function* () {
         item.source.envelope === input.envelope
       ) {
         if (!(yield* claimStart(input.ownerThreadId, initial.id))) {
-          return { ownerThreadId: input.ownerThreadId, itemId, startDispatchId: null, queued: true };
+          return {
+            ownerThreadId: input.ownerThreadId,
+            itemId,
+            startDispatchId: null,
+            queued: true,
+          };
         }
         return {
           ownerThreadId: input.ownerThreadId,
