@@ -1,3 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off - the bounded skill read needs O_NONBLOCK, which the
+// FileSystem service does not expose.
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+
 import type { ClaudeSettings, ServerProviderSkill } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -14,6 +19,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
 import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
+import { skillToolDenied } from "../AutoInvokedSkills.ts";
 
 type ClaudeSkillScope = "user" | "project";
 
@@ -244,6 +250,7 @@ const SkillSettings = fromLenientJson(
     enabledPlugins: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
     syncClaudeAiPlugins: Schema.optional(Schema.Unknown),
     syncClaudeAiSkills: Schema.optional(Schema.Unknown),
+    permissions: Schema.optional(Schema.Unknown),
   }),
 );
 const decodeSkillSettings = Schema.decodeUnknownEffect(SkillSettings);
@@ -279,6 +286,7 @@ const readSkillSettings = Effect.fn("readSkillSettings")(function* (
   const managedPaths = new Set(claudeManagedSettingsPaths(path, platform, environment));
   let syncedPluginsHidden = false;
   let syncedSkillsHidden = false;
+  const skillDenials: Array<string> = [];
   const repositoryRoot = cwd === undefined ? undefined : yield* findRepositoryRoot(cwd);
   const projectSettingsPath =
     cwd === undefined ? undefined : path.join(cwd, ".claude", "settings.json");
@@ -307,6 +315,14 @@ const readSkillSettings = Effect.fn("readSkillSettings")(function* (
       ),
       Effect.orElseSucceed(() => undefined),
     );
+    const permissions = parsed?.permissions;
+    const deny =
+      typeof permissions === "object" && permissions !== null
+        ? Reflect.get(permissions, "deny")
+        : undefined;
+    for (const rule of Array.isArray(deny) ? deny : []) {
+      if (typeof rule === "string") skillDenials.push(rule);
+    }
     for (const [name, value] of Object.entries(parsed?.skillOverrides ?? {})) {
       overridesByName.set(name, parseSkillOverride(value));
     }
@@ -336,8 +352,58 @@ const readSkillSettings = Effect.fn("readSkillSettings")(function* (
     managedPluginNames,
     syncedPluginsHidden,
     syncedSkillsHidden,
+    skillDenials,
   };
 });
+
+/** Largest SKILL.md the automatic path reads; a larger or non-regular file is skipped. */
+const MAX_AUTO_INVOKED_SKILL_BYTES = 64 * 1024;
+
+class SkillFileReadError extends Schema.TaggedError<SkillFileReadError>()("SkillFileReadError", {
+  cause: Schema.Defect(),
+}) {}
+
+/** Never blocks opening a FIFO or device that replaces a regular file after the precheck. */
+const NONBLOCKING_READ_FLAGS = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NONBLOCK ?? 0);
+
+/**
+ * Reads a known candidate only when it resolves (following links, as discovery does) to a regular
+ * file within the limit. A path precheck keeps FIFOs and devices from being opened at all; the
+ * nonblocking open and handle-level recheck cover a swap after the precheck, and reading at most
+ * one byte past the limit catches growth after stat.
+ */
+const readBoundedSkillFile = Effect.fn("ClaudeSkills.readBoundedSkillFile")(
+  function* (fileSystem: FileSystem.FileSystem, file: string) {
+    const info = yield* fileSystem.stat(file);
+    if (info.type !== "File" || info.size > MAX_AUTO_INVOKED_SKILL_BYTES) return undefined;
+    return yield* Effect.acquireUseRelease(
+      Effect.tryPromise({
+        try: () => NodeFSP.open(file, NONBLOCKING_READ_FLAGS),
+        catch: (cause) => new SkillFileReadError({ cause }),
+      }),
+      (handle) =>
+        Effect.tryPromise({
+          try: async () => {
+            const opened = await handle.stat();
+            if (!opened.isFile() || opened.size > MAX_AUTO_INVOKED_SKILL_BYTES) return undefined;
+            const buffer = Buffer.alloc(MAX_AUTO_INVOKED_SKILL_BYTES + 1);
+            let total = 0;
+            while (total < buffer.length) {
+              const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
+              if (bytesRead === 0) break;
+              total += bytesRead;
+            }
+            return total > MAX_AUTO_INVOKED_SKILL_BYTES
+              ? undefined
+              : buffer.subarray(0, total).toString("utf8");
+          },
+          catch: (cause) => new SkillFileReadError({ cause }),
+        }),
+      (handle) => Effect.promise(() => handle.close()).pipe(Effect.ignore),
+    );
+  },
+  Effect.orElseSucceed(() => undefined),
+);
 
 const InstalledPlugins = Schema.fromJsonString(
   Schema.Struct({ plugins: Schema.Record(Schema.String, Schema.Array(Schema.Unknown)) }),
@@ -894,6 +960,12 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
   config: Pick<ClaudeSettings, "homePath"> & Partial<Pick<ClaudeSettings, "launchArgs">>,
   cwd?: string,
   environment?: NodeJS.ProcessEnv,
+  /**
+   * Automatic loading: only these bare names in user-owned roots, read with size bounds, and only
+   * skills the model may invoke (enabled, not user-invocation-only, not denied the Skill tool).
+   * Each selected file is read once; its text goes into `contents` by path.
+   */
+  select?: { readonly names: ReadonlyArray<string>; readonly contents?: Map<string, string> },
 ): Effect.fn.Return<ReadonlyArray<ServerProviderSkill>, never, FileSystem.FileSystem | Path.Path> {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -905,7 +977,9 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
     managedPluginNames,
     syncedPluginsHidden,
     syncedSkillsHidden,
+    skillDenials,
   } = yield* readSkillSettings(configDirPath, cwd, env);
+  const selected = select === undefined ? undefined : new Set(select.names);
   const managedDirectory = claudeManagedDirectory(path, yield* HostProcess.Platform, env);
   // Most installs have no synced folder; skip reading `.claude.json` for them.
   const hasSyncedPlugins =
@@ -955,6 +1029,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
 
   const skillsByName = new Map<string, ServerProviderSkill>();
   for (const root of roots) {
+    if (selected !== undefined && root.scope !== "user") continue;
     const singleSkill =
       root.prefix !== undefined &&
       (yield* fileSystem
@@ -967,15 +1042,18 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
           .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
 
     for (const entry of [...entries].sort()) {
+      if (selected !== undefined && !selected.has(entry.trim())) continue;
       const skillPath = singleSkill
         ? path.join(root.directory, "SKILL.md")
         : path.join(root.directory, entry, "SKILL.md");
-      const contents = yield* fileSystem
-        .readFileString(skillPath)
-        .pipe(Effect.orElseSucceed(() => undefined));
+      const contents =
+        selected !== undefined
+          ? yield* readBoundedSkillFile(fileSystem, skillPath)
+          : yield* fileSystem.readFileString(skillPath).pipe(Effect.orElseSucceed(() => undefined));
       if (contents === undefined) {
         continue;
       }
+      select?.contents?.set(skillPath, contents);
 
       const frontmatter = parseSkillFrontmatter(contents);
       if (frontmatter.kind === "malformed") {
@@ -1033,5 +1111,15 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
     }
   }
 
-  return [...skillsByName.values()].sort((left, right) => left.name.localeCompare(right.name));
+  const skills = [...skillsByName.values()].sort((left, right) =>
+    left.name.localeCompare(right.name),
+  );
+  return selected === undefined
+    ? skills
+    : skills.filter(
+        (skill) =>
+          skill.enabled &&
+          skill.userInvocationOnly !== true &&
+          !skillToolDenied(skillDenials, skill.name),
+      );
 });

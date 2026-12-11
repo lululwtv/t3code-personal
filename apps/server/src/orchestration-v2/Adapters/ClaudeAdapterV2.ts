@@ -190,6 +190,15 @@ import {
   type ClaudeSkillTarget,
 } from "../../provider/Drivers/ClaudeSkillDispatch.ts";
 import {
+  AUTO_INVOKED_SKILL_NAMES,
+  autoInvokedSkillsContext,
+  boundedSkillLookup,
+  currentRequestText,
+  ownerAutoInvokedSkillNames,
+  launchToolsAllowSkill,
+  selectAutoInvokedSkills,
+} from "../../provider/AutoInvokedSkills.ts";
+import {
   claudeLaunchArgDirectories,
   claudeLaunchArgParseOptions,
   claudeLaunchArgPluginDirectories,
@@ -3696,6 +3705,30 @@ const unseenClaudeAppContext = (
   return appContext.filter((entry) => seen?.get(entry.key) !== digests.get(entry.key));
 };
 
+// Configured skills go in before the user's words, from what the message allowance has left once
+// attachments and app notes took theirs; skills that do not fit are left out.
+const withClaudeAutoInvokedSkills = (
+  message: SDKUserMessage,
+  context: string | undefined,
+  reservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>,
+) => {
+  const content = message.message.content;
+  // Selection gives context alongside a command only when it invokes a skill, which Claude still
+  // expands because it opens the last text block.
+  if (context === undefined) return message;
+  const withSkills = [
+    { type: "text" as const, text: context },
+    ...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content),
+  ];
+  // The encoded growth, framing included, so the reservation matches what is actually sent.
+  const bytes =
+    Buffer.byteLength(encodeClaudeJson(withSkills)) - Buffer.byteLength(encodeClaudeJson(content));
+  if (bytes > reservation.budget.remainingBytes) return message;
+  reservation.budget.pending.bytes += bytes;
+  reservation.bytes += bytes;
+  return { ...message, message: { ...message.message, content: withSkills } };
+};
+
 // MCP app notes are app-written, so they go as quoted user input like Codex's untrusted context.
 // A slash command runs only when it opens a plain-text prompt; its note waits for the next turn.
 // Returns `message` itself when it adds nothing.
@@ -6496,6 +6529,8 @@ function claudeProposedPlan(input: unknown): string | null {
 }
 
 export interface ClaudeAdapterV2Options {
+  /** Skills loaded on every new request; the production layer sets AUTO_INVOKED_SKILL_NAMES. */
+  readonly autoInvokedSkills?: ReadonlyArray<string>;
   readonly runtimeHome?: Effect.Success<ReturnType<typeof prepareClaudeRuntimeHome>>;
   readonly instanceId: ProviderInstanceId;
   readonly settings: ClaudeSettings;
@@ -6813,6 +6848,74 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
     );
+  // `--disallowedTools` in launch args reaches Claude Code as an extra CLI flag.
+  const launchFlags = parseCliArgs(
+    adapterOptions.settings.launchArgs,
+    claudeLaunchArgParseOptions,
+  ).flags;
+  const launchDisallowedTools = [
+    launchFlags.disallowedTools,
+    launchFlags["disallowed-tools"],
+  ].filter((value): value is string => typeof value === "string");
+  // Configured skills for a request under the running query's effective tool policy: only named
+  // candidates in user-owned roots, each read once with a size bound inside one timeout, and the
+  // context's bytes taken from the message allowance before attachments use it.
+  const autoInvokedSkillsFor = Effect.fnUntraced(function* (
+    input: Parameters<typeof ownerAutoInvokedSkillNames>[0] & {
+      readonly message: { readonly text: string };
+      readonly inlineContextLength?: number;
+    },
+    policyTurn: ProviderAdapter.ProviderAdapterV2TurnInput,
+    queryPolicy: ClaudeRuntimeQueryPolicy,
+  ) {
+    const names = ownerAutoInvokedSkillNames(input, adapterOptions.autoInvokedSkills);
+    const text = currentRequestText(input.message.text, input.inlineContextLength);
+    // A --settings file may hold deny rules this lookup cannot verify, so it loads nothing.
+    if (names.length === 0 || launchFlags.settings !== undefined) return undefined;
+    // An explicit tool list (such as read-only's) without Skill leaves the model no Skill tool.
+    const tools: ClaudeAgentSdkQueryTools | undefined = queryPolicy.tools;
+    if (Array.isArray(tools) && !(tools as ReadonlyArray<string>).includes("Skill")) {
+      return undefined;
+    }
+    // So does the --tools value forwarded to the SDK as extraArgs.tools without Skill.
+    if (!launchToolsAllowSkill(launchFlags.tools)) return undefined;
+    const disallowedTools = [
+      ...(queryPolicy.disallowedTools ?? []),
+      ...(customOriginHome && policyTurn.ownerInstructions !== undefined
+        ? (policyTurn.claudeCustomHomeDisallowedTools ?? [])
+        : []),
+      ...launchDisallowedTools,
+    ];
+    const contents = new Map<string, string>();
+    const context = yield* boundedSkillLookup(
+      discoverClaudeSkills(
+        adapterOptions.settings,
+        policyTurn.runtimePolicy.cwd ?? undefined,
+        adapterOptions.environment,
+        { names, contents },
+      ).pipe(
+        Effect.map((skills) =>
+          autoInvokedSkillsContext(
+            selectAutoInvokedSkills(
+              text,
+              new Map(skills.map((skill) => [skill.name, skill])),
+              names,
+              disallowedTools,
+            ).flatMap(({ name, skill }) => {
+              const body = contents.get(skill.path);
+              return body === undefined
+                ? []
+                : [{ name, skill: { directory: path.dirname(skill.path), body } }];
+            }),
+          ),
+        ),
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      ),
+      undefined,
+    );
+    return context;
+  });
   // The skills each running turn loaded at its start, so promotion can check a message without disk I/O.
   const runningTurnSkills = new Map<
     string,
@@ -15452,6 +15555,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               pdfBudgets.get(nativeThreadId)!,
               persistAttachmentBudget(nativeThreadId),
             );
+            const autoInvokedSkillContext =
+              promptUuid === null || turnInput.resume
+                ? undefined
+                : yield* autoInvokedSkillsFor(turnInput, turnInput, queryPolicy);
             const promptText = applyClaudePromptEffortPrefix(
               turnInput.message.text,
               compileClaudeModelSelection(turnInput.modelSelection, modelCatalog).promptEffort,
@@ -15494,9 +15601,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                           pdfReservation,
                         );
                         appContextSent = withContext !== message;
-                        return withContext;
+                        return withClaudeAutoInvokedSkills(
+                          withContext,
+                          autoInvokedSkillContext,
+                          pdfReservation,
+                        );
                       }),
                       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                      Effect.provideService(FileSystem.FileSystem, fileSystem),
                       Effect.provideService(Path.Path, path),
                     );
             const [querySession] = yield* Effect.all(
@@ -16118,6 +16230,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 existing.openedPermissionMode === currentTurn.queryPolicy.permissionMode)
                 ? steerSelection
                 : undefined;
+            const autoInvokedSkillContext = yield* autoInvokedSkillsFor(
+              turnInput,
+              currentTurn.input,
+              currentTurn.queryPolicy,
+            );
             const steerMessage = yield* makeClaudeUserMessageWithAttachments({
               text: applyClaudePromptEffortPrefix(
                 turnInput.message.text,
@@ -16135,22 +16252,28 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               pdfReservation,
             }).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
               Effect.provideService(Path.Path, path),
             );
             // Notes this turn's prompt or an earlier steer already carried are not sent again.
             const appContext = turnInput.appContext ?? [];
             const seenAppContext =
               currentTurn.appContextOffered ?? deliveredAppContext.get(existing.nativeThreadId);
-            const userMessage = withClaudeAppContext(
+            const withAppContext = withClaudeAppContext(
               steerMessage,
               unseenClaudeAppContext(appContext, seenAppContext),
+              pdfReservation,
+            );
+            const userMessage = withClaudeAutoInvokedSkills(
+              withAppContext,
+              autoInvokedSkillContext,
               pdfReservation,
             );
             // `offer` may call this twice; a second call must not restore notes compaction cleared.
             let offerCommitted = false;
             const appContextBefore = currentTurn.appContextOffered;
             const appContextOffered =
-              userMessage === steerMessage ? undefined : claudeAppContextDigests(appContext);
+              withAppContext === steerMessage ? undefined : claudeAppContextDigests(appContext);
             const commitOffer = () => {
               if (offerCommitted) return;
               offerCommitted = true;
@@ -17122,6 +17245,7 @@ export const createClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2Driver.create")(
     );
     return yield* makeClaudeAdapterV2({
       instanceId,
+      autoInvokedSkills: AUTO_INVOKED_SKILL_NAMES,
       settings: { ...runtimeSettings, binaryPath },
       runtimeHome,
       environment: claudeEnvironment,

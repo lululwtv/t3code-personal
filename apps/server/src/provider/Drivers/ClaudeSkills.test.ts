@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - FileSystem cannot create a FIFO.
+import * as NodeChildProcess from "node:child_process";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -719,5 +722,48 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
         [["probe-alias", false]],
       );
     }),
+  );
+
+  it.effect(
+    "skips a named pipe at a selected skill path without blocking and follows symlinked skills",
+    () =>
+      Effect.gen(function* () {
+        // Named pipes come from mkfifo, which Windows lacks.
+        if (yield* HostProcess.isWindows) return;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+        const configDir = path.join(tempDir, "claude-home");
+        const skillsDir = path.join(configDir, "skills");
+        yield* fs.makeDirectory(path.join(skillsDir, "piped"), { recursive: true });
+        NodeChildProcess.execFileSync("mkfifo", [path.join(skillsDir, "piped", "SKILL.md")]);
+        const target = path.join(tempDir, "linked-source");
+        yield* writeSkill(
+          target,
+          "linked",
+          ["---", "name: linked", "description: Linked skill.", "---", "", "# Linked"].join("\n"),
+        );
+        yield* fs.symlink(path.join(target, "linked"), path.join(skillsDir, "linked"));
+
+        const contents = new Map<string, string>();
+        const skills = yield* discoverSkills(
+          { homePath: configDir },
+          undefined,
+          {},
+          {
+            names: ["piped", "linked"],
+            contents,
+          },
+        ).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.timeoutOption("2 seconds"),
+        );
+
+        assert.isTrue(skills._tag === "Some");
+        assert.deepEqual(skills._tag === "Some" ? skills.value.map((skill) => skill.name) : [], [
+          "linked",
+        ]);
+        assert.deepEqual([...contents.keys()], [path.join(skillsDir, "linked", "SKILL.md")]);
+      }),
   );
 });
