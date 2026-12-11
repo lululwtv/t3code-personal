@@ -79,7 +79,12 @@ export interface WorkDispatch {
    */
   readonly kind: "source" | "prompt";
   /** `withdrawn`: the admitting send failed, so a replay of it is an ordinary send again. */
-  readonly status: "pending" | "sent" | "cancelled" | "withdrawn";
+  /**
+   * `claimed`: the dispatcher committed to sending it, serialized with the user's holds in one
+   * store transaction. A hold committed first cancels a pending reservation, so it never sends; a
+   * claim committed first is sent (idempotently, also by recovery) and Stop handles its run.
+   */
+  readonly status: "pending" | "claimed" | "sent" | "cancelled" | "withdrawn";
   /**
    * Reserved by the admitting send itself (the item was the only open work), not by a preceding
    * item's completion. Only this reservation may be retried by the same send.
@@ -196,7 +201,7 @@ export const pendingInitialReservation = (
       dispatch.itemId === itemId &&
       dispatch.initial === true &&
       dispatch.kind === "source" &&
-      dispatch.status === "pending",
+      (dispatch.status === "pending" || dispatch.status === "claimed"),
   );
 
 /** (Re)start one item under a new revision and reserve how it is delivered. */
@@ -304,7 +309,7 @@ export function withdrawRequest(state: OwnerWorkState, itemId: string): WorkResu
   return changed({
     items: replace(state, { ...item, status: "cancelled", heldStatus: null }).items,
     dispatches: state.dispatches.map((dispatch) =>
-      dispatch.itemId === item.id && dispatch.status === "pending"
+      dispatch.itemId === item.id && (dispatch.status === "pending" || dispatch.status === "claimed")
         ? { ...dispatch, status: "withdrawn" as const }
         : dispatch,
     ),
@@ -616,11 +621,50 @@ export function holdTask(
 /** The dispatcher acknowledges a reservation once its turn input is durably queued. */
 export function dispatchSent(state: OwnerWorkState, dispatchId: string): WorkResult {
   const dispatch = state.dispatches.find((entry) => entry.id === dispatchId);
-  if (!dispatch || dispatch.status !== "pending") return unchanged(state);
+  if (!dispatch || (dispatch.status !== "pending" && dispatch.status !== "claimed")) {
+    return unchanged(state);
+  }
   return changed({
     ...state,
     dispatches: state.dispatches.map((entry) =>
       entry.id === dispatchId ? { ...entry, status: "sent" as const } : entry,
+    ),
+  });
+}
+
+/**
+ * The dispatcher's commit point, applied right before it sends. Only a still-pending reservation
+ * can be claimed; one a hold already cancelled or withdrew is refused, so it never starts. A
+ * claim already held (a retry or recovery of the same reservation) is claimed again.
+ */
+export function claimDispatch(state: OwnerWorkState, dispatchId: string): WorkResult {
+  const dispatch = state.dispatches.find((entry) => entry.id === dispatchId);
+  if (dispatch?.status === "claimed") return { ok: true, state, duplicate: true, next: dispatch };
+  if (dispatch?.status !== "pending") return { ok: false, reason: "held" };
+  const claimed = { ...dispatch, status: "claimed" as const };
+  return changed(
+    {
+      ...state,
+      dispatches: state.dispatches.map((entry) => (entry.id === dispatchId ? claimed : entry)),
+    },
+    claimed,
+  );
+}
+
+/**
+ * A claimed send that failed before applying: it returns to pending for its next wake while its
+ * item still runs that revision, and is cancelled once a hold superseded it.
+ */
+export function releaseClaim(state: OwnerWorkState, dispatchId: string): WorkResult {
+  const dispatch = state.dispatches.find((entry) => entry.id === dispatchId);
+  if (dispatch?.status !== "claimed") return unchanged(state);
+  const item = findItem(state, dispatch.itemId);
+  const live = item?.status === "active" && item.revision === dispatch.revision;
+  const status = live ? ("pending" as const) : ("cancelled" as const);
+  return changed({
+    ...state,
+    dispatches: state.dispatches.map((entry) =>
+      entry.id === dispatchId ? { ...entry, status } : entry,
     ),
   });
 }
