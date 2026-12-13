@@ -2,6 +2,8 @@ import {
   AgentToolsListError,
   GitCommandError,
   OrchestrationDispatchCommandError,
+  RoadmapListError,
+  OwnerQueueError,
 } from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
@@ -49,6 +51,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
+  AuthSettingsWriteScope,
   type AuthEnvironmentScope,
   ProviderDriverKind,
   type ScheduledTaskListResult,
@@ -163,7 +166,10 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as OwnerWorkIngress from "./orchestration-v2/OwnerWorkIngress.ts";
+import * as OwnerWorkStore from "./orchestration-v2/OwnerWorkStore.ts";
+import { ownerQueueEntries } from "./orchestration-v2/OwnerWork.ts";
 import * as OwnerWorkLoop from "./orchestration-v2/OwnerWorkLoop.ts";
+import { ReplyPreferenceSubmission } from "./orchestration-v2/LearnedReplyPreference.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
@@ -2002,6 +2008,11 @@ export const layerWsRpc = (
   Layer.effectContext(
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
+      const replyPreferenceSubmission = (commandId: CommandId) =>
+        Effect.provideService(
+          ReplyPreferenceSubmission,
+          currentSession.scopes.includes(AuthSettingsWriteScope) ? commandId : null,
+        );
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const ownerWork = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
@@ -2015,8 +2026,12 @@ export const layerWsRpc = (
           threadManagement,
           command,
           (owned) => ThreadMessageIntake.dispatchCommand(owned, sender),
-          // A `!work` control is recorded on the owner's list; it starts no model turn.
-          () => ({ sequence: 0, storedEvents: [], replayed: true as const }),
+          (reason) => ({
+            sequence: 0,
+            storedEvents: [],
+            replayed: true as const,
+            ...(reason === "control" ? {} : { ownerWorkDisposition: reason }),
+          }),
         );
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
@@ -2706,13 +2721,24 @@ export const layerWsRpc = (
                             currentSession.scopes.includes(AuthProvidersManageScope),
                         },
                       )
-                  ).pipe(Effect.provide(intakeContext)),
+                  ).pipe(
+                    Effect.provide(intakeContext),
+                    replyPreferenceSubmission(command.commandId),
+                  ),
                 )
                 .pipe(
                   Effect.tap((result) =>
                     result.replayed ? Effect.void : recordClientCommandAnalytics(command),
                   ),
-                  Effect.map((result) => ({ sequence: result.sequence })),
+                  Effect.map((result) => ({
+                    sequence: result.sequence,
+                    ...("ownerWorkDisposition" in result &&
+                    (result.ownerWorkDisposition === "held" ||
+                      result.ownerWorkDisposition === "closed" ||
+                      result.ownerWorkDisposition === "stalled")
+                      ? { ownerWorkDisposition: result.ownerWorkDisposition }
+                      : {}),
+                  })),
                   Effect.mapError((cause) => {
                     if (cause._tag === "EnvironmentAuthorizationError") return cause;
                     const detail = userFacingDispatchErrorMessage(cause);
@@ -3042,6 +3068,7 @@ export const layerWsRpc = (
                       }),
                     ),
                     Effect.provide(intakeContext),
+                    replyPreferenceSubmission(input.commandId),
                   ),
                 )
                 .pipe(
@@ -3238,6 +3265,55 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
+        [WS_METHODS.roadmapList]: () =>
+          OwnerWorkStore.OwnerWorkStore.use((store) => store.listRoadmap()).pipe(
+            Effect.provide(OwnerWorkStore.layer),
+            Effect.tapError((error) => Effect.logWarning("Could not load the roadmap", error)),
+            Effect.mapError(() => new RoadmapListError({ message: "Could not load the roadmap." })),
+          ),
+        [WS_METHODS.ownerQueueList]: ({ threadId }) =>
+          Option.match(ownerWork, {
+            onNone: () =>
+              Effect.fail(new OwnerQueueError({ message: "The work queue is unavailable." })),
+            onSome: (work) =>
+              work.list(threadId).pipe(
+                Effect.map(ownerQueueEntries),
+                Effect.mapError(
+                  () => new OwnerQueueError({ message: "Could not load the work queue." }),
+                ),
+              ),
+          }),
+        [WS_METHODS.ownerQueueControl]: ({ threadId, action }) =>
+          Effect.gen(function* () {
+            if (Option.isNone(ownerWork)) {
+              return yield* new OwnerQueueError({ message: "The work queue is unavailable." });
+            }
+            const shell = yield* threadManagement
+              .getThreadShell(threadId)
+              .pipe(
+                Effect.mapError(() => new OwnerQueueError({ message: "Could not find the chat." })),
+              );
+            if (shell === null || shell.archivedAt !== null || shell.deletedAt !== null) {
+              return yield* new OwnerQueueError({
+                message: "The work queue is unavailable for this chat.",
+              });
+            }
+            const result = yield* ownerWork.value
+              .queueControl(threadId, action)
+              .pipe(
+                Effect.mapError(
+                  () => new OwnerQueueError({ message: "Could not update the work queue." }),
+                ),
+              );
+            if (!result.ok) {
+              return yield* new OwnerQueueError({
+                message: "The queue changed. Review it and try again.",
+              });
+            }
+            return {
+              affected: result.duplicate ? 0 : action.type === "clear" ? action.ids.length : 1,
+            };
+          }),
         [WS_METHODS.serverGetConfig]: (_input) =>
           loadServerConfig({
             usageLimitsCommand: false,

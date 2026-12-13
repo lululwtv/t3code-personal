@@ -939,7 +939,7 @@ describe("owner work through MCP ingress and dispatch", () => {
               threads,
               command,
               (owned) => threads.dispatch(owned as never).pipe(Effect.as("dispatched")),
-              () => "controlled",
+              (reason) => reason,
             );
           };
           const userItem = (messageId: string) => workItemId(OWNER, messageId);
@@ -984,9 +984,37 @@ describe("owner work through MCP ingress and dispatch", () => {
           assert.strictEqual(yield* statusOf(OWNER, userItem("u1")), "active");
           assert.isUndefined(yield* statusOf(OWNER, userItem("u3")));
           assert.isUndefined(yield* statusOf(OWNER, userItem("u5")));
+          fixture.shells.set(OWNER, {
+            ...liveThreadShell(OWNER),
+            activeRunId: RunId.make("run:live"),
+          });
+          assert.strictEqual(
+            yield* userSend("stack-live", "Correct the active fixture", { stack: true }),
+            "dispatched",
+          );
+          assert.isUndefined(yield* statusOf(OWNER, userItem("stack-live")));
+          assert.propertyVal(fixture.sent.get("command:stack-live"), "stack", true);
+          fixture.live.message = "u1";
           // An ordinary later request is held, not delivered, while u1 is open.
-          assert.strictEqual(yield* userSend("u4", "Then update the docs index"), "controlled");
+          assert.strictEqual(yield* userSend("u4", "Then update the docs index"), "held");
           assert.isFalse(fixture.accepted.includes("command:u4"));
+          fixture.shells.set(OWNER, { ...liveThreadShell(OWNER), activeRunId: null });
+          assert.strictEqual(
+            yield* userSend("stack-idle", "Preserve this after the orphan", { stack: true }),
+            "stalled",
+          );
+          assert.strictEqual(yield* statusOf(OWNER, userItem("stack-idle")), "ready");
+          fixture.shells.set(OWNER, liveThreadShell(OWNER));
+          assert.strictEqual(
+            yield* userSend("stack-idle", "Preserve this after the orphan", { stack: true }),
+            "held",
+          );
+          assert.isFalse(fixture.accepted.includes("command:stack-idle"));
+          assert.strictEqual(
+            yield* userSend("stack-live", "Correct the active fixture", { stack: true }),
+            "dispatched",
+          );
+          assert.isUndefined(yield* statusOf(OWNER, userItem("stack-live")));
 
           // Stop parks the current item; the next one does not start.
           yield* OwnerWorkIngress.withUserIngress(
@@ -1006,13 +1034,13 @@ describe("owner work through MCP ingress and dispatch", () => {
             "held by the user",
           );
           const turnsBefore = fixture.turns.length;
-          assert.strictEqual(yield* userSend("c1", "!work resume #1"), "controlled");
+          assert.strictEqual(yield* userSend("c1", "!work resume #1"), "control");
           assert.strictEqual(yield* statusOf(OWNER, userItem("u1")), "active");
           assert.deepStrictEqual(ownerDispatches(fixture), [
             `server:owner-work:${userItem("u1")}#2`,
           ]);
           yield* userSend("u6", "Then tidy the fixture names");
-          yield* userSend("c2", "!work cancel #3");
+          yield* userSend("c2", "!work cancel #4");
           assert.strictEqual(yield* statusOf(OWNER, userItem("u6")), "cancelled");
           assert.isFalse(fixture.accepted.includes("command:u6"));
           assert.isUndefined(yield* statusOf(OWNER, userItem("c1")));
@@ -1301,7 +1329,7 @@ describe("owner work through MCP ingress and dispatch", () => {
                   Effect.andThen(threads.dispatch(owned)),
                   Effect.as("dispatched"),
                 ),
-              () => "controlled",
+              (reason) => reason,
             ),
           );
           yield* Deferred.await(reached);
@@ -1313,7 +1341,7 @@ describe("owner work through MCP ingress and dispatch", () => {
           });
           assert.isTrue(cancelled.ok);
           yield* Deferred.succeed(release, undefined);
-          assert.strictEqual(yield* Fiber.join(fiber), "controlled");
+          assert.strictEqual(yield* Fiber.join(fiber), "closed");
           assert.deepStrictEqual(sent, []);
           assert.isFalse(fixture.accepted.includes("command:r1"));
           assert.strictEqual(yield* statusOf(OWNER, workItemId(OWNER, "r1")), "cancelled");

@@ -1,9 +1,12 @@
+import type { ProjectId, RoadmapItem } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 
 import { PersistenceDecodeError, PersistenceSqlError } from "../persistence/Errors.ts";
 import {
@@ -112,11 +115,20 @@ export class OwnerWorkStore extends Context.Service<
     readonly load: (
       ownerThreadId: string,
     ) => Effect.Effect<OwnerWorkState, PersistenceSqlError | PersistenceDecodeError>;
+    readonly listRoadmap: () => Effect.Effect<ReadonlyArray<RoadmapItem>, PersistenceSqlError>;
     /** Load, transition and persist one owner's work in a single transaction. */
     readonly apply: (
       ownerThreadId: string,
       transition: (state: OwnerWorkState) => WorkResult,
     ) => Effect.Effect<WorkResult, PersistenceSqlError | PersistenceDecodeError>;
+    readonly applyUserAdmission: (
+      ownerThreadId: string,
+      transition: (state: OwnerWorkState, idle: boolean) => WorkResult,
+    ) => Effect.Effect<WorkResult, PersistenceSqlError | PersistenceDecodeError>;
+    /** Owner ids whose work changed, published only after the change committed. */
+    readonly changes: Stream.Stream<string>;
+    /** When the item's completion was durably accepted; null when not completed (or unrecorded). */
+    readonly acceptedAt: (itemId: string) => Effect.Effect<string | null, PersistenceSqlError>;
     /** Route a server-observed event to every owner blocked on exactly that dependency. */
     readonly resolveDependency: (
       dependency: WorkDependency,
@@ -142,6 +154,11 @@ export class OwnerWorkStore extends Context.Service<
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const committed = yield* PubSub.unbounded<string>();
+  const publish = (results: ReadonlyArray<WorkResult>, owners: ReadonlyArray<string>) =>
+    results.some((result) => result.ok && !result.duplicate)
+      ? Effect.forEach(owners, (owner) => PubSub.publish(committed, owner), { discard: true })
+      : Effect.void;
 
   const loadRaw = Effect.fn("OwnerWorkStore.loadRaw")(function* (ownerThreadId: string) {
     const items = yield* sql<ItemRow>`
@@ -161,6 +178,7 @@ const make = Effect.gen(function* () {
   });
 
   const write = Effect.fn("OwnerWorkStore.write")(function* (state: OwnerWorkState) {
+    const now = DateTime.formatIso(yield* DateTime.now);
     for (const item of state.items) {
       const dependencyJson = item.dependency ? yield* encodeDependency(item.dependency) : null;
       const key = item.dependency ? dependencyKey(item.dependency) : null;
@@ -169,14 +187,15 @@ const make = Effect.gen(function* () {
             item_id, owner_thread_id, source_id, seq, title, next_step, status, held_status,
             dependency_json, dependency_key, evidence, completed_run_id,
             completion_proof, pending_run_id, revision,
-            source_command_id, source_message_id, source_sender, source_envelope
+            source_command_id, source_message_id, source_sender, source_envelope, accepted_at, created_at, updated_at
           ) VALUES (
             ${item.id}, ${item.ownerThreadId}, ${item.sourceId}, ${item.seq}, ${item.title},
             ${item.nextStep}, ${item.status}, ${item.heldStatus}, ${dependencyJson}, ${key},
             ${item.evidence}, ${item.completedRunId}, ${item.completionProof},
             ${item.pendingRunId}, ${item.revision}, ${item.source?.commandId ?? null},
             ${item.source?.messageId ?? null}, ${senderColumn(item.source)},
-            ${item.source?.envelope ?? null}
+            ${item.source?.envelope ?? null},
+            ${item.status === "completed" ? now : null}, ${now}, ${now}
           )
           ON CONFLICT (item_id) DO UPDATE SET
             status = excluded.status,
@@ -187,7 +206,18 @@ const make = Effect.gen(function* () {
             completed_run_id = excluded.completed_run_id,
             completion_proof = excluded.completion_proof,
             pending_run_id = excluded.pending_run_id,
-            revision = excluded.revision
+            revision = excluded.revision,
+            accepted_at = CASE
+              WHEN excluded.status = 'completed' AND owner_work_items.status <> 'completed'
+                THEN ${now}
+              ELSE owner_work_items.accepted_at
+            END,
+            updated_at = excluded.updated_at
+          WHERE (status, held_status, dependency_json, evidence, completed_run_id,
+                 completion_proof, pending_run_id, revision)
+            IS NOT (excluded.status, excluded.held_status, excluded.dependency_json,
+                    excluded.evidence, excluded.completed_run_id, excluded.completion_proof,
+                    excluded.pending_run_id, excluded.revision)
         `;
     }
     for (const dispatch of state.dispatches) {
@@ -214,14 +244,82 @@ const make = Effect.gen(function* () {
   });
 
   return OwnerWorkStore.of({
+    changes: Stream.fromPubSub(committed),
+    acceptedAt: Effect.fn("OwnerWorkStore.acceptedAt")(function* (itemId) {
+      const rows = yield* sql<{ readonly accepted_at: string | null }>`
+        SELECT accepted_at FROM owner_work_items WHERE item_id = ${itemId} AND status = 'completed'
+      `.pipe(
+        Effect.mapError(
+          (cause) => new PersistenceSqlError({ operation: "ownerWorkAcceptedAt", cause }),
+        ),
+      );
+      return rows[0]?.accepted_at ?? null;
+    }),
+    listRoadmap: Effect.fn("OwnerWorkStore.listRoadmap")(function* () {
+      const rows = yield* sql<
+        Omit<RoadmapItem, "project" | "ticket" | "ownerArchived"> & {
+          ownerArchived: 0 | 1;
+          projectId: ProjectId | null;
+          projectTitle: string | null;
+          ticketKey: string | null;
+          ticketUrl: string | null;
+        }
+      >`
+        SELECT w.item_id AS id, w.title, w.status, w.dependency_key AS "waitsOn",
+          t.thread_id AS "threadId", (t.archived_at IS NOT NULL) AS "ownerArchived",
+          t.project_id AS "projectId", p.title AS "projectTitle",
+          COALESCE(w.created_at, m.created_at) AS "createdAt", w.updated_at AS "updatedAt",
+          COALESCE(json_extract(k.record_json, '$.displayKey'), json_extract(k.record_json, '$.key')) AS "ticketKey",
+          json_extract(k.record_json, '$.url') AS "ticketUrl"
+        FROM owner_work_items w
+        LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = w.owner_thread_id
+        LEFT JOIN projection_projects p ON p.project_id = t.project_id
+        LEFT JOIN orchestration_v2_projection_messages m
+          ON m.message_id = w.source_message_id AND m.thread_id = w.owner_thread_id
+        LEFT JOIN task_tickets k ON k.task_id = json_array(t.project_id, w.item_id)
+        WHERE t.deleted_at IS NULL
+        ORDER BY p.title, w.owner_thread_id, w.seq
+      `.pipe(
+        Effect.mapError((cause) => new PersistenceSqlError({ operation: "listRoadmap", cause })),
+      );
+      return rows.map(({ projectId, projectTitle, ticketKey, ticketUrl, ...row }) => ({
+        ...row,
+        ownerArchived: row.ownerArchived === 1,
+        project: projectId === null ? null : { id: projectId, title: projectTitle ?? projectId },
+        ticket: ticketKey === null ? null : { key: ticketKey, url: ticketUrl },
+      }));
+    }),
     load: Effect.fn("OwnerWorkStore.load")(function* (ownerThreadId) {
       return yield* loadRaw(ownerThreadId).pipe(Effect.mapError(sqlError("loadOwnerWork")));
     }),
     apply: Effect.fn("OwnerWorkStore.apply")(function* (ownerThreadId, transition) {
-      return yield* sql
+      const result = yield* sql
         .withTransaction(applyRaw(ownerThreadId, transition))
         .pipe(Effect.mapError(sqlError("applyOwnerWork")));
+      yield* publish([result], [ownerThreadId]);
+      return result;
     }),
+    applyUserAdmission: Effect.fn("OwnerWorkStore.applyUserAdmission")(
+      function* (ownerThreadId, transition) {
+        const result = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const busy = yield* sql`
+          SELECT 1 FROM orchestration_v2_projection_runs
+          WHERE thread_id = ${ownerThreadId}
+            AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+          LIMIT 1
+        `;
+              return yield* applyRaw(ownerThreadId, (state) =>
+                transition(state, busy.length === 0),
+              );
+            }),
+          )
+          .pipe(Effect.mapError(sqlError("applyOwnerWorkUserAdmission")));
+        yield* publish([result], [ownerThreadId]);
+        return result;
+      },
+    ),
     resolveDependency: Effect.fn("OwnerWorkStore.resolveDependency")(function* (dependency, actor) {
       const resolve = Effect.gen(function* () {
         const owners = yield* sql<{ readonly owner_thread_id: string }>`
@@ -229,15 +327,18 @@ const make = Effect.gen(function* () {
           WHERE (status = 'blocked' OR (status = 'paused' AND held_status = 'blocked'))
             AND dependency_key = ${dependencyKey(dependency)}
         `;
-        return yield* Effect.forEach(owners, (row) =>
+        const results = yield* Effect.forEach(owners, (row) =>
           applyRaw(row.owner_thread_id, (state) =>
             dependencyResolved(state, { actor, dependency }),
           ),
         );
+        return { owners: owners.map((row) => row.owner_thread_id), results };
       });
-      return yield* sql
+      const { owners, results } = yield* sql
         .withTransaction(resolve)
         .pipe(Effect.mapError(sqlError("resolveOwnerWorkDependency")));
+      yield* publish(results, owners);
+      return results;
     }),
     blockedDependencies: Effect.fn("OwnerWorkStore.blockedDependencies")(function* () {
       const rows = yield* sql<{

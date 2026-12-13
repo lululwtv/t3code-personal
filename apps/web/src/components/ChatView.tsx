@@ -152,7 +152,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtom, useAtomValue } from "@effect/atom-react";
 import {
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
@@ -442,6 +442,7 @@ import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
+import { OwnerQueueDialog, ownerQueueThreadAtom } from "./chat/OwnerQueueDialog";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
 import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
@@ -2460,6 +2461,7 @@ export default function ChatView(props: ChatViewProps) {
     onTimelineFooterGrowStable,
     onIsAtEndChangeStable,
     anchorNewTurn,
+    clearNewTurnAnchor,
     attachTimelineViewport,
     attachComposerOverlay: attachFollowComposerOverlay,
   } = useTimelineFollow({
@@ -3349,7 +3351,16 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
+  const [ownerQueueThread, setOwnerQueueThread] = useAtom(ownerQueueThreadAtom);
+  const openOwnerQueue = () => {
+    setOwnerQueueThread(routeThreadKey);
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(routeThreadRef),
+    });
+  };
   const { onSend, captureDetachedSend } = useComposerSend({
+    openOwnerQueue,
     offersGoalLoop,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
@@ -3423,6 +3434,7 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
     setKeepFullHistory,
     anchorNewTurn,
+    clearNewTurnAnchor,
     acknowledgeActiveThreadWoke,
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
     sideChatDisabledReason,
@@ -4173,6 +4185,18 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                               />
                             ) : null}
+                            {composerMounted && isServerThread && (
+                              <OwnerQueueDialog
+                                key={routeThreadKey}
+                                environmentId={environmentId}
+                                threadId={threadId}
+                                canOperate={canOperateThread}
+                                open={ownerQueueThread === routeThreadKey}
+                                onOpenChange={(open) =>
+                                  setOwnerQueueThread(open ? routeThreadKey : null)
+                                }
+                              />
+                            )}
                             {!composerMounted ? null : (
                               <ChatComposer
                                 canOperateThread={canOperateThread}

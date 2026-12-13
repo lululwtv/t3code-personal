@@ -4059,7 +4059,12 @@ const make = Effect.gen(function* () {
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);
 
-      const mode = input.mode === undefined || input.mode === "auto" ? "queue" : input.mode;
+      // External CLI sends can stack. Peer assignments need their own initiating run.
+      const stack = input.mode === "stack" && parent === undefined;
+      const mode =
+        input.mode === undefined || input.mode === "auto" || input.mode === "stack"
+          ? "queue"
+          : input.mode;
       const key = yield* requestKey(input.clientRequestId);
       const messageId = stableOperationMessageId({
         scope,
@@ -4085,6 +4090,7 @@ const make = Effect.gen(function* () {
         text: withHandoverContext(input.message, input.handoverContext),
         attachments: [],
         mode,
+        ...(stack ? { stack: true as const } : {}),
         ...(input.freshContext ? { freshContext: true } : {}),
         ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
         createdBy: "agent",

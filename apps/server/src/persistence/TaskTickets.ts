@@ -69,12 +69,28 @@ export const TaskTicketCompletion = Schema.Struct({
 });
 export type TaskTicketCompletion = typeof TaskTicketCompletion.Type;
 
+/**
+ * The durable signal a task's work started: an explicit `!ticket` request, or the first completed,
+ * provider-normalized `file_change` of the run that received the item's current revision.
+ */
+export const TaskTicketStartProof = Schema.Struct({
+  projectId: Schema.String,
+  itemId: Schema.String,
+  revision: Schema.Number,
+  signal: Schema.Literals(["directive", "file_change"]),
+  runId: Schema.NullOr(Schema.String),
+  turnItemId: Schema.NullOr(Schema.String),
+  title: Schema.String,
+});
+export type TaskTicketStartProof = typeof TaskTicketStartProof.Type;
+
 export interface StoredTaskTicket {
   readonly record: TaskTicketRecord;
   readonly completion: TaskTicketCompletion | null;
 }
 
 const RecordJson = Schema.fromJsonString(TaskTicketRecord);
+const StartProofJson = Schema.fromJsonString(TaskTicketStartProof);
 const CompletionJson = Schema.fromJsonString(TaskTicketCompletion);
 const Row = Schema.Struct({
   record: Schema.NullOr(RecordJson),
@@ -109,6 +125,14 @@ export class TaskTicketRepository extends Context.Service<
       taskId: string,
       completion: TaskTicketCompletion,
     ) => Effect.Effect<boolean, TaskTicketRepositoryError>;
+    /** Keeps the first start proof per task; later observations never replace it. */
+    readonly recordStart: (
+      taskId: string,
+      proof: TaskTicketStartProof,
+    ) => Effect.Effect<boolean, TaskTicketRepositoryError>;
+    readonly getStart: (
+      taskId: string,
+    ) => Effect.Effect<Option.Option<TaskTicketStartProof>, TaskTicketRepositoryError>;
   }
 >()("t3/persistence/TaskTickets/TaskTicketRepository") {}
 
@@ -117,6 +141,8 @@ const make = Effect.gen(function* () {
   const encodeRecord = Schema.encodeEffect(RecordJson);
   const encodeCompletion = Schema.encodeEffect(CompletionJson);
   const decodeRow = Schema.decodeUnknownEffect(Row);
+  const encodeStart = Schema.encodeEffect(StartProofJson);
+  const decodeStart = Schema.decodeUnknownEffect(StartProofJson);
   const decodeError = (cause: Schema.SchemaError) =>
     PersistenceDecodeError.fromSchemaError("TaskTicketRecord", cause);
   const sqlError = (operation: string) => (cause: unknown) =>
@@ -172,6 +198,24 @@ const make = Effect.gen(function* () {
         return rows.length === 1;
       },
     ),
+    recordStart: Effect.fn("TaskTicketRepository.recordStart")(function* (taskId, proof) {
+      const json = yield* encodeStart(proof).pipe(Effect.mapError(decodeError));
+      const rows = yield* sql`
+        INSERT INTO task_ticket_starts (task_id, proof_json) VALUES (${taskId}, ${json})
+        ON CONFLICT (task_id) DO NOTHING
+        RETURNING task_id
+      `.pipe(Effect.mapError(sqlError("recordTaskTicketStart")));
+      return rows.length === 1;
+    }),
+    getStart: Effect.fn("TaskTicketRepository.getStart")(function* (taskId) {
+      const rows = yield* sql<{ readonly proof_json: string }>`
+        SELECT proof_json FROM task_ticket_starts WHERE task_id = ${taskId}
+      `.pipe(Effect.mapError(sqlError("getTaskTicketStart")));
+      if (rows.length === 0) return Option.none();
+      return Option.some(
+        yield* decodeStart(rows[0]!.proof_json).pipe(Effect.mapError(decodeError)),
+      );
+    }),
   });
 });
 

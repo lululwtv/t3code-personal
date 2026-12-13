@@ -54,6 +54,66 @@ vi.mock("../auth/EnvironmentAuth.ts", async (importOriginal) => {
 const threadId = ThreadId.make("thread-1");
 const runId = RunId.make("run-1");
 
+it.effect("thread send opts into Stack without changing default queue delivery", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-send-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const calls: unknown[] = [];
+    using _session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
+      Effect.succeed({
+        call: (tool, args) => {
+          assert.strictEqual(tool, "t3_thread_send");
+          calls.push(args);
+          return Effect.succeed({
+            structuredContent: {
+              threadId,
+              runId,
+              messageId: "fixture-message",
+              delivery: args.mode === "stack" ? "steered" : "queued",
+              status: args.mode === "stack" ? "running" : "queued",
+            },
+          });
+        },
+      }),
+    );
+    const send = (flags: string[], message: string) =>
+      Command.runWith(threadCommand, { version: "0.0.0" })([
+        "send",
+        "--base-dir",
+        baseDir,
+        "--json",
+        ...flags,
+        "--",
+        threadId,
+        message,
+      ]);
+    yield* send([], "Ordinary follow-up");
+    yield* send(["--stack"], "Cancel the fixture send");
+    assert.deepStrictEqual(calls, [
+      { threadId, message: "Ordinary follow-up", mode: "queue" },
+      { threadId, message: "Cancel the fixture send", mode: "stack" },
+    ]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  ),
+);
+
 it.effect("list includes delegated threads across pages and still leaves out subagents", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

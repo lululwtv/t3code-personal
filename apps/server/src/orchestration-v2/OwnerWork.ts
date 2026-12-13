@@ -1,3 +1,4 @@
+import type { OwnerQueueAction, OwnerQueueEntry } from "@t3tools/contracts";
 /**
  * Durable owner work loop (#49): one work item per stable source ID, one current item at a time.
  * Only `taskCompleted` moves to a different item; blocks, pauses and dependency wakes park or
@@ -25,6 +26,7 @@ export type WorkItemStatus =
   | "active"
   | "blocked"
   | "paused"
+  | "stalled"
   | "completed"
   | "cancelled"
   | "superseded";
@@ -114,7 +116,8 @@ export type WorkRejection =
   | "not_active"
   | "missing_evidence"
   | "not_delivered"
-  | "held";
+  | "held"
+  | "queue_changed";
 
 export type WorkResult =
   | {
@@ -256,6 +259,7 @@ export function recordRequest(
     readonly source?: WorkSource;
     /** Item IDs this request explicitly replaces. Only the user can supersede. */
     readonly supersedes?: ReadonlyArray<string>;
+    readonly recoverOrphan?: boolean;
   },
 ): WorkResult {
   const id = workItemId(input.ownerThreadId, input.sourceId);
@@ -267,6 +271,28 @@ export function recordRequest(
   if (supersedes.length > 0 && input.actor.kind !== "user") {
     return { ok: false, reason: "unauthorized" };
   }
+  const current = currentItem(state);
+  const orphan =
+    input.recoverOrphan === true &&
+    input.actor.kind === "user" &&
+    current?.status === "active" &&
+    current.pendingRunId === null &&
+    state.dispatches.some(
+      (dispatch) => dispatch.itemId === current.id && dispatch.status === "sent",
+    ) &&
+    !state.dispatches.some(
+      (dispatch) =>
+        dispatch.itemId === current.id &&
+        (dispatch.status === "pending" || dispatch.status === "claimed"),
+    )
+      ? current
+      : undefined;
+  const startNewWork =
+    input.recoverOrphan === true &&
+    input.actor.kind === "user" &&
+    (orphan !== undefined ||
+      (current === undefined && state.items.some((entry) => entry.status === "stalled")));
+
   const seq = state.items.reduce((max, item) => Math.max(max, item.seq), 0) + 1;
   const item: WorkItem = {
     id,
@@ -290,12 +316,14 @@ export function recordRequest(
     .map((existing) =>
       replaced.has(existing.id) && isOpen(existing)
         ? { ...existing, status: "superseded" as const, heldStatus: null }
-        : existing,
+        : existing.id === orphan?.id
+          ? { ...existing, status: "stalled" as const }
+          : existing,
     )
     .concat(item);
   const next: OwnerWorkState = { items, dispatches: cancelDispatches(state.dispatches, replaced) };
   // Initial start: the admitted message is the only open work, so it starts this item itself.
-  if (items.filter(isOpen).length === 1) {
+  if (startNewWork || items.filter(isOpen).length === 1) {
     const started = start(next, item, input.source ? "source" : "prompt", true);
     return changed(started.state, started.next);
   }
@@ -331,7 +359,7 @@ const deliveredMessageId = (item: WorkItem, dispatch: WorkDispatch): string =>
     : `owner-work-message:${dispatch.id}`;
 
 /** Messages acknowledged as delivered for the item's current revision, continuations included. */
-const deliveredMessages = (state: OwnerWorkState, item: WorkItem): ReadonlySet<string> => {
+export const deliveredMessages = (state: OwnerWorkState, item: WorkItem): ReadonlySet<string> => {
   const base = `${item.id}#${item.revision}`;
   return new Set(
     state.dispatches
@@ -364,6 +392,7 @@ const finish = (
     }).items,
     dispatches: cancelDispatches(state.dispatches, new Set([item.id])),
   };
+  if (completed.items.some((entry) => entry.status === "stalled")) return changed(completed);
   const ready = completed.items.filter((entry) => entry.status === "ready").toSorted(bySeq)[0];
   if (!ready) return changed(completed);
   // The next item's held message is delivered now, once, from its preserved envelope; it was
@@ -579,7 +608,7 @@ export function holdTask(
   switch (input.action) {
     case "cancel": {
       if (item.status === "cancelled") return unchanged(state);
-      if (!isOpen(item)) return { ok: false, reason: "not_active" };
+      if (!isOpen(item) && item.status !== "stalled") return { ok: false, reason: "not_active" };
       // Cancelling the current item parks the list; it never advances it.
       return changed({
         items: replace(state, { ...item, status: "cancelled", heldStatus: null }).items,
@@ -595,6 +624,10 @@ export function holdTask(
       });
     }
     case "resume": {
+      if (item.status === "stalled" && currentItem(state) === undefined) {
+        const started = start(state, item, "prompt");
+        return changed(started.state, started.next);
+      }
       if (item.status === "paused") {
         const restored = item.heldStatus ?? "ready";
         if (restored === "active") {
@@ -617,6 +650,67 @@ export function holdTask(
       return unchanged(state);
     }
   }
+}
+
+/** Expose only operator-facing summaries, never the stored message envelope. */
+export function ownerQueueEntries(state: OwnerWorkState): ReadonlyArray<OwnerQueueEntry> {
+  const current = currentItem(state);
+  return state.items.toSorted(bySeq).flatMap((item) => {
+    if (item.status === "completed" || item.status === "cancelled" || item.status === "superseded")
+      return [];
+    const claimed = state.dispatches.some(
+      (dispatch) => dispatch.itemId === item.id && dispatch.status === "claimed",
+    );
+    return [
+      {
+        id: item.id,
+        seq: item.seq,
+        revision: item.revision,
+        title: item.title,
+        status: item.status,
+        waitsOn: item.dependency === null ? null : dependencyKey(item.dependency),
+        canCancel: !claimed,
+        canResume:
+          !claimed &&
+          (item.status === "paused"
+            ? item.heldStatus !== "active" || current?.id === item.id
+            : (item.status === "ready" || item.status === "stalled") && current === undefined),
+      },
+    ];
+  });
+}
+
+export function controlOwnerQueue(state: OwnerWorkState, action: OwnerQueueAction): WorkResult {
+  const entries = ownerQueueEntries(state);
+  const actor = { kind: "user" } as const;
+  if (action.type === "clear") {
+    const ready = entries.filter((entry) => entry.status === "ready" && entry.canCancel);
+    const ids = new Set(action.ids);
+    if (
+      ids.size !== ready.length ||
+      action.ids.length !== ids.size ||
+      ready.some((entry) => !ids.has(entry.id))
+    ) {
+      return { ok: false, reason: "queue_changed" };
+    }
+    if (ids.size === 0) return unchanged(state);
+    return changed({
+      items: state.items.map((item) =>
+        ids.has(item.id) ? { ...item, status: "cancelled" as const, heldStatus: null } : item,
+      ),
+      dispatches: cancelDispatches(state.dispatches, ids),
+    });
+  }
+  const entry = entries.find((item) => item.id === action.id);
+  if (
+    entry?.status !== action.status ||
+    entry.revision !== action.revision ||
+    entry.waitsOn !== action.waitsOn ||
+    !(action.type === "cancel" ? entry.canCancel : entry.canResume)
+  ) {
+    return { ok: false, reason: "queue_changed" };
+  }
+  return holdTask(state, { itemId: entry.id, actor, action: action.type });
 }
 
 /** The dispatcher acknowledges a reservation once its turn input is durably queued. */
@@ -685,10 +779,16 @@ export const QUEUED_TITLE = "(queued; its message is delivered when it starts)";
 
 export function ownerWorkCheckpoint(state: OwnerWorkState): string {
   const open = state.items.filter(isOpen).toSorted(bySeq);
-  if (open.length === 0) return "";
+  const stalled = state.items.filter((item) => item.status === "stalled");
+  if (open.length === 0 && stalled.length === 0) return "";
   const current = currentItem(state);
   return [
     "Durable open work for this chat (owner work loop). Only `task_completed` with evidence finishes an item; `task_blocked` parks it on an exact dependency. Only the user can pause, cancel or resume.",
+    ...(stalled.length > 0
+      ? [
+          "Previous work is parked after its run ended. Do not continue or repeat it unless the user explicitly resumes it.",
+        ]
+      : []),
     ...open.map((item) =>
       [
         // A queued item's body stays opaque until it starts; only its place in line shows.

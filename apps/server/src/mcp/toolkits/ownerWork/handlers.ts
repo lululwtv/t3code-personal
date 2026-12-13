@@ -20,6 +20,7 @@ const REJECTIONS = {
   not_active: "That item is not this thread's active item; call `t3_work_list`.",
   missing_evidence: "Completion needs evidence for the acceptance condition.",
   held: "That item is held by the user.",
+  queue_changed: "The queue changed. Reload it and try again.",
   not_delivered: "That item's turn has not been delivered to this thread yet.",
   wrong_run:
     "Only the live run that received this item's delivered turn can complete it; call `t3_work_list`.",

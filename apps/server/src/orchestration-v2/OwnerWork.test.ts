@@ -13,10 +13,12 @@ import {
   acceptedCompletion,
   blockTask,
   claimDispatch,
+  controlOwnerQueue,
   dependencyResolved,
   dispatchSent,
   holdTask,
   ownerWorkCheckpoint,
+  ownerQueueEntries,
   recordRequest,
   releaseClaim,
   responseSettled,
@@ -80,6 +82,64 @@ const source = (sourceId: string) => ({
 });
 
 describe("OwnerWork transitions", () => {
+  it("rejects a stale Resume after a paused dependency is satisfied", () => {
+    const admitted = delivered(ok(recordRequest(empty, request("waiting"))).state);
+    const dependency = { kind: "task", taskId: "fixture-dependency" } as const;
+    const blocked = ok(blockTask(admitted, { itemId: id("waiting"), actor: owner, dependency }));
+    const paused = ok(
+      holdTask(blocked.state, { itemId: id("waiting"), actor: user, action: "pause" }),
+    );
+    const [snapshot] = ownerQueueEntries(paused.state);
+    const resolved = ok(dependencyResolved(paused.state, { actor: system, dependency }));
+    assert.deepStrictEqual(
+      controlOwnerQueue(resolved.state, {
+        type: "resume",
+        id: id("waiting"),
+        revision: snapshot!.revision,
+        status: "paused",
+        waitsOn: snapshot!.waitsOn,
+      }),
+      { ok: false, reason: "queue_changed" },
+    );
+  });
+  it("clears only the confirmed queued items and rejects a stale confirmation", () => {
+    const first = ok(recordRequest(empty, request("active")));
+    const queue = ok(
+      recordRequest(delivered(first.state), { ...request("photo"), source: source("photo") }),
+    );
+    const newer = ok(recordRequest(queue.state, request("newer")));
+    assert.deepStrictEqual(controlOwnerQueue(newer.state, { type: "clear", ids: [id("photo")] }), {
+      ok: false,
+      reason: "queue_changed",
+    });
+    const paused = ok(holdTask(newer.state, { itemId: id("newer"), actor: user, action: "pause" }));
+    const entries = ownerQueueEntries(paused.state);
+    assert.deepStrictEqual(
+      entries.map((entry) => [entry.seq, entry.status]),
+      [
+        [1, "active"],
+        [2, "ready"],
+        [3, "paused"],
+      ],
+    );
+    assert.isFalse("source" in entries[1]!);
+    const cleared = ok(controlOwnerQueue(paused.state, { type: "clear", ids: [id("photo")] }));
+    assert.strictEqual(status(cleared.state, "active"), "active");
+    assert.strictEqual(status(cleared.state, "photo"), "cancelled");
+    assert.strictEqual(status(cleared.state, "newer"), "paused");
+    assert.isNull(cleared.next);
+    assert.deepStrictEqual(cleared.state.dispatches, paused.state.dispatches);
+    assert.deepStrictEqual(
+      controlOwnerQueue(cleared.state, {
+        type: "resume",
+        id: id("photo"),
+        revision: 0,
+        status: "ready",
+        waitsOn: null,
+      }),
+      { ok: false, reason: "queue_changed" },
+    );
+  });
   it("starts only on admission into an empty list and keeps the current item", () => {
     const a = ok(recordRequest(empty, { ...request("a"), source: source("a") }));
     assert.strictEqual(a.next?.id, `${id("a")}#1`);
@@ -90,6 +150,53 @@ describe("OwnerWork transitions", () => {
     assert.strictEqual(status(b.state, "b"), "ready");
     // A duplicate admission (same source) is a replay.
     assert.isTrue(ok(recordRequest(b.state, request("b", peer))).duplicate);
+  });
+
+  it("starts fresh input around an orphan while preserving older queue entries", () => {
+    const first = ok(
+      recordRequest(empty, { ...request("withdrawn"), source: source("withdrawn") }),
+    );
+    const held = ok(
+      recordRequest(delivered(first.state), { ...request("held"), source: source("held") }),
+    );
+    const fresh = { ...request("fresh"), source: source("fresh"), recoverOrphan: true };
+    const continued = ok(recordRequest(held.state, fresh));
+    assert.strictEqual(status(continued.state, "withdrawn"), "stalled");
+    assert.strictEqual(status(continued.state, "held"), "ready");
+    assert.strictEqual(status(continued.state, "fresh"), "active");
+    assert.strictEqual(continued.next?.itemId, id("fresh"));
+    assert.notInclude(ownerWorkCheckpoint(continued.state), "Do withdrawn");
+    assert.isTrue(ok(recordRequest(continued.state, fresh)).duplicate);
+    const failed = ok(withdrawRequest(continued.state, id("fresh")));
+    const retried = ok(recordRequest(failed.state, { ...request("retry"), recoverOrphan: true }));
+    assert.strictEqual(retried.next?.itemId, id("retry"));
+    assert.strictEqual(status(retried.state, "withdrawn"), "stalled");
+    assert.strictEqual(status(retried.state, "held"), "ready");
+    const done = ok(
+      taskCompleted(delivered(continued.state), {
+        itemId: id("fresh"),
+        actor: owner,
+        evidence: "fixture check passed",
+        ...viaRun("fresh"),
+      }),
+    );
+    assert.isNull(done.next);
+    assert.strictEqual(status(done.state, "held"), "ready");
+    const cancelled = ok(
+      holdTask(done.state, { itemId: id("withdrawn"), action: "cancel", actor: user }),
+    );
+    const resumed = ok(
+      holdTask(cancelled.state, { itemId: id("held"), action: "resume", actor: user }),
+    );
+    assert.strictEqual(resumed.next?.itemId, id("held"));
+    assert.strictEqual(status(resumed.state, "withdrawn"), "cancelled");
+    const paused = ok(
+      holdTask(held.state, { itemId: id("withdrawn"), action: "pause", actor: user }),
+    );
+    const afterPause = ok(recordRequest(paused.state, fresh));
+    assert.strictEqual(status(afterPause.state, "withdrawn"), "paused");
+    assert.strictEqual(status(afterPause.state, "fresh"), "ready");
+    assert.isNull(afterPause.next);
   });
 
   it("advances only on completion of a delivered item, then reserves the held message", () => {

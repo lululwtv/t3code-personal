@@ -1,6 +1,6 @@
 /**
- * Owner work → task tickets. Only a user-authenticated item with a leading `!ticket` line files a
- * ticket; it closes only on the item's accepted completion, never on cancel or stop.
+ * Owner work → task tickets (bound projects only): one ticket per item once its work verifiably
+ * started (a `!ticket` line or the first completed `file_change`); closed only on accepted completion.
  * @module issue/TaskTicketOwnerWork
  */
 import { ProjectId, ThreadId, type RunId } from "@t3tools/contracts";
@@ -15,6 +15,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import {
   acceptedCompletion,
+  deliveredMessages,
   isWithdrawn,
   type OwnerWorkState,
   type WorkItem,
@@ -55,41 +56,19 @@ export const ticketRequest = (item: WorkItem): { readonly title: string } | null
   return { title: title === "" ? `T3 task #${item.seq}` : title };
 };
 
-export interface TicketActions {
-  readonly starts: ReadonlyArray<TaskTicketLifecycle.TaskStartedEvent>;
-  readonly completions: ReadonlyArray<{
-    readonly itemId: string;
-    readonly runId: string;
-    readonly transitionId: string;
-  }>;
-}
+/** Statuses whose work may still be observed starting; held, stopped or replaced work never does. */
+const STARTABLE = new Set(["active", "blocked", "completed"]);
 
-/** What durable owner state asks of the tracker now; repeated calls ask the same. */
-const ticketActions = (state: OwnerWorkState, projectId: ProjectId): TicketActions => {
-  const starts: Array<TaskTicketLifecycle.TaskStartedEvent> = [];
-  const completions: Array<TicketActions["completions"][number]> = [];
-  for (const item of state.items) {
-    const request = ticketRequest(item);
-    if (request === null || item.revision === 0 || isWithdrawn(state, item)) continue;
-    starts.push({
-      projectId,
-      itemId: item.id,
-      title: request.title,
-      // Never the prompt: the item's body stays in the chat it was sent to.
-      body: `Tracked by T3 Code for owner work item ${item.id}.`,
-    });
-    const accepted = acceptedCompletion(state, item.id);
-    if (accepted !== null)
-      completions.push({
-        itemId: item.id,
-        runId: accepted.runId,
-        transitionId: `${accepted.dispatchId}:${accepted.runId}`,
-      });
-  }
-  return { starts, completions };
-};
+const CONTINUATION_HOPS = 16;
 
-const RETRY_LIMIT = 5;
+const PENDING_CLOSE: ReadonlySet<string> = new Set([
+  "create-pending",
+  "close-in-progress",
+  "awaiting-success-transition",
+]);
+
+/** Enough backoff (about 15 minutes) to outlast a stale close claim's lease. */
+const RETRY_LIMIT = 8;
 const retryDelay = (attempt: number) => Duration.seconds(Math.min(300, 5 * 2 ** attempt));
 
 export const make = Effect.gen(function* () {
@@ -104,14 +83,24 @@ export const make = Effect.gen(function* () {
   const settled = new Set<string>();
   const failures = new Map<string, number>();
 
+  /**
+   * The acceptance time owner work persisted in the accepting commit. Items accepted before that
+   * column existed fall back to their run's end; with neither, nothing is invented and the
+   * completion waits (an empty time never verifies).
+   */
   const acceptedAt = Effect.fn("TaskTicketOwnerWork.acceptedAt")(function* (
     owner: ThreadId,
+    itemId: string,
     runId: string,
   ) {
+    const persisted = yield* store.acceptedAt(itemId).pipe(Effect.orElseSucceed(() => null));
+    if (persisted !== null) return persisted;
     const run = yield* projections
       .getRun(owner, runId as RunId)
       .pipe(Effect.orElseSucceed(() => undefined));
-    return DateTime.formatIso(run?.completedAt ?? (yield* DateTime.now));
+    return run?.completedAt === undefined || run.completedAt === null
+      ? ""
+      : DateTime.formatIso(run.completedAt);
   });
 
   /** Durable progress: settled work needs no tracker call, even after a restart. */
@@ -127,45 +116,168 @@ export const make = Effect.gen(function* () {
     ticket.completion !== null &&
     (ticket.record.phase === "closed" || !ticket.record.closeOnCompletion);
 
+  /**
+   * The first completed provider-normalized `file_change` in the owner's runs that received the
+   * item's current revision (continuations included). Rolled-back runs and other threads never
+   * count; neither does any prompt, assistant text or tool argument.
+   */
+  const codingStart = Effect.fn("TaskTicketOwnerWork.codingStart")(function* (
+    owner: string,
+    state: OwnerWorkState,
+    item: WorkItem,
+  ) {
+    const delivered = deliveredMessages(state, item);
+    if (delivered.size === 0) return null;
+    const runs = yield* sql<{
+      readonly run_id: string;
+      readonly status: string;
+      readonly message_id: string | null;
+      readonly origin: string | null;
+    }>`
+      SELECT run_id, status,
+        json_extract(payload_json, '$.userMessageId') AS message_id,
+        COALESCE(
+          json_extract(payload_json, '$.restartContinuationOfRunId'),
+          json_extract(payload_json, '$.usageLimitContinuationOfRunId'),
+          json_extract(payload_json, '$.manualContinuationOfRunId')
+        ) AS origin
+      FROM orchestration_v2_projection_runs WHERE thread_id = ${owner}
+    `;
+    const byId = new Map(runs.map((run) => [run.run_id, run]));
+    const rootMessage = (run: (typeof runs)[number]) => {
+      let current = run;
+      for (let hop = 0; hop < CONTINUATION_HOPS && current.origin !== null; hop++) {
+        const previous = byId.get(current.origin);
+        if (previous === undefined) break;
+        current = previous;
+      }
+      return current.message_id;
+    };
+    const owned = runs
+      .filter((run) => run.status !== "rolled_back")
+      .filter((run) => {
+        const root = rootMessage(run);
+        return root !== null && delivered.has(root);
+      })
+      .map((run) => run.run_id);
+    if (owned.length === 0) return null;
+    const rows = yield* sql<{ readonly turn_item_id: string; readonly run_id: string }>`
+      SELECT turn_item_id, run_id FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ${owner}
+        AND ${sql.in("run_id", owned)}
+        AND type = 'file_change' AND status = 'completed'
+      ORDER BY ordinal ASC LIMIT 1
+    `;
+    return rows[0] ?? null;
+  });
+
+  /**
+   * The item's durable start proof: the stored one, else a newly observed one. The owner state and
+   * the evidence are read fresh and the proof recorded in one transaction, so a cancel, pause or
+   * new revision committed meanwhile can never be filed from a stale read. Returns that fresh state
+   * too; no tracker I/O happens here.
+   */
+  const startProof = Effect.fn("TaskTicketOwnerWork.startProof")(function* (
+    owner: string,
+    projectId: ProjectId,
+    itemId: string,
+  ) {
+    const taskId = TaskTicketLifecycle.taskTicketTaskId(projectId, itemId);
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const state = yield* store.load(owner);
+        const item = state.items.find((entry) => entry.id === itemId);
+        if (item === undefined) return { state, proof: null };
+        const existing = yield* repository.getStart(taskId);
+        if (Option.isSome(existing)) return { state, proof: existing.value };
+        if (item.revision === 0 || isWithdrawn(state, item)) return { state, proof: null };
+        if (!STARTABLE.has(item.status) || item.heldStatus !== null) return { state, proof: null };
+        // A reservation alone is not a start: the revision must have reached its owner run.
+        if (deliveredMessages(state, item).size === 0) return { state, proof: null };
+        const request = ticketRequest(item);
+        const coding = request === null ? yield* codingStart(owner, state, item) : null;
+        if (request === null && coding === null) return { state, proof: null };
+        const proof: TaskTicketPersistence.TaskTicketStartProof = {
+          projectId,
+          itemId: item.id,
+          revision: item.revision,
+          signal: request === null ? "file_change" : "directive",
+          runId: coding?.run_id ?? null,
+          turnItemId: coding?.turn_item_id ?? null,
+          // Generic unless the user named it in their own `!ticket` line: no prompt, file or path.
+          title: request?.title ?? `T3 task #${item.seq}`,
+        };
+        yield* repository.recordStart(taskId, proof);
+        return {
+          state,
+          proof: Option.getOrElse(yield* repository.getStart(taskId), () => proof),
+        };
+      }),
+    );
+  });
+
   /** Returns whether anything failed and should be retried. */
   const reconcileOnce = Effect.fn("TaskTicketOwnerWork.reconcile")(function* (owner: string) {
     const threadId = ThreadId.make(owner);
     const shell = yield* engine.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
     if (shell === null || shell.deletedAt !== null) return false;
-    const state = yield* store.load(owner);
     const projectId = ProjectId.make(shell.projectId);
-    const actions = ticketActions(state, projectId);
+    if (!tickets.bound(projectId)) return false;
+    const initial = yield* store.load(owner);
     let failed = false;
-    for (const start of actions.starts) {
-      const key = `start:${start.itemId}`;
-      if (settled.has(key)) continue;
-      if (startSettled(yield* stored(projectId, start.itemId))) {
-        settled.add(key);
-        continue;
+    for (const { id: itemId } of initial.items) {
+      const item = { id: itemId };
+      const startKey = `start:${item.id}`;
+      // Fresh state per item, read in the same transaction that records the proof; closure below
+      // is judged on that state, never on the earlier read.
+      const { state, proof } = yield* startProof(owner, projectId, itemId);
+      if (proof === null) continue;
+      if (!settled.has(startKey)) {
+        if (startSettled(yield* stored(projectId, item.id))) settled.add(startKey);
+        else {
+          const result = yield* tickets.taskStarted({
+            projectId,
+            itemId: item.id,
+            title: proof.title,
+            // Never the prompt: the item's body stays in the chat it was sent to.
+            body: `Tracked by T3 Code for owner work item ${item.id}.`,
+          });
+          if (result.status === "failed") failed = true;
+          else if (
+            result.status === "done" &&
+            !startSettled({ record: result.value, completion: null })
+          )
+            failed = true; // created but not yet verified: reconcile again
+          else settled.add(startKey);
+        }
       }
-      const result = yield* tickets.taskStarted(start);
-      if (result.status === "failed") failed = true;
-      else settled.add(key);
-    }
-    for (const completion of actions.completions) {
-      const key = `complete:${completion.itemId}`;
-      if (settled.has(key)) continue;
-      if (completionSettled(yield* stored(projectId, completion.itemId))) {
-        settled.add(key);
+      const accepted = acceptedCompletion(state, item.id);
+      const completeKey = `complete:${item.id}`;
+      if (accepted === null || settled.has(completeKey)) continue;
+      if (completionSettled(yield* stored(projectId, item.id))) {
+        settled.add(completeKey);
         continue;
       }
       const verified = TaskTicketLifecycle.verifiedCompletionFromTransition({
         projectId,
-        itemId: completion.itemId,
-        transitionId: completion.transitionId,
+        itemId: item.id,
+        transitionId: `${accepted.dispatchId}:${accepted.runId}`,
         to: "completed",
         accepted: true,
-        acceptedAt: yield* acceptedAt(threadId, completion.runId),
+        acceptedAt: yield* acceptedAt(threadId, item.id, accepted.runId),
       });
       if (Option.isNone(verified)) continue;
       const result = yield* tickets.taskCompleted(verified.value);
       if (result.status === "failed") failed = true;
-      else settled.add(key);
+      else if (
+        result.status === "done" &&
+        !result.value.closed &&
+        PENDING_CLOSE.has(result.value.reason)
+      )
+        // A live close claim, an unverified create or no success move yet: still owed, so it
+        // stays unsettled and is retried past the close lease, and re-read on restart.
+        failed = true;
+      else settled.add(completeKey);
     }
     return failed;
   });
@@ -195,7 +307,7 @@ export const make = Effect.gen(function* () {
       );
 
   const owners = sql<{ readonly owner_thread_id: string }>`
-    SELECT DISTINCT owner_thread_id FROM owner_work_items WHERE source_sender = 'user'
+    SELECT DISTINCT owner_thread_id FROM owner_work_items
   `.pipe(
     Effect.map((rows) => rows.map((row) => row.owner_thread_id)),
     Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
@@ -206,16 +318,24 @@ export const make = Effect.gen(function* () {
     reconcileAll: owners.pipe(
       Effect.flatMap((ids) => Effect.forEach(ids, reconcile, { discard: true })),
     ),
+    /** Committed owner transitions: a completion is seen only after it is durable. */
+    committed: Stream.runForEach(store.changes, reconcile),
     events: Stream.runForEach(engine.streamDomainEvents, (event) =>
-      event.type === "run.updated" ? reconcile(event.payload.threadId) : Effect.void,
+      event.type === "run.updated" ||
+      (event.type === "turn-item.updated" &&
+        event.payload.type === "file_change" &&
+        event.payload.status === "completed")
+        ? reconcile(event.threadId)
+        : Effect.void,
     ),
   };
 });
 
-/** Startup sweep plus run events; no timer drives it beyond a failed call's bounded retry. */
+/** Startup sweep, committed owner changes and run/file-change events; no timer drives it beyond a failed call's bounded retry. */
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const hook = yield* make;
+    yield* forkParked(hook.committed);
     yield* forkParked(hook.events);
     yield* forkParked(hook.reconcileAll);
   }),

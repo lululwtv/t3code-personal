@@ -1,3 +1,4 @@
+import type { OwnerQueueAction } from "@t3tools/contracts";
 import {
   CommandId,
   MessageId,
@@ -28,6 +29,7 @@ import {
   MIN_EVIDENCE_LENGTH,
   responseSettled,
   claimDispatch,
+  controlOwnerQueue,
   dispatchSent,
   releaseClaim,
   holdTask,
@@ -53,6 +55,7 @@ import * as OwnerWorkStore from "./OwnerWorkStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { ReplyPreferenceSubmission } from "./LearnedReplyPreference.ts";
 import type { ThreadManagementSendInput } from "./ThreadManagementService.ts";
 
 const TITLE_LIMIT = 120;
@@ -83,7 +86,14 @@ export class OwnerWorkUserReplay extends Context.Service<
 export const EnvelopeJson = Schema.fromJsonString(Schema.Unknown);
 const decodeEnvelope = Schema.decodeUnknownEffect(EnvelopeJson);
 
-const decodeCommand = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2Command));
+const decodeUserEnvelope = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Union([
+      OrchestrationV2Command,
+      Schema.Struct({ replyPreferenceCommand: OrchestrationV2Command }),
+    ]),
+  ),
+);
 
 export interface Admission {
   readonly ownerThreadId: ThreadId;
@@ -95,6 +105,7 @@ export interface Admission {
    * provider until `task_completed` reserves it.
    */
   readonly queued: boolean;
+  readonly closed?: true;
 }
 
 /**
@@ -116,6 +127,7 @@ export class OwnerWorkLoop extends Context.Service<
       readonly message: string;
       /** The authenticated dispatch as sent, replayed unchanged if the send never applied. */
       readonly envelope: string;
+      readonly recoverOrphan?: boolean;
     }) => Effect.Effect<Admission | null, OwnerWorkLoopError>;
     /** The admitting send was accepted; an initial start needs no other turn. */
     readonly admitted: (admission: Admission) => Effect.Effect<void>;
@@ -127,6 +139,10 @@ export class OwnerWorkLoop extends Context.Service<
       readonly action: "pause" | "cancel" | "resume";
       readonly ref: string;
     }) => Effect.Effect<WorkResult, OwnerWorkLoopError>;
+    readonly queueControl: (
+      threadId: ThreadId,
+      action: OwnerQueueAction,
+    ) => Effect.Effect<WorkResult, OwnerWorkLoopError>;
     /** The user stopped the owner's run: park its active item until the user resumes it. */
     readonly stoppedByUser: (ownerThreadId: ThreadId) => Effect.Effect<void>;
     /**
@@ -233,9 +249,13 @@ export const heldPendingAttachmentIds = (state: OwnerWorkState): ReadonlyArray<s
 /** Pending upload IDs an admitted envelope names. */
 const pendingUploadIds = (envelope: string): ReadonlyArray<string> => {
   try {
-    const parsed = JSON.parse(envelope) as { readonly attachments?: unknown };
-    return Array.isArray(parsed.attachments)
-      ? parsed.attachments.flatMap((attachment: unknown) => {
+    const parsed = JSON.parse(envelope) as {
+      readonly attachments?: unknown;
+      readonly replyPreferenceCommand?: { readonly attachments?: unknown };
+    } | null;
+    const attachments = parsed?.replyPreferenceCommand?.attachments ?? parsed?.attachments;
+    return Array.isArray(attachments)
+      ? attachments.flatMap((attachment: unknown) => {
           const id = (attachment as { readonly id?: unknown } | null)?.id;
           return typeof id === "string" && attachmentIsPendingUpload({ id } as never) ? [id] : [];
         })
@@ -399,7 +419,11 @@ const make = Effect.gen(function* () {
     const mismatch = (detail: string) =>
       new OwnerWorkLoopError({ message: `Owner work envelope rejected: ${detail}` });
     if (source.sender === "user") {
-      const command = yield* decodeCommand(source.envelope).pipe(Effect.mapError(toLoopError));
+      const envelope = yield* decodeUserEnvelope(source.envelope).pipe(
+        Effect.mapError(toLoopError),
+      );
+      const command =
+        "replyPreferenceCommand" in envelope ? envelope.replyPreferenceCommand : envelope;
       if (
         command.type !== "message.dispatch" ||
         command.commandId !== source.commandId ||
@@ -410,7 +434,14 @@ const make = Effect.gen(function* () {
         return yield* mismatch("user dispatch does not match its source");
       }
       if (Option.isSome(userReplay)) {
-        return yield* userReplay.value.dispatch(command);
+        return yield* userReplay.value
+          .dispatch(command)
+          .pipe(
+            Effect.provideService(
+              ReplyPreferenceSubmission,
+              "replyPreferenceCommand" in envelope ? command.commandId : null,
+            ),
+          );
       }
       if (command.attachments.some(attachmentIsPendingUpload)) {
         return yield* mismatch("pending attachments need the intake replay");
@@ -505,10 +536,22 @@ const make = Effect.gen(function* () {
   const claimStart = (ownerThreadId: string, dispatchId: string) =>
     store
       .apply(ownerThreadId, (state) => claimDispatch(state, dispatchId))
-      .pipe(
-        Effect.map((claimed) => claimed.ok),
-        Effect.mapError(toLoopError),
-      );
+      .pipe(Effect.mapError(toLoopError));
+
+  const heldAdmission = (
+    ownerThreadId: ThreadId,
+    itemId: string,
+    state: OwnerWorkState,
+  ): Admission => {
+    const item = state.items.find((entry) => entry.id === itemId);
+    return {
+      ownerThreadId,
+      itemId,
+      startDispatchId: null,
+      queued: true,
+      ...(item !== undefined && !isOpen(item) ? { closed: true } : {}),
+    };
+  };
 
   const deliverNext = (result: WorkResult) =>
     result.ok && result.next !== null && result.next.status === "pending"
@@ -614,27 +657,30 @@ const make = Effect.gen(function* () {
       const uploads = pendingUploadIds(input.envelope);
       const pin = `owner-work-item:${itemId}`;
       if (uploads.length > 0) yield* writeRetention(pin, uploads);
-      const result = yield* store
-        .apply(input.ownerThreadId, (state) =>
-          recordRequest(state, {
-            ownerThreadId: input.ownerThreadId,
-            sourceId: input.messageId,
-            actor:
-              input.ingress.kind === "user"
-                ? { kind: "user" }
-                : { kind: "peer", threadId: input.ingress.senderThreadId },
-            title: firstLine(input.message),
-            nextStep: input.message.trim().slice(0, NEXT_STEP_LIMIT),
-            source: {
-              commandId: input.commandId,
-              messageId: input.messageId,
-              sender:
-                input.ingress.kind === "user" ? "user" : { threadId: input.ingress.senderThreadId },
-              envelope: input.envelope,
-            },
-          }),
-        )
-        .pipe(Effect.mapError(toLoopError));
+      const transition = (state: OwnerWorkState, idle: boolean) =>
+        recordRequest(state, {
+          recoverOrphan: idle,
+          ownerThreadId: input.ownerThreadId,
+          sourceId: input.messageId,
+          actor:
+            input.ingress.kind === "user"
+              ? { kind: "user" }
+              : { kind: "peer", threadId: input.ingress.senderThreadId },
+          title: firstLine(input.message),
+          nextStep: input.message.trim().slice(0, NEXT_STEP_LIMIT),
+          source: {
+            commandId: input.commandId,
+            messageId: input.messageId,
+            sender:
+              input.ingress.kind === "user" ? "user" : { threadId: input.ingress.senderThreadId },
+            envelope: input.envelope,
+          },
+        });
+      const result = yield* (
+        input.recoverOrphan === true
+          ? store.applyUserAdmission(input.ownerThreadId, transition)
+          : store.apply(input.ownerThreadId, (state) => transition(state, false))
+      ).pipe(Effect.mapError(toLoopError));
       if (!result.ok) {
         if (uploads.length > 0) yield* writeRetention(pin, []).pipe(Effect.ignore);
         return null;
@@ -667,13 +713,10 @@ const make = Effect.gen(function* () {
         item.source?.commandId === input.commandId &&
         item.source.envelope === input.envelope
       ) {
-        if (!(yield* claimStart(input.ownerThreadId, initial.id))) {
-          return {
-            ownerThreadId: input.ownerThreadId,
-            itemId,
-            startDispatchId: null,
-            queued: true,
-          };
+        const claim = yield* claimStart(input.ownerThreadId, initial.id);
+        if (!claim.ok) {
+          const latest = yield* store.load(input.ownerThreadId).pipe(Effect.mapError(toLoopError));
+          return heldAdmission(input.ownerThreadId, itemId, latest);
         }
         return {
           ownerThreadId: input.ownerThreadId,
@@ -683,12 +726,16 @@ const make = Effect.gen(function* () {
         };
       }
       if (result.duplicate || !isOpen(item)) {
-        return { ownerThreadId: input.ownerThreadId, itemId, startDispatchId: null, queued: true };
+        return heldAdmission(input.ownerThreadId, itemId, result.state);
       }
       // Initial admission: it starts directly only when it is the first open work.
       const startDispatch = result.next?.kind === "source" ? result.next : null;
-      if (startDispatch !== null && !(yield* claimStart(input.ownerThreadId, startDispatch.id))) {
-        return { ownerThreadId: input.ownerThreadId, itemId, startDispatchId: null, queued: true };
+      if (startDispatch !== null) {
+        const claim = yield* claimStart(input.ownerThreadId, startDispatch.id);
+        if (!claim.ok) {
+          const latest = yield* store.load(input.ownerThreadId).pipe(Effect.mapError(toLoopError));
+          return heldAdmission(input.ownerThreadId, itemId, latest);
+        }
       }
       return {
         ownerThreadId: input.ownerThreadId,
@@ -724,6 +771,9 @@ const make = Effect.gen(function* () {
           ? { ok: false, reason: "unknown_item" }
           : holdTask(state, { itemId: item.id, actor: { kind: "user" }, action: input.action });
       }),
+    ),
+    queueControl: Effect.fn("OwnerWorkLoop.queueControl")((threadId, action) =>
+      run(threadId, (state) => controlOwnerQueue(state, action)),
     ),
     stoppedByUser: Effect.fn("OwnerWorkLoop.stoppedByUser")((ownerThreadId) =>
       run(ownerThreadId, (state) => {

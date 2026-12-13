@@ -95,7 +95,13 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { type AnyRouter, type HistoryState, useMatches, useRouter } from "@tanstack/react-router";
+import {
+  Link,
+  type AnyRouter,
+  type HistoryState,
+  useMatches,
+  useRouter,
+} from "@tanstack/react-router";
 
 import {
   isAtomCommandInterrupted,
@@ -3652,6 +3658,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            <Link
+              to="/roadmap"
+              className="rounded-md px-2 py-1.5 text-sm hover:bg-accent aria-[current=page]:bg-accent"
+              onClick={() => {
+                if (isMobile) setOpenMobile(false);
+              }}
+            >
+              {gt`Roadmap`}
+            </Link>
           </SidebarGroup>
         }
       >

@@ -533,7 +533,16 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     setTimelineAnchor({ threadKey, messageId });
   };
 
+  const clearNewTurnAnchor = (threadKey: string, messageId: MessageId) => {
+    setTimelineAnchor((current) =>
+      current?.threadKey === threadKey && current.messageId === messageId
+        ? releaseChatTimelineAnchor(current)
+        : current,
+    );
+  };
+
   return {
+    clearNewTurnAnchor,
     showScrollToBottom,
     timelineLiveFollowEnabled,
     onComposerPageScrollKeyDownStable,

@@ -42,6 +42,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
 import { ownerInstructionsApply, readOwnerInstructions } from "./OwnerInstructions.ts";
+import { replyPreferenceContext } from "./LearnedReplyPreference.ts";
 import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
@@ -2666,6 +2667,9 @@ export const layer: Layer.Layer<
         deliveredItemIds,
         retryHandoff,
       };
+      const projectReplyContext = isProviderCommand(providerMessage)
+        ? ""
+        : replyPreferenceContext(projection.replyPreference);
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
           const { providerThread: targetThread, retryHandoff } = deliveryTarget;
@@ -2704,7 +2708,8 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, restartNote]
+          const learnedContext = compact || turnInput.resume ? "" : projectReplyContext;
+          const context = [delivery.context, sideChatContext, restartNote, learnedContext]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
@@ -2925,9 +2930,10 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = carriesPendingContext
-        ? makeDeliverySession(session, startWithHandoffs)
-        : session;
+      const deliverySession =
+        carriesPendingContext || projectReplyContext !== ""
+          ? makeDeliverySession(session, startWithHandoffs)
+          : session;
       return runExecution.startRootRun({
         ...ownerInstructions,
         ...(ownerApplies ? { ownerSkills: true as const } : {}),

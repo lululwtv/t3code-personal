@@ -97,6 +97,8 @@ export type TaskTicketLifecycleResult<A> =
 export class TaskTicketLifecycle extends Context.Service<
   TaskTicketLifecycle,
   {
+    /** Whether exactly one valid binding is configured for the project; nothing is filed otherwise. */
+    readonly bound: (projectId: ProjectId) => boolean;
     /** Never fails: a tracker problem is reported, logged and leaves the task running. */
     readonly taskStarted: (
       event: TaskStartedEvent,
@@ -183,6 +185,8 @@ const make = Effect.gen(function* () {
     );
 
   return TaskTicketLifecycle.of({
+    bound: (projectId) =>
+      settings.bindings.filter((binding) => binding.projectId === projectId).length === 1,
     taskStarted: Effect.fn("TaskTicketLifecycle.taskStarted")((event) =>
       report(
         "start",

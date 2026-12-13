@@ -1,3 +1,4 @@
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import {
   isCompactionCommandMessage,
   isDelegatedAppThread,
@@ -10,7 +11,10 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 
+import { currentItem } from "./OwnerWork.ts";
 import * as OwnerWorkLoop from "./OwnerWorkLoop.ts";
+import { OwnerWorkStack } from "./OwnerWorkStack.ts";
+import { ReplyPreferenceSubmission } from "./LearnedReplyPreference.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import type * as ThreadManagementService from "./ThreadManagementService.ts";
 
@@ -27,6 +31,8 @@ const encodeEnvelope = (value: unknown) =>
   );
 
 type MessageDispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
+
+const stackIntake = Effect.runSync(KeyedLock.make<string>());
 
 const CONTROL = /^\s*!work\s+(pause|cancel|resume)\s+(\S+)\s*$/i;
 
@@ -82,34 +88,35 @@ const withdrawOnFailure =
       ),
     );
 
-const isOwnerThread = (
+const loadOwnerThread = (
   threads: ThreadManagementService.ThreadManagementService["Service"],
   threadId: ThreadId,
 ) =>
   threads.getThreadShell(threadId).pipe(
-    Effect.map(
-      (shell) =>
-        shell !== null &&
-        shell.archivedAt === null &&
-        shell.deletedAt === null &&
-        !isDelegatedAppThread(shell),
+    Effect.map((shell) =>
+      shell !== null &&
+      shell.archivedAt === null &&
+      shell.deletedAt === null &&
+      !isDelegatedAppThread(shell)
+        ? shell
+        : null,
     ),
-    Effect.catchCause(() => Effect.succeed(false)),
+    Effect.catchCause(() => Effect.undefined),
   );
 
 /**
  * Runs a user's authenticated command with owner work admission around it: new work is persisted
  * before the send and withdrawn if the send fails; `!work` controls and a user's Stop hold work.
  */
-export const withUserIngress = <A, E, R>(
+export const withUserIngress = <A, B, E, R>(
   loop: Option.Option<OwnerWorkLoop.OwnerWorkLoop["Service"]>,
   threads: ThreadManagementService.ThreadManagementService["Service"],
   command: OrchestrationV2Command,
   /** Dispatches the command as given; admitted owner work passes its own delivery form. */
   send: (command: OrchestrationV2Command) => Effect.Effect<A, E, R>,
-  /** The accepted result of a `!work` control, which is applied without dispatching a turn. */
-  controlled: () => A,
-): Effect.Effect<A, E, R> => {
+  /** Acknowledges owner work that did not dispatch a turn. */
+  controlled: (reason: "control" | "held" | "closed" | "stalled") => B,
+): Effect.Effect<A | B, E, R> => {
   const dispatch = send(command);
   if (Option.isNone(loop)) return dispatch;
   const work = loop.value;
@@ -131,36 +138,84 @@ export const withUserIngress = <A, E, R>(
             : Effect.logInfo("Owner work control rejected", { reason: result.reason }),
         ),
         Effect.catchCause((cause) => Effect.logWarning("Owner work control failed", { cause })),
-        Effect.as(controlled()),
+        Effect.as(controlled("control")),
       );
   }
   if (!isNewUserWork(command)) return dispatch;
   const owned = asOwnRun(command);
-  return Effect.gen(function* () {
-    const admission = (yield* isOwnerThread(threads, command.threadId))
-      ? yield* encodeEnvelope(owned).pipe(
-          Effect.flatMap((envelope) =>
-            work.admit({
-              ownerThreadId: command.threadId,
-              ingress: { kind: "user" },
-              commandId: command.commandId,
-              messageId: command.messageId,
-              message: command.text,
-              envelope,
-            }),
-          ),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Owner work admission failed", { cause }).pipe(Effect.as(null)),
-          ),
+  const unavailableStack =
+    command.stack === true
+      ? dispatch.pipe(
+          Effect.provideService(OwnerWorkStack, { commandId: command.commandId, runId: null }),
         )
-      : null;
-    if (admission === null) return yield* dispatch;
+      : dispatch;
+  const admitOrStack = Effect.gen(function* () {
+    if (command.stack === true && (yield* threads.hasReceipt(command.commandId)))
+      return yield* dispatch;
+    const shell = yield* loadOwnerThread(threads, command.threadId);
+    if (shell === undefined) return yield* unavailableStack;
+    if (shell === null) return yield* dispatch;
+    const hasLiveRun = shell.activeRunId != null || shell.activityRunStatus != null;
+    // Stack uses the normal dispatcher to preserve ordered steering and its queue fallback.
+    if (shell.activeRunId != null && command.stack === true && !command.freshContext) {
+      const existing = yield* work.list(command.threadId).pipe(Effect.orElseSucceed(() => null));
+      if (
+        existing !== null &&
+        !existing.items.some((item) => item.source?.commandId === command.commandId)
+      ) {
+        return yield* dispatch.pipe(
+          Effect.provideService(OwnerWorkStack, {
+            commandId: command.commandId,
+            runId: shell.activeRunId,
+          }),
+        );
+      }
+    }
+    const preferenceSubmission = yield* ReplyPreferenceSubmission;
+    const admission = yield* encodeEnvelope(
+      preferenceSubmission === command.commandId ? { replyPreferenceCommand: owned } : owned,
+    ).pipe(
+      Effect.flatMap((envelope) =>
+        work.admit({
+          ownerThreadId: command.threadId,
+          ingress: { kind: "user" },
+          recoverOrphan: command.deliveryIntent === "auto" && !command.explicitQueue,
+          commandId: command.commandId,
+          messageId: command.messageId,
+          message: command.text,
+          envelope,
+        }),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Owner work admission failed", { cause }).pipe(Effect.as(null)),
+      ),
+    );
+    if (admission === null) return yield* unavailableStack;
     // Held behind the current item: persisted, never delivered until completion reserves it.
-    if (admission.queued) return controlled();
+    if (admission.queued) {
+      if (admission.closed) return controlled("closed");
+      if (!hasLiveRun) {
+        const state = yield* work.list(command.threadId).pipe(Effect.orElseSucceed(() => null));
+        const current = state === null ? undefined : currentItem(state);
+        if (
+          current?.status === "active" &&
+          !state?.dispatches.some(
+            (entry) =>
+              entry.itemId === current.id &&
+              (entry.status === "pending" || entry.status === "claimed"),
+          )
+        )
+          return controlled("stalled");
+      }
+      return controlled("held");
+    }
     const result = yield* send(owned).pipe(withdrawOnFailure(work, admission));
     yield* work.admitted(admission);
     return result;
   });
+  return command.stack === true
+    ? stackIntake.withLock(command.commandId, admitOrStack)
+    : admitOrStack;
 };
 
 /**
@@ -169,8 +224,8 @@ export const withUserIngress = <A, E, R>(
  * new work and never reach here.
  */
 const asOwnRun = (command: MessageDispatch): MessageDispatch => {
-  if (command.deliveryIntent !== "auto") return command;
-  const { deliveryIntent: _auto, ...rest } = command;
+  if (command.deliveryIntent !== "auto" && command.stack !== true) return command;
+  const { deliveryIntent: _auto, stack: _stack, ...rest } = command;
   return { ...rest, dispatchMode: { type: "queue_after_active" } };
 };
 
