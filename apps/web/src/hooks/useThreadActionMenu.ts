@@ -209,6 +209,7 @@ export function useThreadActionMenu(input: {
         }
       };
       switch (action) {
+        case "orchestrator":
         case "global-main":
         case "project-main":
           if (coordinatorBindings)

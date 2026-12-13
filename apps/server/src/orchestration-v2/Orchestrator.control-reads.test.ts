@@ -85,7 +85,7 @@ const makeTestLayer = (
   );
 const layerTest = makeTestLayer();
 
-it.effect("pins ordinary and explicitly queued messages only on the global coordinator", () =>
+it.effect("routes immediate and queued coordinator turns without changing ordinary chats", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     for (const name of ["coordinator", "ordinary"]) {
@@ -124,11 +124,14 @@ it.effect("pins ordinary and explicitly queued messages only on the global coord
       assert.deepEqual(
         runs.map((run) => run.modelSelection),
         name === "coordinator"
-          ? Array(2).fill({
+          ? Array.from({ length: 2 }, () => ({
               instanceId,
-              model: "gpt-6.2-sol",
-              options: [{ id: "reasoningEffort", value: "medium" }],
-            })
+              model: "gpt-6.3-astra",
+              options: [
+                { id: "reasoningEffort", value: "low" },
+                { id: "serviceTier", value: "default" },
+              ],
+            }))
           : [modelSelection, { ...modelSelection, model: "another-model" }],
       );
     }
