@@ -97,6 +97,7 @@ const normalize = (target: string) => {
 const layerWorktreeLocation = (
   worktreesDir = managedWorktreesDir,
   stateDir = "/tmp/provider-turn-start-state",
+  main?: ThreadId,
 ) =>
   Layer.mergeAll(
     Path.layer,
@@ -105,7 +106,7 @@ const layerWorktreeLocation = (
       worktreesDir,
       stateDir,
     } as ServerConfig.ServerConfig["Service"]),
-    ServerSettings.layerTest(),
+    ServerSettings.layerTest(main ? { globalMainThreadId: main } : {}),
   );
 
 function startWithMissingWorktree(
@@ -529,6 +530,7 @@ it.each([
 });
 
 function makeLocalCommandHarness(input: {
+  readonly orchestrator?: boolean;
   readonly text: string;
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
@@ -1465,7 +1467,11 @@ function makeLocalCommandHarness(input: {
               };
             }),
         }),
-        layerWorktreeLocation(input.worktreesDir, input.stateDir),
+        layerWorktreeLocation(
+          input.worktreesDir,
+          input.stateDir,
+          input.orchestrator ? threadId : undefined,
+        ),
         layerNoTaskFolders,
         input.fileSystem === undefined
           ? FileSystem.layerNoop({ exists: () => Effect.succeed(true) })
@@ -2394,6 +2400,30 @@ effectIt.effect.each([
     expect(harness.interruptTurn).not.toHaveBeenCalled();
     expect(harness.projection().runs.at(-1)?.status).toBe("running");
   }),
+);
+
+effectIt.effect("starts the orchestrator with delegation and merge sequencing instructions", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-role-fixture-" });
+    const harness = makeLocalCommandHarness({
+      text: "Delegate PR1 then PR2",
+      orchestrator: true,
+      previousTurn: { runStatus: "completed", turnStatus: "completed" },
+      fileSystem: fs,
+      stateDir,
+    });
+    yield* harness.start;
+    const start = harness.startRootRun.mock.calls[0]?.[0];
+    expect(start).toHaveProperty(
+      "ownerInstructions",
+      expect.stringContaining("pull_request_merge"),
+    );
+    expect(start).toHaveProperty(
+      "ownerInstructions",
+      expect.stringContaining("Never edit code yourself"),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 effectIt.effect("passes owner instructions to local starts but excludes linked sender starts", () =>

@@ -26,17 +26,19 @@ export function withDefaultServiceTier(
 
 const DEFAULT_PROVIDER_DRIVER_KIND = ProviderDriverKind.make("codex");
 
-export const GLOBAL_COORDINATOR_EFFORT = "medium";
-const globalCoordinatorModel = createModelSelection(
-  ProviderInstanceId.make("codex"),
-  "gpt-6.2-sol",
-  [{ id: "reasoningEffort", value: GLOBAL_COORDINATOR_EFFORT }],
-);
-
 export const globalCoordinatorSelection = (
-  settings: Pick<ServerSettings, "globalMainThreadId">,
+  settings: Pick<
+    ServerSettings,
+    "globalMainThreadId" | "projectMainThreadIds" | "orchestratorOverrides" | "orchestratorModel"
+  >,
   threadId: ThreadId,
-) => (settings.globalMainThreadId === threadId ? globalCoordinatorModel : undefined);
+) => {
+  const enabled =
+    settings.orchestratorOverrides?.[threadId] ??
+    (settings.globalMainThreadId === threadId ||
+      Object.values(settings.projectMainThreadIds ?? {}).includes(threadId));
+  return enabled ? settings.orchestratorModel : undefined;
+};
 
 export function modelSelectionCommandType(
   currentInstanceId: ProviderInstanceId,

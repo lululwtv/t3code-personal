@@ -1,5 +1,6 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  ThreadId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -13,7 +14,7 @@ import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import { resolveServerBackgroundActivitySettings } from "./backgroundActivitySettings.ts";
-import { createModelSelection } from "./model.ts";
+import { createModelSelection, globalCoordinatorSelection } from "./model.ts";
 import { resolveProjectScripts } from "./projectScripts.ts";
 import {
   applyServerSettingsPatch,
@@ -771,4 +772,21 @@ it("replaces one role without leaking traits or changing the others", () => {
   expect(updated.coderModel).toEqual(settings.reviewerModel);
   expect(updated.orchestratorModel).toEqual(settings.orchestratorModel);
   expect(updated.tracerModel).toEqual(settings.tracerModel);
+});
+
+it("uses current role settings for mains and marked chats and respects opt-out", () => {
+  const main = ThreadId.make("main");
+  const chat = ThreadId.make("chat");
+  const initial = decodeServerSettings({ projectMainThreadIds: { project: main } });
+  expect(globalCoordinatorSelection(initial, main)).toEqual(initial.orchestratorModel);
+  expect(globalCoordinatorSelection(initial, chat)).toBeUndefined();
+  const next = applyServerSettingsPatch(
+    initial,
+    decodeServerSettingsPatch({
+      orchestratorOverrides: { main: false, chat: true },
+      orchestratorModel: initial.reviewerModel,
+    }),
+  );
+  expect(globalCoordinatorSelection(next, main)).toBeUndefined();
+  expect(globalCoordinatorSelection(next, chat)).toEqual(initial.reviewerModel);
 });

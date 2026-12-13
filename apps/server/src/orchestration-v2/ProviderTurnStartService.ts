@@ -51,6 +51,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
+import { globalCoordinatorSelection } from "../coordinatorBindings.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   makeRestoreMissingWorktree,
@@ -431,6 +432,7 @@ export const layer: Layer.Layer<
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const { stateDir } = yield* ServerConfig.ServerConfig;
+    const roleSettings = yield* ServerSettings.ServerSettingsService;
     const ownerInstructionsFallback = yield* Config.option(
       Config.String("T3CODE_OWNER_INSTRUCTIONS_FILE"),
     ).pipe(
@@ -1327,7 +1329,19 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      const ownerInstructions = ownerInstructionsResult?.success;
+      const baseInstructions = ownerInstructionsResult?.success;
+      const orchestrating = globalCoordinatorSelection(
+        yield* roleSettings.getSettings.pipe(Effect.orDie),
+        projection.thread.id,
+      );
+      const ownerInstructions = orchestrating
+        ? {
+            ...baseInstructions,
+            ownerInstructions: [baseInstructions?.ownerInstructions, ORCHESTRATOR_INSTRUCTIONS]
+              .filter(Boolean)
+              .join("\n\n"),
+          }
+        : baseInstructions;
       // A compaction carries no inline history, so with a full summary still pending the native
       // session holds none of the conversation: compacting it would summarize nothing.
       if (
@@ -3123,3 +3137,10 @@ export const layer: Layer.Layer<
     });
   }),
 );
+
+const ORCHESTRATOR_INSTRUCTIONS = `Your only job is to finish every assigned task by launching and sequencing agents. Never edit code yourself.
+Use delegate_task with the appropriate role. Launch independent work in parallel and keep unrelated ready work moving.
+Use t3_work_list to recover commitments. Save dependencies with task_blocked and stable task keys. Resume only on verified native events, never on a polling timer.
+For each PR delegate implementation, independent review, fixes and fresh review until approved. Verify checks, permissions and holds before authorized merge.
+Watch PR1 through merge and use pull_request_merge for dependent PR2. Checks settling or closure alone never authorize PR2. Verify the merge before launching it.
+Respect owners, pauses, cancellations and approval boundaries. Use task_completed only with evidence.`;

@@ -141,6 +141,10 @@ it.effect(
       );
       const firstShell = yield* orchestrator.getThreadProjection(firstId);
       assert.equal(firstShell.thread.title, "Project main");
+      assert.deepEqual(
+        firstShell.thread.modelSelection,
+        (yield* settings.getSettings).orchestratorModel,
+      );
       assert.deepEqual(firstShell.messages, []);
       assert.deepEqual(firstShell.runs, []);
       // Simulate a lost settings write after the shell receipt was committed.

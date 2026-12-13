@@ -1482,6 +1482,9 @@ export const ServerSettings = Schema.Struct({
   globalMainThreadId: Schema.NullOr(ThreadId).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  orchestratorOverrides: Schema.Record(ThreadId, Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   projectMainThreadIds: Schema.Record(ProjectId, ThreadId).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -2211,6 +2214,7 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   syncTelegramMain: Schema.optionalKey(Schema.NullOr(ThreadId)),
   globalMainThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  orchestratorOverrides: Schema.optionalKey(Schema.Record(ThreadId, Schema.Boolean)),
   projectMainThreadIds: Schema.optionalKey(Schema.Record(ProjectId, Schema.NullOr(ThreadId))),
   setModelFavorites: Schema.optionalKey(
     Schema.Array(Schema.Struct({ ...ModelFavorite.fields, favorite: Schema.Boolean })),
@@ -2486,6 +2490,7 @@ export function requiredScopesForServerSettingsPatch(
     // Saving a script is choosing a command for the host to run, wherever the patch carries it.
     ...(carriesProjectScripts(patch) ||
     patch.globalMainThreadId !== undefined ||
+    patch.orchestratorOverrides !== undefined ||
     patch.projectMainThreadIds !== undefined
       ? [AuthOrchestrationOperateScope]
       : []),

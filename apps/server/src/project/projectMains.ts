@@ -1,9 +1,7 @@
 import {
   CommandId,
-  DEFAULT_MODEL,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   type OrchestrationProjectShell,
-  ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -39,10 +37,7 @@ export const ensureProjectMain = Effect.fn("ensureProjectMain")(function* (
     projectId: project.id,
     title: "Project main",
     titleRenamed: true,
-    modelSelection: defaults.defaultModelSelection ?? {
-      instanceId: ProviderInstanceId.make("codex"),
-      model: DEFAULT_MODEL,
-    },
+    modelSelection: settings.orchestratorModel,
     runtimeMode: defaults.defaultRuntimeMode,
     interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
     branch: null,
