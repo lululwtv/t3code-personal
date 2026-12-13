@@ -1,4 +1,8 @@
 {
+  "126cbf095a74fc95": "Orquestrador",
+  "170ddc7a38753052": "Programação e testes",
+  "bb09c0d4b4b87d51": "Revisão de código",
+  "72a1f66eaec0455c": "Rastreamento e investigação",
   "58340a699c9ec941": "Chat paralelo",
   "ee478f4526b4ca8f": "Thread",
   "e059497cb4d3306a": ["Thread em ", ["machine"]],
