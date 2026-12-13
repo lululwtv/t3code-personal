@@ -255,10 +255,10 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const ownerWork = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
   /** Wakes owner work parked on this exact pull request head, from the reactor's own read. */
-  const settled = (target: WatchTarget, headSha: string | null | undefined) =>
+  const settled = (target: WatchTarget, headSha: string | null | undefined, merged = false) =>
     Option.isNone(ownerWork) || headSha == null
       ? Effect.void
-      : ownerWork.value.pullRequestSettled({ url: target.link.url, headSha });
+      : ownerWork.value.pullRequestSettled({ url: target.link.url, headSha, merged });
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
 
@@ -492,7 +492,7 @@ export const make = Effect.gen(function* () {
     record(item.target, item.next, item.wake, item.endedWatch).pipe(
       Effect.tap(() => woke(item.target)),
       Effect.tap(() => (item.reason === undefined ? Effect.void : ended(item.target, item.reason))),
-      Effect.tap(() => settled(item.target, item.settledHead)),
+      Effect.tap(() => settled(item.target, item.settledHead, item.reason === "merged")),
       Effect.catchCause((cause) => {
         lastReads.delete(item.groupKey);
         return logFailure("pull request watch update failed", {
@@ -540,7 +540,7 @@ export const make = Effect.gen(function* () {
       (item) =>
         woke(item.target).pipe(
           Effect.andThen(item.reason === undefined ? Effect.void : ended(item.target, item.reason)),
-          Effect.andThen(settled(item.target, item.settledHead)),
+          Effect.andThen(settled(item.target, item.settledHead, item.reason === "merged")),
         ),
       { discard: true },
     );
@@ -581,7 +581,7 @@ export const make = Effect.gen(function* () {
     return endedByAgent(target)
       ? record(target, null).pipe(
           Effect.tap(() => ended(target, reason)),
-          Effect.tap(() => settled(target, settledHead)),
+          Effect.tap(() => settled(target, settledHead, reason === "merged")),
         )
       : hold({
           ...(settledHead === undefined ? {} : { settledHead }),

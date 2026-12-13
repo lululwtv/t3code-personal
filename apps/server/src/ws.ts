@@ -2014,9 +2014,8 @@ export const layerWsRpc = (
       ) =>
         OwnerWorkIngress.withUserIngress(
           ownerWork,
-          threadManagement,
           command,
-          (owned) => ThreadMessageIntake.dispatchCommand(owned, sender),
+          (input) => ThreadMessageIntake.dispatchCommand(input, sender),
           // A `!work` control is recorded on the owner's list; it starts no model turn.
           () => ({ sequence: 0, storedEvents: [], replayed: true as const }),
         );
@@ -3022,25 +3021,6 @@ export const layerWsRpc = (
                             }),
                         createdBy: "user",
                         creationSource: input.creationSource ?? "web",
-                        // A new chat's first message is the owner's first work item (#49),
-                        // recorded with its actual IDs once accepted and before the provider
-                        // starts, already delivered, so it never replays.
-                        ...(Option.isNone(ownerWork) || input.initialMessage === undefined
-                          ? {}
-                          : {
-                              onInitialMessageAccepted: (
-                                accepted: Parameters<
-                                  NonNullable<
-                                    ThreadLaunchService.ThreadLaunchInput["onInitialMessageAccepted"]
-                                  >
-                                >[0],
-                              ) =>
-                                OwnerWorkIngress.recordLaunchedMessage(ownerWork.value, {
-                                  ...accepted,
-                                  text: input.initialMessage!.text,
-                                  creationSource: input.creationSource ?? "web",
-                                }),
-                            }),
                       }),
                     ),
                     Effect.provide(intakeContext),

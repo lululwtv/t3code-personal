@@ -1,5 +1,4 @@
 import {
-  isCompactionCommandMessage,
   isDelegatedAppThread,
   type OrchestrationV2Command,
   type ThreadId,
@@ -14,19 +13,11 @@ import * as OwnerWorkLoop from "./OwnerWorkLoop.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import type * as ThreadManagementService from "./ThreadManagementService.ts";
 
-/**
- * Owner work ingress (#49): the composer and paired bridge arrive as an authenticated user
- * `message.dispatch`. Every top-level request is work, steers and questions included; server
- * continuations, scheduled, guest and `!work` control messages are not.
- */
-
 const encodeEnvelopeJson = Schema.encodeEffect(OwnerWorkLoop.EnvelopeJson);
 const encodeEnvelope = (value: unknown) =>
   encodeEnvelopeJson(value).pipe(
     Effect.mapError((cause) => new OwnerWorkLoop.OwnerWorkLoopError({ message: String(cause) })),
   );
-
-type MessageDispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
 
 const CONTROL = /^\s*!work\s+(pause|cancel|resume)\s+(\S+)\s*$/i;
 
@@ -41,34 +32,6 @@ const parseWorkControl = (
   };
 };
 
-const isNewUserWork = (command: MessageDispatch): boolean =>
-  command.createdBy === "user" &&
-  command.guestMessageId === undefined &&
-  command.scheduledTaskId === undefined &&
-  command.senderThreadId === undefined &&
-  command.linkedSender === undefined &&
-  command.idleCompaction === undefined &&
-  command.delegatedCompletion === undefined &&
-  command.restartContinuationOfRunId === undefined &&
-  command.usageLimitContinuationOfRunId === undefined &&
-  command.manualContinuationOfRunId === undefined &&
-  // Authenticated steering stays steering for the active turn: it is neither new work nor a
-  // completion, and it never starts a queued item.
-  command.deliveryIntent !== "steer" &&
-  command.deliveryIntent !== "restart" &&
-  command.dispatchMode?.type !== "steer_active" &&
-  command.dispatchMode?.type !== "restart_active" &&
-  command.steerFollowUpOfRunId === undefined &&
-  command.usageLimitRecoveryRequestId === undefined &&
-  command.text.trim() !== "" &&
-  !command.text.trimStart().startsWith("/") &&
-  parseWorkControl(command.text) === null &&
-  !isCompactionCommandMessage({
-    role: "user",
-    text: command.text,
-    attachments: command.attachments,
-  });
-
 /**
  * A send that failed was never delivered, so its admission is withdrawn. An interrupted send may
  * have been applied; its admission stays and recovery replays it under the same command ID.
@@ -82,30 +45,10 @@ const withdrawOnFailure =
       ),
     );
 
-const isOwnerThread = (
-  threads: ThreadManagementService.ThreadManagementService["Service"],
-  threadId: ThreadId,
-) =>
-  threads.getThreadShell(threadId).pipe(
-    Effect.map(
-      (shell) =>
-        shell !== null &&
-        shell.archivedAt === null &&
-        shell.deletedAt === null &&
-        !isDelegatedAppThread(shell),
-    ),
-    Effect.catchCause(() => Effect.succeed(false)),
-  );
-
-/**
- * Runs a user's authenticated command with owner work admission around it: new work is persisted
- * before the send and withdrawn if the send fails; `!work` controls and a user's Stop hold work.
- */
+/** Applies explicit user controls while ordinary chat input follows normal turn delivery. */
 export const withUserIngress = <A, E, R>(
   loop: Option.Option<OwnerWorkLoop.OwnerWorkLoop["Service"]>,
-  threads: ThreadManagementService.ThreadManagementService["Service"],
   command: OrchestrationV2Command,
-  /** Dispatches the command as given; admitted owner work passes its own delivery form. */
   send: (command: OrchestrationV2Command) => Effect.Effect<A, E, R>,
   /** The accepted result of a `!work` control, which is applied without dispatching a turn. */
   controlled: () => A,
@@ -120,7 +63,7 @@ export const withUserIngress = <A, E, R>(
       : dispatch;
   }
   if (command.type !== "message.dispatch" || command.createdBy !== "user") return dispatch;
-  const control = parseWorkControl(command.text);
+  const control = command.attachments.length === 0 ? parseWorkControl(command.text) : null;
   if (control !== null) {
     return work
       .control({ ownerThreadId: command.threadId, action: control.action, ref: control.ref })
@@ -134,90 +77,8 @@ export const withUserIngress = <A, E, R>(
         Effect.as(controlled()),
       );
   }
-  if (!isNewUserWork(command)) return dispatch;
-  const owned = asOwnRun(command);
-  return Effect.gen(function* () {
-    const admission = (yield* isOwnerThread(threads, command.threadId))
-      ? yield* encodeEnvelope(owned).pipe(
-          Effect.flatMap((envelope) =>
-            work.admit({
-              ownerThreadId: command.threadId,
-              ingress: { kind: "user" },
-              commandId: command.commandId,
-              messageId: command.messageId,
-              message: command.text,
-              envelope,
-            }),
-          ),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Owner work admission failed", { cause }).pipe(Effect.as(null)),
-          ),
-        )
-      : null;
-    if (admission === null) return yield* dispatch;
-    // Held behind the current item: persisted, never delivered until completion reserves it.
-    if (admission.queued) return controlled();
-    const result = yield* send(owned).pipe(withdrawOnFailure(work, admission));
-    yield* work.admitted(admission);
-    return result;
-  });
+  return dispatch;
 };
-
-/**
- * An owner item starts its own run: a composer `auto` send would otherwise steer into a live run
- * whose initiating message can never prove ownership of the new item. Explicit steers are not
- * new work and never reach here.
- */
-const asOwnRun = (command: MessageDispatch): MessageDispatch => {
-  if (command.deliveryIntent !== "auto") return command;
-  const { deliveryIntent: _auto, ...rest } = command;
-  return { ...rest, dispatchMode: { type: "queue_after_active" } };
-};
-
-/**
- * A launched chat's first message, applied by the launch itself: recorded as the started first
- * item and acknowledged, so recovery finds its receipt and never sends it again.
- */
-export const recordLaunchedMessage = (
-  work: OwnerWorkLoop.OwnerWorkLoop["Service"],
-  input: {
-    readonly threadId: ThreadId;
-    readonly commandId: string;
-    readonly messageId: string;
-    readonly text: string;
-    readonly creationSource: string;
-  },
-): Effect.Effect<void> =>
-  input.text.trim() === "" || parseWorkControl(input.text) !== null
-    ? Effect.void
-    : encodeEnvelope({
-        type: "message.dispatch",
-        commandId: input.commandId,
-        threadId: input.threadId,
-        messageId: input.messageId,
-        text: input.text,
-        attachments: [],
-        createdBy: "user",
-        creationSource: input.creationSource,
-        dispatchMode: { type: "start_immediately" },
-      }).pipe(
-        Effect.flatMap((envelope) =>
-          work.admit({
-            ownerThreadId: input.threadId,
-            ingress: { kind: "user" },
-            commandId: input.commandId,
-            messageId: input.messageId,
-            message: input.text,
-            envelope,
-          }),
-        ),
-        Effect.flatMap((admission) =>
-          admission === null ? Effect.void : work.admitted(admission),
-        ),
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Owner work launch admission failed", { cause }),
-        ),
-      );
 
 /** A peer assignment held behind the owner's current item; it has no run yet. */
 export interface QueuedPeerWork {

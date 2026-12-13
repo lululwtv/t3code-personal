@@ -32,6 +32,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -43,6 +45,10 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { withUserIngress } from "./OwnerWorkIngress.ts";
+import * as OwnerWorkLoop from "./OwnerWorkLoop.ts";
+import * as OwnerWorkStore from "./OwnerWorkStore.ts";
+import { recordRequest } from "./OwnerWork.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -1396,6 +1402,87 @@ it.effect(
         assert.deepEqual(back.thread.modelSelection, runSelection);
       }).pipe(Effect.provide(layer));
     }),
+);
+
+it.live("stacks chat text and a Telegram photo in the running turn while owner work waits", () =>
+  Effect.gen(function* () {
+    const config = yield* ProviderReplayHarness.makeReplayServerConfig("owner-work-chat");
+    const { started, steered, layer, startFirstTurn } =
+      yield* nextTurnSelectionHarness("owner-work-chat");
+    const path = yield* Path.Path;
+    const storeLayer = OwnerWorkStore.layer.pipe(
+      Layer.provide(
+        Layer.fresh(SqlitePersistence.layerFromPath(path.join(config.stateDir, "statev2.sqlite"))),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const store = yield* OwnerWorkStore.OwnerWorkStore;
+      const threadId = yield* startFirstTurn;
+      const blocked = yield* store.apply(threadId, (state) =>
+        recordRequest(state, {
+          ownerThreadId: threadId,
+          sourceId: "fixture-pr2",
+          actor: { kind: "owner" },
+          title: "PR2",
+          nextStep: "Start PR2 after PR1 merges",
+          dependency: { kind: "pull_request_merge", url: "https://github.com/fixture/repo/pull/1" },
+        }),
+      );
+      assert.isTrue(blocked.ok);
+      yield* Effect.gen(function* () {
+        const loop = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+        assert.isTrue(Option.isSome(loop));
+        for (const deliveryIntent of ["auto", "steer"] as const) {
+          yield* withUserIngress(
+            loop,
+            {
+              type: "message.dispatch",
+              commandId: CommandId.make(`fixture:${deliveryIntent}`),
+              threadId,
+              messageId: MessageId.make(`message:${deliveryIntent}`),
+              text: deliveryIntent === "auto" ? "Review this change" : "Use this photo",
+              attachments:
+                deliveryIntent === "auto"
+                  ? []
+                  : [
+                      {
+                        type: "image",
+                        id: ChatAttachmentId.make("fixture-photo"),
+                        name: "photo.png",
+                        mimeType: "image/png",
+                        sizeBytes: 4,
+                      },
+                    ],
+              dispatchMode: { type: "start_immediately" },
+              deliveryIntent,
+              createdBy: "user",
+              creationSource: "web",
+            },
+            orchestrator.dispatch,
+            () => assert.fail("Ordinary messages must be dispatched"),
+          );
+          yield* worker.drain();
+        }
+      }).pipe(Effect.provide(Layer.mock(OwnerWorkLoop.OwnerWorkLoop)({})));
+      assert.deepStrictEqual(steered, ["Review this change", "Use this photo"]);
+      assert.lengthOf(started, 1);
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(projection.runs, 1);
+      assert.lengthOf(
+        projection.messages.find((message) => message.id === "message:steer")!.attachments,
+        1,
+      );
+      const state = yield* store.load(threadId);
+      assert.deepStrictEqual(
+        state.items.map((item) => [item.title, item.status]),
+        [["PR2", "blocked"]],
+      );
+    }).pipe(
+      Effect.provide(Layer.mergeAll(layer, storeLayer.pipe(Layer.provide(NodeServices.layer)))),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect("restarts the turn for an image when native steering takes text only", () =>

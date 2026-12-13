@@ -32,6 +32,7 @@ import {
   releaseClaim,
   holdTask,
   isOpen,
+  isDeferredWork,
   isWithdrawn,
   pendingInitialReservation,
   sourceDelivered,
@@ -143,7 +144,8 @@ export class OwnerWorkLoop extends Context.Service<
     /** The owning run parks its current item on an exact dependency. */
     readonly block: (input: {
       readonly callerThreadId: ThreadId;
-      readonly itemId: string;
+      readonly itemId?: string;
+      readonly task?: { readonly key: string; readonly title: string; readonly nextStep: string };
       readonly dependency: BlockDependency;
     }) => Effect.Effect<WorkResult, OwnerWorkLoopError>;
     readonly list: (callerThreadId: ThreadId) => Effect.Effect<OwnerWorkState, OwnerWorkLoopError>;
@@ -154,6 +156,7 @@ export class OwnerWorkLoop extends Context.Service<
     readonly pullRequestSettled: (input: {
       readonly url: string;
       readonly headSha: string;
+      readonly merged?: boolean;
     }) => Effect.Effect<void>;
   }
 >()("t3/orchestration-v2/OwnerWorkLoop") {}
@@ -561,10 +564,17 @@ const make = Effect.gen(function* () {
           dependency.requestId as never,
         );
         settled = request !== undefined && request.status !== "pending";
-      } else if (dependency.kind === "pull_request" && Option.isSome(pullRequests)) {
+      } else if (
+        (dependency.kind === "pull_request" || dependency.kind === "pull_request_merge") &&
+        Option.isSome(pullRequests)
+      ) {
         // Only a fresh host read of the same watched URL proves the exact head terminal.
         const watched = yield* watchedPullRequest(owner, dependency.url, { activeOnly: false });
-        if (watched === null || watched.headSha !== dependency.headSha) return;
+        if (
+          watched === null ||
+          (dependency.kind === "pull_request" && watched.headSha !== dependency.headSha)
+        )
+          return;
         const detail = yield* pullRequests.value.detail({
           projectId: watched.projectId,
           host: normalizeThreadPullRequestKey(watched.link).host,
@@ -572,7 +582,10 @@ const make = Effect.gen(function* () {
           number: watched.link.number,
           allowStale: false,
         });
-        settled = terminalPullRequestHead(detail) === dependency.headSha;
+        settled =
+          dependency.kind === "pull_request_merge"
+            ? detail.state === "merged"
+            : terminalPullRequestHead(detail) === dependency.headSha;
       }
       if (settled) yield* resolve(dependency);
     },
@@ -589,7 +602,8 @@ const make = Effect.gen(function* () {
     owner: ThreadId,
     dependency: BlockDependency,
   ) {
-    if (dependency.kind !== "pull_request") return dependency as WorkDependency;
+    if (dependency.kind !== "pull_request" && dependency.kind !== "pull_request_merge")
+      return dependency;
     const watched = yield* watchedPullRequest(owner, dependency.url, { activeOnly: true }).pipe(
       Effect.mapError(toLoopError),
     );
@@ -599,6 +613,7 @@ const make = Effect.gen(function* () {
           "This thread is not watching that pull request on an observed head. Call watch_pull_request first, then block on its URL.",
       });
     }
+    if (dependency.kind === "pull_request_merge") return { ...dependency, url: watched.link.url };
     return {
       kind: "pull_request",
       url: watched.link.url,
@@ -728,10 +743,20 @@ const make = Effect.gen(function* () {
     stoppedByUser: Effect.fn("OwnerWorkLoop.stoppedByUser")((ownerThreadId) =>
       run(ownerThreadId, (state) => {
         const current = currentItem(state);
-        // A blocked current item pauses too, so its dependency wake cannot resume it.
-        return current?.status === "active" || current?.status === "blocked"
-          ? holdTask(state, { itemId: current.id, actor: { kind: "user" }, action: "pause" })
-          : { ok: true, state, duplicate: true, next: null };
+        let result: WorkResult = { ok: true, state, duplicate: true, next: null };
+        for (const item of state.items) {
+          if (
+            (item.id === current?.id || isDeferredWork(item)) &&
+            (item.status === "active" || item.status === "blocked")
+          ) {
+            result = holdTask(result.ok ? result.state : state, {
+              itemId: item.id,
+              actor: { kind: "user" },
+              action: "pause",
+            });
+          }
+        }
+        return result;
       }).pipe(logged("Owner work stop hold failed")),
     ),
     // The completing call comes from the owner's own run, which is still in flight: the next
@@ -751,16 +776,33 @@ const make = Effect.gen(function* () {
       );
     }, Effect.mapError(toLoopError)),
     block: Effect.fn("OwnerWorkLoop.block")(function* (input) {
+      const task = input.task;
+      const itemId = input.itemId;
+      if ((task === undefined) === (itemId === undefined)) {
+        return yield* new OwnerWorkLoopError({
+          message: "Provide either an existing itemId or a new task.",
+        });
+      }
       const dependency = yield* exactDependency(input.callerThreadId, input.dependency);
       const result = yield* run(input.callerThreadId, (state) =>
-        blockTask(state, { itemId: input.itemId, actor: { kind: "owner" }, dependency }),
+        task !== undefined
+          ? recordRequest(state, {
+              ownerThreadId: input.callerThreadId,
+              actor: { kind: "owner" },
+              sourceId: task.key,
+              title: firstLine(task.title),
+              nextStep: task.nextStep.trim().slice(0, NEXT_STEP_LIMIT),
+              dependency,
+            })
+          : blockTask(state, { itemId: itemId!, actor: { kind: "owner" }, dependency }),
       );
       if (result.ok) yield* reconcileDependency(input.callerThreadId, dependency);
       return result;
     }),
-    pullRequestSettled: Effect.fn("OwnerWorkLoop.pullRequestSettled")((input) =>
-      resolve({ kind: "pull_request", url: input.url, headSha: input.headSha }),
-    ),
+    pullRequestSettled: Effect.fn("OwnerWorkLoop.pullRequestSettled")(function* (input) {
+      yield* resolve({ kind: "pull_request", url: input.url, headSha: input.headSha });
+      if (input.merged) yield* resolve({ kind: "pull_request_merge", url: input.url });
+    }),
     list: Effect.fn("OwnerWorkLoop.list")((callerThreadId) =>
       store.load(callerThreadId).pipe(Effect.mapError(toLoopError)),
     ),

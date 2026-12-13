@@ -57,6 +57,7 @@ const DependencyJson = Schema.fromJsonString(
       url: Schema.String,
       headSha: Schema.String,
     }),
+    Schema.Struct({ kind: Schema.Literal("pull_request_merge"), url: Schema.String }),
     Schema.Struct({ kind: Schema.Literal("task"), taskId: Schema.String }),
     Schema.Struct({ kind: Schema.Literal("approval"), requestId: Schema.String }),
     Schema.Struct({ kind: Schema.Literal("access"), ref: Schema.String }),
@@ -267,14 +268,15 @@ const make = Effect.gen(function* () {
     }),
     resolveDependency: Effect.fn("OwnerWorkStore.resolveDependency")(function* (dependency, actor) {
       const resolve = Effect.gen(function* () {
-        const owners = yield* sql<{ readonly owner_thread_id: string }>`
-          SELECT DISTINCT owner_thread_id FROM owner_work_items
+        const items = yield* sql<{ readonly owner_thread_id: string; readonly item_id: string }>`
+          SELECT owner_thread_id, item_id FROM owner_work_items
           WHERE (status = 'blocked' OR (status = 'paused' AND held_status = 'blocked'))
             AND dependency_key = ${dependencyKey(dependency)}
+          ORDER BY owner_thread_id, seq
         `;
-        return yield* Effect.forEach(owners, (row) =>
+        return yield* Effect.forEach(items, (row) =>
           applyRaw(row.owner_thread_id, (state) =>
-            dependencyResolved(state, { actor, dependency }),
+            dependencyResolved(state, { actor, dependency, itemId: row.item_id }),
           ),
         );
       });

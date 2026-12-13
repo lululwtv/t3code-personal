@@ -16,6 +16,7 @@ export type WorkActor =
 
 export type WorkDependency =
   | { readonly kind: "pull_request"; readonly url: string; readonly headSha: string }
+  | { readonly kind: "pull_request_merge"; readonly url: string }
   | { readonly kind: "task"; readonly taskId: string }
   | { readonly kind: "approval"; readonly requestId: string }
   | { readonly kind: "access"; readonly ref: string };
@@ -134,6 +135,8 @@ export const dependencyKey = (dependency: WorkDependency): string => {
   switch (dependency.kind) {
     case "pull_request":
       return `pr:${dependency.url}@${dependency.headSha}`;
+    case "pull_request_merge":
+      return `pr-merge:${dependency.url}`;
     case "task":
       return `task:${dependency.taskId}`;
     case "approval":
@@ -148,9 +151,14 @@ export const isOpen = (item: WorkItem) => OPEN.has(item.status);
 
 const bySeq = (a: WorkItem, b: WorkItem) => a.seq - b.seq;
 
+export const isDeferredWork = (item: WorkItem): boolean =>
+  item.source === null && item.sourceId.startsWith("deferred:");
+
 /** The started, still-open item. Only completion replaces it with another. */
 export const currentItem = (state: OwnerWorkState): WorkItem | undefined =>
-  state.items.filter((item) => isOpen(item) && item.revision > 0).toSorted(bySeq)[0];
+  state.items
+    .filter((item) => isOpen(item) && !isDeferredWork(item) && item.revision > 0)
+    .toSorted(bySeq)[0];
 
 const replace = (state: OwnerWorkState, next: WorkItem): OwnerWorkState => ({
   ...state,
@@ -254,13 +262,16 @@ export function recordRequest(
     readonly title: string;
     readonly nextStep: string;
     readonly source?: WorkSource;
+    readonly dependency?: WorkDependency;
     /** Item IDs this request explicitly replaces. Only the user can supersede. */
     readonly supersedes?: ReadonlyArray<string>;
   },
 ): WorkResult {
-  const id = workItemId(input.ownerThreadId, input.sourceId);
+  const deferred = input.actor.kind === "owner" && input.dependency !== undefined;
+  const sourceId = deferred ? `deferred:${input.sourceId}` : input.sourceId;
+  const id = workItemId(input.ownerThreadId, sourceId);
   if (state.items.some((item) => item.id === id)) return unchanged(state);
-  if (input.actor.kind !== "user" && input.actor.kind !== "peer") {
+  if (input.actor.kind !== "user" && input.actor.kind !== "peer" && !deferred) {
     return { ok: false, reason: "unauthorized" };
   }
   const supersedes = input.supersedes ?? [];
@@ -271,13 +282,13 @@ export function recordRequest(
   const item: WorkItem = {
     id,
     ownerThreadId: input.ownerThreadId,
-    sourceId: input.sourceId,
+    sourceId,
     seq,
     title: input.title,
     nextStep: input.nextStep,
-    status: "ready",
+    status: deferred ? "blocked" : "ready",
     heldStatus: null,
-    dependency: null,
+    dependency: deferred ? input.dependency! : null,
     evidence: null,
     completedRunId: null,
     completionProof: null,
@@ -295,7 +306,7 @@ export function recordRequest(
     .concat(item);
   const next: OwnerWorkState = { items, dispatches: cancelDispatches(state.dispatches, replaced) };
   // Initial start: the admitted message is the only open work, so it starts this item itself.
-  if (items.filter(isOpen).length === 1) {
+  if (!deferred && items.filter((entry) => isOpen(entry) && !isDeferredWork(entry)).length === 1) {
     const started = start(next, item, input.source ? "source" : "prompt", true);
     return changed(started.state, started.next);
   }
@@ -364,6 +375,7 @@ const finish = (
     }).items,
     dispatches: cancelDispatches(state.dispatches, new Set([item.id])),
   };
+  if (isDeferredWork(item)) return changed(completed);
   const ready = completed.items.filter((entry) => entry.status === "ready").toSorted(bySeq)[0];
   if (!ready) return changed(completed);
   // The next item's held message is delivered now, once, from its preserved envelope; it was
@@ -397,7 +409,7 @@ export function taskCompleted(
   if (!item) return { ok: false, reason: "unknown_item" };
   if (item.status === "completed") return unchanged(state);
   if (item.status === "paused") return { ok: false, reason: "held" };
-  if (item.status !== "active" || currentItem(state)?.id !== item.id) {
+  if (item.status !== "active" || (!isDeferredWork(item) && currentItem(state)?.id !== item.id)) {
     return { ok: false, reason: "not_active" };
   }
   // Bound to the run that actually received this revision: a completion before its delivery
@@ -429,8 +441,12 @@ export function responseSettled(
   input: { readonly actor: WorkActor; readonly runId: string; readonly finalAnswer: string | null },
 ): WorkResult {
   if (input.actor.kind !== "system") return { ok: false, reason: "unauthorized" };
-  const item = currentItem(state);
-  if (!item || item.status !== "active" || item.pendingRunId !== input.runId) {
+  const item = state.items.find(
+    (entry) =>
+      entry.pendingRunId === input.runId &&
+      (isDeferredWork(entry) || currentItem(state)?.id === entry.id),
+  );
+  if (!item || item.status !== "active") {
     return unchanged(state);
   }
   const claim = item.evidence ?? "";
@@ -512,7 +528,11 @@ export function blockTask(
  */
 export function dependencyResolved(
   state: OwnerWorkState,
-  input: { readonly actor: WorkActor; readonly dependency: WorkDependency },
+  input: {
+    readonly actor: WorkActor;
+    readonly dependency: WorkDependency;
+    readonly itemId?: string;
+  },
 ): WorkResult {
   if (input.actor.kind !== "system") return { ok: false, reason: "unauthorized" };
   const key = dependencyKey(input.dependency);
@@ -520,6 +540,7 @@ export function dependencyResolved(
     item.dependency !== null && dependencyKey(item.dependency) === key;
   const item = state.items.find(
     (entry) =>
+      (input.itemId === undefined || entry.id === input.itemId) &&
       waits(entry) &&
       (entry.status === "blocked" || (entry.status === "paused" && entry.heldStatus === "blocked")),
   );
@@ -544,11 +565,18 @@ export function turnEnded(
   input: { readonly actor: WorkActor; readonly run: CompletionRun | null },
 ): WorkResult {
   if (input.actor.kind !== "system") return { ok: false, reason: "unauthorized" };
-  const item = currentItem(state);
-  if (!item || item.status !== "active" || input.run === null) return unchanged(state);
-  if (!deliveredMessages(state, item).has(input.run.userMessageId)) return unchanged(state);
+  const run = input.run;
+  if (run === null) return unchanged(state);
+  const current = currentItem(state);
+  const item = state.items.find(
+    (entry) =>
+      entry.status === "active" &&
+      (entry === current || isDeferredWork(entry)) &&
+      deliveredMessages(state, entry).has(run.userMessageId),
+  );
+  if (!item) return unchanged(state);
   const base = `${item.id}#${item.revision}`;
-  const id = `${base}@${input.run.runId}`;
+  const id = `${base}@${run.runId}`;
   if (state.dispatches.some((dispatch) => dispatch.id === id)) return unchanged(state);
   const used = state.dispatches.filter((dispatch) => dispatch.id.startsWith(`${base}@`));
   if (used.length >= CONTINUATION_LIMIT) return unchanged(state);
@@ -692,13 +720,15 @@ export function ownerWorkCheckpoint(state: OwnerWorkState): string {
     ...open.map((item) =>
       [
         // A queued item's body stays opaque until it starts; only its place in line shows.
-        `- #${item.seq} [${item.status}${item.id === current?.id ? ", current" : ""}] ${item.id}: ${item.revision > 0 ? item.title : QUEUED_TITLE}`,
-        ...(item.id === current?.id ? [`  next: ${item.nextStep.slice(0, 500)}`] : []),
+        `- #${item.seq} [${item.status}${item.id === current?.id ? ", current" : ""}] ${item.id}: ${item.revision > 0 || isDeferredWork(item) ? item.title : QUEUED_TITLE}`,
+        ...(item.id === current?.id || isDeferredWork(item)
+          ? [`  next: ${item.nextStep.slice(0, 500)}`]
+          : []),
         ...(item.dependency ? [`  waits on: ${dependencyKey(item.dependency)}`] : []),
       ].join("\n"),
     ),
     // A cancelled current item parks the list; nothing advances until the user resumes it.
-    ...(current === undefined
+    ...(current === undefined && open.some((item) => item.status === "ready")
       ? ["No item is current: the list is parked until the user sends `!work resume #<seq>`."]
       : []),
   ].join("\n");

@@ -5,6 +5,7 @@ import * as Option from "effect/Option";
 import {
   dependencyKey,
   isOpen,
+  isDeferredWork,
   type OwnerWorkState,
   type WorkResult,
   QUEUED_TITLE,
@@ -34,8 +35,8 @@ const open = (state: OwnerWorkState) =>
     .map((item) => ({
       id: item.id,
       // A queued item's body stays opaque until it starts.
-      title: item.revision > 0 ? item.title : QUEUED_TITLE,
-      nextStep: item.revision > 0 ? item.nextStep : "",
+      title: item.revision > 0 || isDeferredWork(item) ? item.title : QUEUED_TITLE,
+      nextStep: item.revision > 0 || isDeferredWork(item) ? item.nextStep : "",
       status: item.status,
       waitsOn: item.dependency ? dependencyKey(item.dependency) : null,
     }));
@@ -92,9 +93,14 @@ export const layer = McpToolAccess.toLayer(OwnerWorkToolkit, {
       loop.complete({ callerThreadId, itemId, evidence, ...(readOnly === true && { readOnly }) }),
     ).pipe(Effect.flatMap(transition)),
   ),
-  task_blocked: McpToolAccess.actsAsCaller(({ itemId, dependency }) =>
-    ownerCall((loop, callerThreadId) => loop.block({ callerThreadId, itemId, dependency })).pipe(
-      Effect.flatMap(transition),
-    ),
+  task_blocked: McpToolAccess.actsAsCaller(({ itemId, task, dependency }) =>
+    ownerCall((loop, callerThreadId) =>
+      loop.block({
+        callerThreadId,
+        ...(itemId === undefined ? {} : { itemId }),
+        ...(task === undefined ? {} : { task }),
+        dependency,
+      }),
+    ).pipe(Effect.flatMap(transition)),
   ),
 });
