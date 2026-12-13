@@ -63,7 +63,7 @@ export const withUserIngress = <A, E, R>(
       : dispatch;
   }
   if (command.type !== "message.dispatch" || command.createdBy !== "user") return dispatch;
-  const control = command.attachments.length === 0 ? parseWorkControl(command.text) : null;
+  const control = parseWorkControl(command.text);
   if (control !== null) {
     return work
       .control({ ownerThreadId: command.threadId, action: control.action, ref: control.ref })

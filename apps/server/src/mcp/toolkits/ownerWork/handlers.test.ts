@@ -970,7 +970,12 @@ describe("owner work through MCP ingress and dispatch", () => {
               );
             }
             assert.strictEqual(yield* statusOf(OWNER, item("a")), "blocked");
-            assert.strictEqual(yield* userSend("cancel", "!work cancel #1"), "controlled");
+            assert.strictEqual(
+              yield* userSend("cancel", "!work cancel #1", {
+                attachments: crashCommand.attachments,
+              }),
+              "controlled",
+            );
             assert.strictEqual(yield* statusOf(OWNER, item("a")), "cancelled");
             fixture.live.message = null;
             assert.strictEqual(
@@ -999,54 +1004,60 @@ describe("owner work through MCP ingress and dispatch", () => {
       ),
   );
 
-  it.live("keeps dependent PR work across restart until the watched prerequisite merges", () =>
-    withTempDb((dbPath) =>
-      Effect.gen(function* () {
-        const fixture = yield* makeFixture;
-        const url = "https://github.com/fixture/repo/pull/1";
-        const shell = fixture.shells.get(OWNER)!;
-        fixture.shells.set(OWNER, {
-          ...shell,
-          pullRequests: [{ url, watch: { headSha: "pr1-head" } }],
-        } as never);
-        const layer = serverLayer(fixture, dbPath, "service");
-        const next = workItemId(OWNER, "deferred:pr2");
-        yield* Effect.gen(function* () {
-          const result = structured(
-            yield* call(OWNER, "task_blocked", {
-              task: { key: "pr2", title: "PR2", nextStep: "Start PR2 after PR1 merges" },
-              dependency: { kind: "pull_request_merge", url },
-            }),
-          );
-          assert.deepStrictEqual(
-            result.open.find((entry) => entry.id === next),
-            {
-              id: next,
-              title: "PR2",
-              nextStep: "Start PR2 after PR1 merges",
-              status: "blocked",
-              waitsOn: `pr-merge:${url}`,
-            },
-          );
-          assert.isNull(result.started);
-          yield* send("unrelated", "Run an independent check");
-          assert.strictEqual(yield* statusOf(OWNER, item("unrelated")), "active");
-        }).pipe(Effect.provide(layer));
+  it.live(
+    "keeps dependent PR work across Stop and restart until the watched prerequisite merges",
+    () =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          const url = "https://github.com/fixture/repo/pull/1";
+          const shell = fixture.shells.get(OWNER)!;
+          fixture.shells.set(OWNER, {
+            ...shell,
+            pullRequests: [{ url, watch: { headSha: "pr1-head" } }],
+          } as never);
+          const layer = serverLayer(fixture, dbPath, "service");
+          const next = workItemId(OWNER, "deferred:pr2");
+          yield* Effect.gen(function* () {
+            const result = structured(
+              yield* call(OWNER, "task_blocked", {
+                task: { key: "pr2", title: "PR2", nextStep: "Start PR2 after PR1 merges" },
+                dependency: { kind: "pull_request_merge", url },
+              }),
+            );
+            assert.deepStrictEqual(
+              result.open.find((entry) => entry.id === next),
+              {
+                id: next,
+                title: "PR2",
+                nextStep: "Start PR2 after PR1 merges",
+                status: "blocked",
+                waitsOn: `pr-merge:${url}`,
+              },
+            );
+            assert.isNull(result.started);
+            yield* send("unrelated", "Run an independent check");
+            assert.strictEqual(yield* statusOf(OWNER, item("unrelated")), "active");
+            const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+            yield* loop.stoppedByUser(OWNER);
+            assert.strictEqual(yield* statusOf(OWNER, item("unrelated")), "paused");
+            assert.strictEqual(yield* statusOf(OWNER, next), "blocked");
+          }).pipe(Effect.provide(layer));
 
-        yield* Effect.gen(function* () {
-          const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
-          assert.strictEqual(yield* statusOf(OWNER, next), "blocked");
-          yield* loop.pullRequestSettled({ url, headSha: "pr1-head" });
-          yield* loop.pullRequestSettled({ url: `${url}0`, headSha: "other", merged: true });
-          assert.strictEqual(yield* statusOf(OWNER, next), "blocked");
-          assert.deepStrictEqual(ownerDispatches(fixture), []);
-          yield* loop.pullRequestSettled({ url, headSha: "pr1-merged-head", merged: true });
-          assert.strictEqual(yield* statusOf(OWNER, next), "active");
-          yield* loop.pullRequestSettled({ url, headSha: "pr1-merged-head", merged: true });
-          assert.deepStrictEqual(ownerDispatches(fixture), [`server:owner-work:${next}#1`]);
-        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
-      }),
-    ),
+          yield* Effect.gen(function* () {
+            const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+            assert.strictEqual(yield* statusOf(OWNER, next), "blocked");
+            yield* loop.pullRequestSettled({ url, headSha: "pr1-head" });
+            yield* loop.pullRequestSettled({ url: `${url}0`, headSha: "other", merged: true });
+            assert.strictEqual(yield* statusOf(OWNER, next), "blocked");
+            assert.deepStrictEqual(ownerDispatches(fixture), []);
+            yield* loop.pullRequestSettled({ url, headSha: "pr1-merged-head", merged: true });
+            assert.strictEqual(yield* statusOf(OWNER, next), "active");
+            yield* loop.pullRequestSettled({ url, headSha: "pr1-merged-head", merged: true });
+            assert.deepStrictEqual(ownerDispatches(fixture), [`server:owner-work:${next}#1`]);
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        }),
+      ),
   );
 
   it.live("replays a peer handover unchanged and refuses an envelope that names another send", () =>

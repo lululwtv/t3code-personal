@@ -746,8 +746,8 @@ const make = Effect.gen(function* () {
         let result: WorkResult = { ok: true, state, duplicate: true, next: null };
         for (const item of state.items) {
           if (
-            (item.id === current?.id || isDeferredWork(item)) &&
-            (item.status === "active" || item.status === "blocked")
+            (item.id === current?.id && (item.status === "active" || item.status === "blocked")) ||
+            (isDeferredWork(item) && item.status === "active")
           ) {
             result = holdTask(result.ok ? result.state : state, {
               itemId: item.id,

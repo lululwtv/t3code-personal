@@ -727,9 +727,11 @@ export function ownerWorkCheckpoint(state: OwnerWorkState): string {
         ...(item.dependency ? [`  waits on: ${dependencyKey(item.dependency)}`] : []),
       ].join("\n"),
     ),
-    // A cancelled current item parks the list; nothing advances until the user resumes it.
+    // Completing deferred work leaves the regular queue parked.
     ...(current === undefined && open.some((item) => item.status === "ready")
-      ? ["No item is current: the list is parked until the user sends `!work resume #<seq>`."]
+      ? [
+          "No item is current: the ready queue stays parked until the user sends `!work resume #<seq>`, even if deferred work completes.",
+        ]
       : []),
   ].join("\n");
 }
