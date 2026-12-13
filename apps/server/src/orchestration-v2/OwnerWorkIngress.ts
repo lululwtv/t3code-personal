@@ -152,6 +152,15 @@ export const withUserIngress = <A, B, E, R>(
   const admitOrStack = Effect.gen(function* () {
     if (command.stack === true && (yield* threads.hasReceipt(command.commandId)))
       return yield* dispatch;
+    if (command.deliveryIntent === "auto" && !command.explicitQueue && !command.stack) {
+      const state = yield* work.list(command.threadId).pipe(Effect.orElseSucceed(() => null));
+      if (
+        state?.items.some((item) => item.status === "blocked") &&
+        !state.items.some((item) => item.source?.commandId === command.commandId)
+      ) {
+        return yield* dispatch;
+      }
+    }
     const shell = yield* loadOwnerThread(threads, command.threadId);
     if (shell === undefined) return yield* unavailableStack;
     if (shell === null) return yield* dispatch;

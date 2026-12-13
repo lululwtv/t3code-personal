@@ -160,6 +160,7 @@ const makeFixture = Effect.gen(function* () {
       }),
   });
   const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+    findThread: (threadId) => Effect.sync(() => shells.get(threadId) as never),
     getRunningTurnContext: (threadId) =>
       Effect.sync(() => {
         const message = live.override ?? live.message;
@@ -371,7 +372,13 @@ const structured = (result: McpSchema.CallToolResult) => {
   return result.structuredContent as {
     readonly duplicate: boolean;
     readonly started: string | null;
-    readonly open: ReadonlyArray<{ readonly id: string; readonly status: string }>;
+    readonly open: ReadonlyArray<{
+      readonly id: string;
+      readonly status: string;
+      readonly title: string;
+      readonly nextStep: string;
+      readonly waitsOn: string | null;
+    }>;
   };
 };
 const errorText = (result: McpSchema.CallToolResult) => {
@@ -1068,6 +1075,151 @@ describe("owner work through MCP ingress and dispatch", () => {
         );
       }),
     ),
+  );
+
+  it.live(
+    "delivers authenticated text, Telegram photos and corrections while owner work is blocked",
+    () =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          yield* Effect.gen(function* () {
+            const loop = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+            const threads = yield* ThreadManagementService.ThreadManagementService;
+            yield* send("a", "Existing owner assignment");
+            yield* call(OWNER, "task_blocked", {
+              itemId: item("a"),
+              dependency: { kind: "task", taskId: "task-1" },
+            });
+            const userSend = (
+              messageId: string,
+              text: string,
+              extra: Record<string, unknown> = {},
+            ) => {
+              const command = {
+                ...crashCommand,
+                commandId: `command:${messageId}`,
+                messageId,
+                text,
+                attachments: [],
+                deliveryIntent: "auto",
+                ...extra,
+              } as never;
+              return OwnerWorkIngress.withUserIngress(
+                loop,
+                threads,
+                command,
+                (input) => threads.dispatch(input).pipe(Effect.as("dispatched")),
+                () => "controlled",
+              );
+            };
+
+            assert.strictEqual(yield* userSend("text", "Check the fixture"), "dispatched");
+            for (const deliveryIntent of ["auto", "steer"]) {
+              const messageId = `photo-${deliveryIntent}`;
+              assert.strictEqual(
+                yield* userSend(messageId, "", {
+                  attachments: crashCommand.attachments,
+                  deliveryIntent,
+                  creationSource: "web",
+                }),
+                "dispatched",
+              );
+              assert.include(fixture.sent.get(`command:${messageId}`), { deliveryIntent });
+              assert.deepStrictEqual(
+                (fixture.sent.get(`command:${messageId}`) as typeof crashCommand).attachments,
+                crashCommand.attachments,
+              );
+            }
+            assert.strictEqual(yield* statusOf(OWNER, item("a")), "blocked");
+            assert.strictEqual(
+              yield* userSend("cancel", "!work cancel #1", {
+                attachments: crashCommand.attachments,
+              }),
+              "controlled",
+            );
+            assert.strictEqual(yield* statusOf(OWNER, item("a")), "cancelled");
+            fixture.live.message = null;
+            assert.strictEqual(
+              yield* userSend("correction", "Correction: check the other fixture"),
+              "dispatched",
+            );
+            assert.deepStrictEqual(fixture.accepted, [
+              "command:a",
+              "command:text",
+              "command:photo-auto",
+              "command:photo-steer",
+              "command:correction",
+            ]);
+            assert.strictEqual(fixture.live.message, "correction");
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            assert.deepStrictEqual(
+              (yield* store.load(OWNER)).items.map(({ id }) => id),
+              [item("a"), workItemId(OWNER, "correction")],
+            );
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(fixture.threads, serverLayer(fixture, dbPath, "service")),
+            ),
+          );
+        }),
+      ),
+  );
+
+  it.live(
+    "keeps dependent PR work across Stop and restart until the watched prerequisite merges",
+    () =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          const url = "https://github.com/fixture/repo/pull/1";
+          const shell = fixture.shells.get(OWNER)!;
+          fixture.shells.set(OWNER, {
+            ...shell,
+            pullRequests: [{ url, watch: { headSha: "pr1-head" } }],
+          } as never);
+          const layer = serverLayer(fixture, dbPath, "service");
+          const next = workItemId(OWNER, "deferred:pr2");
+          yield* Effect.gen(function* () {
+            const result = structured(
+              yield* call(OWNER, "task_blocked", {
+                task: { key: "pr2", title: "PR2", nextStep: "Start PR2 after PR1 merges" },
+                dependency: { kind: "pull_request_merge", url },
+              }),
+            );
+            assert.deepStrictEqual(
+              result.open.find((entry) => entry.id === next),
+              {
+                id: next,
+                title: "PR2",
+                nextStep: "Start PR2 after PR1 merges",
+                status: "blocked",
+                waitsOn: `pr-merge:${url}`,
+              },
+            );
+            assert.isNull(result.started);
+            yield* send("unrelated", "Run an independent check");
+            assert.strictEqual(yield* statusOf(OWNER, item("unrelated")), "active");
+            const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+            yield* loop.stoppedByUser(OWNER);
+            assert.strictEqual(yield* statusOf(OWNER, item("unrelated")), "paused");
+            assert.strictEqual(yield* statusOf(OWNER, next), "blocked");
+          }).pipe(Effect.provide(layer));
+
+          yield* Effect.gen(function* () {
+            const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+            assert.strictEqual(yield* statusOf(OWNER, next), "blocked");
+            yield* loop.pullRequestSettled({ url, headSha: "pr1-head" });
+            yield* loop.pullRequestSettled({ url: `${url}0`, headSha: "other", merged: true });
+            assert.strictEqual(yield* statusOf(OWNER, next), "blocked");
+            assert.deepStrictEqual(ownerDispatches(fixture), []);
+            yield* loop.pullRequestSettled({ url, headSha: "pr1-merged-head", merged: true });
+            assert.strictEqual(yield* statusOf(OWNER, next), "active");
+            yield* loop.pullRequestSettled({ url, headSha: "pr1-merged-head", merged: true });
+            assert.deepStrictEqual(ownerDispatches(fixture), [`server:owner-work:${next}#1`]);
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        }),
+      ),
   );
 
   it.live("replays a peer handover unchanged and refuses an envelope that names another send", () =>
