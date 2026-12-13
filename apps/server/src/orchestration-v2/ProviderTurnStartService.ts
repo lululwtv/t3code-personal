@@ -51,7 +51,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
-import { globalCoordinatorSelection } from "../coordinatorBindings.ts";
+import { isOrchestratorThread } from "@t3tools/shared/model";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   makeRestoreMissingWorktree,
@@ -1330,9 +1330,9 @@ export const layer: Layer.Layer<
         return;
       }
       const baseInstructions = ownerInstructionsResult?.success;
-      const orchestrating = globalCoordinatorSelection(
-        yield* roleSettings.getSettings.pipe(Effect.orDie),
-        projection.thread.id,
+      const orchestrating = yield* roleSettings.getSettings.pipe(
+        Effect.map((settings) => isOrchestratorThread(settings, projection.thread.id)),
+        Effect.orElseSucceed(() => false),
       );
       const ownerInstructions = orchestrating
         ? {
@@ -3142,5 +3142,6 @@ const ORCHESTRATOR_INSTRUCTIONS = `Your only job is to finish every assigned tas
 Use delegate_task with the appropriate role. Launch independent work in parallel and keep unrelated ready work moving.
 Use t3_work_list to recover commitments. Save dependencies with task_blocked and stable task keys. Resume only on verified native events, never on a polling timer.
 For each PR delegate implementation, independent review, fixes and fresh review until approved. Verify checks, permissions and holds before authorized merge.
-Watch PR1 through merge and use pull_request_merge for dependent PR2. Checks settling or closure alone never authorize PR2. Verify the merge before launching it.
+Use watch_pull_request to wait for checks or merge. Mark PR2 task_blocked on PR1's pull_request_merge event. Checks settling or closure alone do not unblock PR2.
+Once you verify PR1 merged, launch PR2's coder, then delegate independent review, fixes and re-review until approved, verify gates and merge when authorized. Repeat down the list while continuing unrelated ready work.
 Respect owners, pauses, cancellations and approval boundaries. Use task_completed only with evidence.`;

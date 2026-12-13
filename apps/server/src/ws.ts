@@ -3710,9 +3710,9 @@ export const layerWsRpc = (
             const bindings = Object.entries(patch.projectMainThreadIds ?? {});
             for (const [projectId, threadId] of [
               ...bindings,
-              ...Object.keys(patch.orchestratorOverrides ?? {}).map(
-                (id) => [undefined, ThreadId.make(id)] as const,
-              ),
+              ...Object.entries(patch.orchestratorOverrides ?? {})
+                .filter(([, enabled]) => enabled === true)
+                .map(([id]) => [undefined, ThreadId.make(id)] as const),
               [undefined, patch.globalMainThreadId] as const,
             ]) {
               if (threadId == null) continue;

@@ -26,10 +26,10 @@ export function withDefaultServiceTier(
 
 const DEFAULT_PROVIDER_DRIVER_KIND = ProviderDriverKind.make("codex");
 
-export const globalCoordinatorSelection = (
+export const isOrchestratorThread = (
   settings: Pick<
     ServerSettings,
-    "globalMainThreadId" | "projectMainThreadIds" | "orchestratorOverrides" | "orchestratorModel"
+    "globalMainThreadId" | "projectMainThreadIds" | "orchestratorOverrides"
   >,
   threadId: ThreadId,
 ) => {
@@ -37,7 +37,21 @@ export const globalCoordinatorSelection = (
     settings.orchestratorOverrides?.[threadId] ??
     (settings.globalMainThreadId === threadId ||
       Object.values(settings.projectMainThreadIds ?? {}).includes(threadId));
-  return enabled ? settings.orchestratorModel : undefined;
+  return enabled;
+};
+
+// Only the global coordinator has a fixed model. Project mains get their default at creation.
+export const globalCoordinatorSelection = (
+  settings: Pick<
+    ServerSettings,
+    "globalMainThreadId" | "orchestratorOverrides" | "orchestratorModel"
+  >,
+  threadId: ThreadId,
+) => {
+  return settings.globalMainThreadId === threadId &&
+    settings.orchestratorOverrides?.[threadId] !== false
+    ? settings.orchestratorModel
+    : undefined;
 };
 
 export function modelSelectionCommandType(

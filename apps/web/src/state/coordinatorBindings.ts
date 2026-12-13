@@ -4,7 +4,7 @@ import {
   type ProjectId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { globalCoordinatorSelection } from "@t3tools/shared/model";
+import { isOrchestratorThread } from "@t3tools/shared/model";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { serverEnvironment } from "./server";
 import { readEnvironmentScope } from "./session";
@@ -19,7 +19,7 @@ export function readCoordinatorBindings(ref: ScopedThreadRef, projectId: Project
   )
     return undefined;
   return {
-    orchestrator: Boolean(globalCoordinatorSelection(settings, ref.threadId)),
+    orchestrator: isOrchestratorThread(settings, ref.threadId),
     pinned: settings.telegramMainPinned,
     global: settings.globalMainThreadId === ref.threadId,
     project: settings.projectMainThreadIds[projectId] === ref.threadId,
