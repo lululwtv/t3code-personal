@@ -2521,6 +2521,8 @@ describe("OrchestratorMcpService provider resolution", () => {
 
   it.effect.each([
     { role: "implementation", configured: false, explicit: false },
+    { role: "test", configured: false, explicit: false },
+    { role: "research", configured: false, explicit: false },
     { role: "review", configured: false, explicit: false },
     { role: "review", configured: true, explicit: false },
     { role: "review", configured: true, explicit: true },
@@ -2538,7 +2540,13 @@ describe("OrchestratorMcpService provider resolution", () => {
           origin: "app_owned",
           childThreadId,
           providerInstanceId: expected,
-          model: expected === claude || !configured ? "child-model" : selection.model,
+          model: explicit
+            ? "child-model"
+            : configured
+              ? selection.model
+              : role === "review"
+                ? "claude-opus-5-5"
+                : "gpt-6.3-astra",
           status: "running",
           result: null,
         };
@@ -2548,15 +2556,14 @@ describe("OrchestratorMcpService provider resolution", () => {
           NodeCrypto.layer,
           ServerSettings.layerTest({
             globalMainThreadId: parentThreadId,
-            ...(configured ? { defaultModelSelection: selection } : {}),
+            ...(configured ? { reviewerModel: selection } : {}),
           }),
           providerRegistryLayer(
             [codexInstanceId, claude].map((instanceId) =>
               providerSnapshot({
                 instanceId,
                 driver: ProviderDriverKind.make(instanceId),
-                model:
-                  configured && instanceId === codexInstanceId ? selection.model : "child-model",
+                model: instanceId === expected ? task.model : "child-model",
               }),
             ),
           ),
@@ -2601,6 +2608,14 @@ describe("OrchestratorMcpService provider resolution", () => {
             instanceId: expected,
             model: task.model,
             ...(configured && !explicit ? { options: standard } : {}),
+            ...(role !== "review"
+              ? {
+                  options: [
+                    { id: "reasoningEffort", value: role === "research" ? "medium" : "low" },
+                    ...standard,
+                  ],
+                }
+              : {}),
           });
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
       }),

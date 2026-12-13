@@ -1453,7 +1453,29 @@ const OvernightSchedule = Schema.Struct({
 });
 export const DEFAULT_OVERNIGHT_SCHEDULE = { start: "22:00", end: "08:00", minutes: 60 } as const;
 
+const astraRole = (effort: "low" | "medium"): ModelSelection => ({
+  instanceId: ProviderInstanceId.make("codex"),
+  model: "gpt-6.3-astra",
+  options: [
+    { id: "reasoningEffort", value: effort },
+    { id: "serviceTier", value: "default" },
+  ],
+});
+
 export const ServerSettings = Schema.Struct({
+  orchestratorModel: ModelSelection.pipe(
+    Schema.withDecodingDefault(Effect.succeed(astraRole("low"))),
+  ),
+  coderModel: ModelSelection.pipe(Schema.withDecodingDefault(Effect.succeed(astraRole("low")))),
+  reviewerModel: ModelSelection.pipe(
+    Schema.withDecodingDefault(
+      Effect.succeed({
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-opus-5-5",
+      }),
+    ),
+  ),
+  tracerModel: ModelSelection.pipe(Schema.withDecodingDefault(Effect.succeed(astraRole("medium")))),
   overnightSchedule: OvernightSchedule.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_OVERNIGHT_SCHEDULE)),
   ),
@@ -2178,6 +2200,10 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  orchestratorModel: Schema.optionalKey(ModelSelection),
+  coderModel: Schema.optionalKey(ModelSelection),
+  reviewerModel: Schema.optionalKey(ModelSelection),
+  tracerModel: Schema.optionalKey(ModelSelection),
   overnightSchedule: Schema.optionalKey(OvernightSchedule),
   retireCoordinatorThread: Schema.optionalKey(ThreadId),
   discoverProjectMain: Schema.optionalKey(

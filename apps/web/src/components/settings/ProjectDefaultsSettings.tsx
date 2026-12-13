@@ -267,6 +267,68 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
     />
   );
 
+  const roleRows =
+    !isProjectScope &&
+    (
+      [
+        ["orchestratorModel", gt`Orchestrator`],
+        ["coderModel", gt`Coding and tests`],
+        ["reviewerModel", gt`Code review`],
+        ["tracerModel", gt`Tracing and investigation`],
+      ] as const
+    ).map(([key, title]) => {
+      const value = settings[key];
+      const entry = entries.find((candidate) => candidate.instanceId === value.instanceId);
+      const mixed = targets.some(
+        (candidate) => JSON.stringify(candidate.settings[key]) !== JSON.stringify(value),
+      );
+      const save = (next: ModelSelection) => updateSettings({ [key]: next });
+      return (
+        <SettingsRow
+          key={key}
+          serverScoped
+          settingKeys={[key]}
+          mixed={mixed}
+          title={title}
+          control={
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              <ProviderModelPicker
+                environmentId={representative?.environmentId ?? null}
+                activeInstanceId={value.instanceId}
+                model={value.model}
+                lockedProvider={null}
+                instanceEntries={entries}
+                modelOptionsByInstance={getCustomModelOptionsByInstance(
+                  settings,
+                  providers,
+                  value.instanceId,
+                  value.model,
+                )}
+                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                triggerAriaLabel={title}
+                {...(mixed ? { triggerLabel: gt`Mixed` } : {})}
+                getModelDisabledReason={modelDisabledReason}
+                onInstanceModelChange={(id, model) =>
+                  save(pickModelSelection(mixed ? null : value, id, model))
+                }
+              />
+              {entry && !mixed && (
+                <TraitsPicker
+                  provider={entry.driverKind}
+                  models={entry.models}
+                  model={value.model}
+                  modelOptions={value.options ?? []}
+                  triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                  onModelOptionsChange={(options) =>
+                    save(createModelSelection(value.instanceId, value.model, options))
+                  }
+                />
+              )}
+            </div>
+          }
+        />
+      );
+    });
   const fallbackRow = !isProjectScope ? (
     <SettingsRow
       serverScoped
@@ -357,12 +419,14 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
         <>
           {modelRow}
           {fallbackRow}
+          {roleRows}
           {workspaceRow}
         </>
       ) : category === "general" ? (
         <>
           {modelRow}
           {fallbackRow}
+          {roleRows}
           <SettingsRow
             serverScoped
             settingKeys={["defaultRuntimeMode"]}
