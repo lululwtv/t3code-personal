@@ -14,7 +14,7 @@ const shared = {
   ],
 };
 
-const ItemId = Schema.String.annotate({ description: "The work item's `id` from `t3_work_list`." });
+const ItemId = Schema.String.annotate({ description: "id from t3_work_list" });
 
 const WorkItemView = Schema.Struct({
   id: Schema.String,
@@ -39,7 +39,7 @@ const Dependency = Schema.Union([
 export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("t3_work_list", {
     ...shared,
-    description: "List this thread's open owner work items, their state and what each waits on.",
+    description: "List this thread's open items, status and dependencies.",
     success: Schema.Struct({ open: Schema.Array(WorkItemView) }),
   })
     .annotate(Tool.Readonly, true)
@@ -49,14 +49,14 @@ export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("task_completed", {
     ...shared,
     description:
-      "Mark this thread's active work item done. `evidence` must quote output from this run's own tool, command or delegate results (merged PR head, passing check, fixture result). For read-only work with no such receipt, set `readOnly` and repeat the evidence verbatim in your final answer: the item completes only when that answer settles. The next ready item's held message is then delivered as its own turn after this one: `started` names it; finish this turn rather than starting it inline. This is the only way to move to a different item. Only the owning thread can call this.",
+      "Only the owner can complete its active item. Quote this run's tool, command or delegate output in evidence. Without a receipt for read-only work, set readOnly and repeat evidence verbatim in the final answer. Completion then waits for that answer. Only completion advances work. End this turn so the next ready item (started) gets its own turn.",
     parameters: Schema.Struct({
       itemId: ItemId,
       evidence: Schema.String.annotate({
-        description: "Text quoted from this run's receipts that proves the acceptance condition.",
+        description: "Quote proving acceptance.",
       }),
       readOnly: Schema.optional(Schema.Boolean).annotate({
-        description: "Read-only work: complete when this run's final answer contains `evidence`.",
+        description: "Read-only completion via final answer.",
       }),
     }),
     success: Transition,
@@ -67,7 +67,7 @@ export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("task_blocked", {
     ...shared,
     description:
-      "Park this thread's active work item on one exact dependency: a delegate `taskId`, an approval `requestId`, or the `url` of a pull request this thread is watching (it waits for the watched head's checks to finish or the pull request to end). The matching event resumes it; no other item starts until it completes.",
+      "Pause the active item until its delegate or approval resolves, or its watched PR head finishes checks or the PR closes. No other item starts until this one completes.",
     parameters: Schema.Struct({ itemId: ItemId, dependency: Dependency }),
     success: Transition,
   })
