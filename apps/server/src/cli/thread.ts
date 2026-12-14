@@ -1094,14 +1094,23 @@ const threadSendCommand = Command.make("send", {
   thread: threadArgument,
   message: messageArgument,
   outputSchema: outputSchemaFlag,
+  stack: Flag.Boolean("stack").pipe(
+    Flag.withDescription("Let a busy turn take this follow-up when it can do so in order."),
+    Flag.withDefault(false),
+  ),
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted.",
+    "Send a message to a thread. Busy threads queue it by default. Use --stack to try live delivery.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
+      if (flags.stack && (flags.wait || Option.isSome(flags.outputSchema))) {
+        return yield* new ThreadUsageError({
+          detail: "--stack cannot be combined with --wait or --output-schema.",
+        });
+      }
       const threadId = yield* decodeThreadId(flags.thread);
       const message = yield* readMessageArgument(flags.message);
       const output = yield* readOutputSchema(flags.outputSchema);
@@ -1112,7 +1121,7 @@ const threadSendCommand = Command.make("send", {
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
           const sent = yield* tools.call(
             "t3_thread_send",
-            { threadId, message, mode: "queue", ...output },
+            { threadId, message, mode: flags.stack ? "stack" : "queue", ...output },
             OrchestratorMcpThreadSendResult,
           );
           if (flags.wait) {

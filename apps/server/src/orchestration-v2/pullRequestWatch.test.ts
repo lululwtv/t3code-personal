@@ -9,6 +9,7 @@ import {
   PULL_REQUEST_WATCH_WAKE_LIMIT,
   evaluatePullRequestWatch as evaluate,
   pullRequestWatchMessage,
+  terminalPullRequestHead,
 } from "./pullRequestWatch.ts";
 
 // These cases read the head once or at one moment, so the no-checks notice never comes due.
@@ -916,5 +917,37 @@ describe("evaluatePullRequestWatch", () => {
       anHourLater(watch({ awaitingBaseline: "all" }), detail({ checks: [] })).flat(),
       ["no-checks"],
     );
+  });
+});
+
+describe("terminalPullRequestHead", () => {
+  const read = (overrides: Partial<Detail> & { state?: "open" | "merged" | "closed" }) =>
+    ({ state: "open", ...detail(overrides) }) as Parameters<typeof terminalPullRequestHead>[0];
+
+  it("proves nothing while a check is pending, even after another one failed", () => {
+    assert.isNull(terminalPullRequestHead(read({})));
+    assert.isNull(
+      terminalPullRequestHead(
+        read({ checks: [check("lint", "failure"), check("test", "pending")] }),
+      ),
+    );
+    assert.isNull(terminalPullRequestHead(read({ checks: [] })));
+  });
+
+  it("proves nothing when the fresh read names no head", () => {
+    assert.isNull(
+      terminalPullRequestHead(read({ headSha: undefined, checks: [check("lint", "success")] })),
+    );
+    assert.isNull(terminalPullRequestHead(read({ headSha: undefined, state: "merged" })));
+  });
+
+  it("names the read's own head once every check finished or the pull request ended", () => {
+    assert.strictEqual(
+      terminalPullRequestHead(
+        read({ checks: [check("lint", "failure"), check("test", "success")] }),
+      ),
+      "aaaaaaaaaa",
+    );
+    assert.strictEqual(terminalPullRequestHead(read({ state: "merged" })), "aaaaaaaaaa");
   });
 });

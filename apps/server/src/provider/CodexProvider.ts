@@ -480,7 +480,7 @@ function appendCustomCodexModels(
   return providerModelsFromSettings(models, customModels, fallbackCapabilities);
 }
 
-function parseCodexSkillsListResponse(
+export function parseCodexSkillsListResponse(
   response: CodexSchema.V2SkillsListResponse,
   cwd: string,
 ): ReadonlyArray<ServerProviderSkill> {

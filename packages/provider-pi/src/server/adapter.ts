@@ -781,6 +781,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         turn: ActivePiTurn,
         messageId: MessageId,
         status: "pending" | "completed" | "cancelled",
+        atPromptStart = false,
       ) =>
         emit({
           type: "steer.updated",
@@ -789,6 +790,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           runId: turn.turnInput.runId,
           messageId,
           status,
+          ...(atPromptStart ? { atPromptStart: true } : {}),
         });
 
       const updateProviderSession =
@@ -2392,7 +2394,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             const readSteer = role === "user" ? turn?.unreadSteers.shift() : undefined;
             if (turn !== null && readSteer !== undefined) {
-              yield* emitSteerStatus(turn, readSteer, "completed");
+              yield* emitSteerStatus(turn, readSteer, "completed", true);
             }
             return;
           }
@@ -2736,13 +2738,14 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 (pending) => pending.providerTurnId === responseTurn.providerTurn.id,
               );
             if (event["success"] === true) {
-              if (
-                pendingPrompt?.messageId !== undefined &&
-                responseTurn !== null &&
-                recordString(recordField(event, "data"), "disposition") === "queued"
-              ) {
-                responseTurn.unreadSteers.push(pendingPrompt.messageId);
-                yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "pending");
+              if (pendingPrompt?.messageId !== undefined && responseTurn !== null) {
+                const disposition = recordString(recordField(event, "data"), "disposition");
+                if (disposition === "queued") {
+                  responseTurn.unreadSteers.push(pendingPrompt.messageId);
+                  yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "pending");
+                } else if (disposition === "started" && pendingPrompt.kind === "steer") {
+                  yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "completed", true);
+                }
               }
               // Consumed input may emit no agent_settled; probe idle behind preceding native events.
               if (

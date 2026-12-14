@@ -35,6 +35,7 @@ const User = Schema.Struct({
 export type JiraUser = typeof User.Type;
 
 const Status = Schema.Struct({
+  id: Schema.optional(Schema.String),
   name: Schema.String,
   statusCategory: Schema.optional(Schema.NullOr(Schema.Struct({ key: Schema.String }))),
 });
@@ -58,6 +59,7 @@ const History = Schema.Struct({
 export type JiraHistory = typeof History.Type;
 
 const IssueProject = Schema.Struct({
+  id: Schema.optional(Schema.String),
   key: Schema.String,
   projectTypeKey: Schema.optional(Schema.String),
 });
@@ -207,6 +209,10 @@ export class JiraApi extends Context.Service<
       key: string,
       names: ReadonlyArray<string>,
     ) => Effect.Effect<Readonly<Record<string, boolean>>, IssueTrackerError>;
+    /** The project's stable id behind its renameable, reusable key. */
+    readonly project: (
+      key: string,
+    ) => Effect.Effect<{ readonly id: string; readonly key: string }, IssueTrackerError>;
     readonly issueTypes: (
       project: string,
     ) => Effect.Effect<
@@ -440,6 +446,12 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  const project: JiraApi["Service"]["project"] = (key) =>
+    send("project", Schema.Struct({ id: Schema.String, key: Schema.String }), {
+      method: "GET",
+      path: `/rest/api/3/project/${encodeURIComponent(key)}`,
+    });
+
   const issueTypes: JiraApi["Service"]["issueTypes"] = (project) =>
     send(
       "issueTypes",
@@ -554,6 +566,7 @@ export const make = Effect.gen(function* () {
     getIssue,
     getComments,
     permissions,
+    project,
     issueTypes,
     createIssue,
     updateIssue,

@@ -132,6 +132,7 @@ import {
   getUploadedAttachments,
   refreshExpiredAttachmentUploads,
   readAttachmentUpload,
+  forgetAcceptedAttachmentUpload,
   releaseDraftAttachments,
   retryAttachmentUpload,
   startAttachmentUpload,
@@ -222,6 +223,7 @@ type UsageLimitsPanel = ReturnType<typeof useUsageLimitsPanel>;
 type TimelineFollow = ReturnType<typeof useTimelineFollow>;
 
 interface ComposerSendInput {
+  readonly openOwnerQueue?: () => void;
   readonly workspaceMissing?: boolean;
   readonly environmentId: EnvironmentId;
   readonly routeThreadKey: string;
@@ -304,6 +306,7 @@ interface ComposerSendInput {
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
   readonly setKeepFullHistory: (threadKey: string, keep: boolean) => void;
   readonly anchorNewTurn: TimelineFollow["anchorNewTurn"];
+  readonly clearNewTurnAnchor: TimelineFollow["clearNewTurnAnchor"];
   readonly acknowledgeActiveThreadWoke: () => void;
   /** Resolves true once the side chat started and got the message. */
   readonly onSideChat?: ((message: SideChatMessage | undefined) => Promise<boolean>) | undefined;
@@ -329,6 +332,7 @@ interface ComposerSendInput {
  */
 export function useComposerSend(input: ComposerSendInput) {
   const {
+    openOwnerQueue,
     environmentId,
     routeThreadKey,
     currentRouteThreadKeyRef,
@@ -398,6 +402,7 @@ export function useComposerSend(input: ComposerSendInput) {
     setThreadError,
     setKeepFullHistory,
     anchorNewTurn,
+    clearNewTurnAnchor,
     acknowledgeActiveThreadWoke,
     onSideChat,
     sideChatDisabledReason,
@@ -1708,6 +1713,40 @@ export function useComposerSend(input: ComposerSendInput) {
       const startResult = await startPromise;
       if (startResult._tag === "Failure") {
         failure = startResult;
+      } else if (
+        "ownerWorkDisposition" in startResult.value &&
+        startResult.value.ownerWorkDisposition !== undefined
+      ) {
+        setOptimisticUserMessages((messages) =>
+          messages.filter((message) => message.id !== messageIdForSend),
+        );
+        optimisticBlobPreviews.release(optimisticMessage);
+        clearNewTurnAnchor(
+          scopedThreadKey(scopeThreadRef(activeThread.environmentId, threadIdForSend)),
+          messageIdForSend,
+        );
+        if (turnUsesAttachmentUploads) {
+          for (const attachment of composerAttachmentsSnapshot) {
+            forgetAcceptedAttachmentUpload(attachment.id);
+          }
+        }
+        toastManager.add({
+          type: "info",
+          title:
+            startResult.value.ownerWorkDisposition === "held"
+              ? m(msg("Message held in the work queue"))
+              : startResult.value.ownerWorkDisposition === "stalled"
+                ? m(msg("Message saved. The current work item has no active run."))
+                : m(msg("This work item is closed")),
+          ...(openOwnerQueue === undefined
+            ? {}
+            : {
+                actionProps: {
+                  children: m(msg("View work queue")),
+                  onClick: openOwnerQueue,
+                },
+              }),
+        });
       } else {
         turnStartSucceeded = true;
         if (isSkillReloadCommand(trimmed)) {

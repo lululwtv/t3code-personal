@@ -477,6 +477,8 @@ export const IssueAssigneeCandidate = Schema.Struct({
   ...IssueActor.fields,
   /** How the tracker addresses this person on a write, which is not always the login. */
   id: TrimmedNonEmptyString,
+  /** The person's stable account id, when the tracker reports one; it survives a rename. */
+  accountId: Schema.optional(TrimmedNonEmptyString),
 });
 export type IssueAssigneeCandidate = typeof IssueAssigneeCandidate.Type;
 
@@ -488,6 +490,8 @@ export const IssueCandidates = Schema.Struct({
   assigneeSearch: Schema.optional(Schema.Boolean),
   /** The tracker has more than were read, so somebody missing is not necessarily ineligible. */
   truncated: Schema.Boolean,
+  /** The scope's stable identity (repository node id, Linear team id, Jira project id), when known. */
+  scopeId: Schema.optional(Schema.String),
 });
 export type IssueCandidates = typeof IssueCandidates.Type;
 

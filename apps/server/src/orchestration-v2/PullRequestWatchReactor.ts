@@ -44,6 +44,7 @@ import {
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as OwnerWorkLoop from "./OwnerWorkLoop.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 import {
@@ -51,6 +52,7 @@ import {
   evaluatePullRequestWatch,
   PULL_REQUEST_WATCH_NO_CHECKS_MS,
   pullRequestWatchEndMessage,
+  terminalPullRequestHead,
   pullRequestWatchMessage,
 } from "./pullRequestWatch.ts";
 
@@ -123,6 +125,8 @@ interface HeldWake {
   readonly endedWatch?: ThreadPullRequestWatch;
   readonly wake: Wake;
   readonly reason?: WatchEndReason;
+  /** The exact head this wake found terminal; owner work blocked on it wakes once it is sent. */
+  readonly settledHead?: string;
 }
 
 const watchKey = ({ thread, watch }: WatchTarget) => `${thread.id} ${watch.startedAt}`;
@@ -249,6 +253,12 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const random = yield* SecureRandom.SecureRandom;
+  const ownerWork = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+  /** Wakes owner work parked on this exact pull request head, from the reactor's own read. */
+  const settled = (target: WatchTarget, headSha: string | null | undefined) =>
+    Option.isNone(ownerWork) || headSha == null
+      ? Effect.void
+      : ownerWork.value.pullRequestSettled({ url: target.link.url, headSha });
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
 
@@ -482,6 +492,7 @@ export const make = Effect.gen(function* () {
     record(item.target, item.next, item.wake, item.endedWatch).pipe(
       Effect.tap(() => woke(item.target)),
       Effect.tap(() => (item.reason === undefined ? Effect.void : ended(item.target, item.reason))),
+      Effect.tap(() => settled(item.target, item.settledHead)),
       Effect.catchCause((cause) => {
         lastReads.delete(item.groupKey);
         return logFailure("pull request watch update failed", {
@@ -529,6 +540,7 @@ export const make = Effect.gen(function* () {
       (item) =>
         woke(item.target).pipe(
           Effect.andThen(item.reason === undefined ? Effect.void : ended(item.target, item.reason)),
+          Effect.andThen(settled(item.target, item.settledHead)),
         ),
       { discard: true },
     );
@@ -561,11 +573,18 @@ export const make = Effect.gen(function* () {
     groupKey: string,
     target: WatchTarget,
     detail: Pick<PullRequestDetail, "state" | "baseBranch" | "mergeCommitSha" | "mergedBy">,
+    /** The fresh read's own head when it is terminal; a snapshot alone names none. */
+    headSha?: string | null,
   ) => {
     const reason = detail.state === "merged" ? "merged" : "closed";
+    const settledHead = headSha ?? undefined;
     return endedByAgent(target)
-      ? record(target, null).pipe(Effect.tap(() => ended(target, reason)))
+      ? record(target, null).pipe(
+          Effect.tap(() => ended(target, reason)),
+          Effect.tap(() => settled(target, settledHead)),
+        )
       : hold({
+          ...(settledHead === undefined ? {} : { settledHead }),
           groupKey,
           target,
           next: null,
@@ -708,7 +727,9 @@ export const make = Effect.gen(function* () {
     }
     if (detail.state !== "open") {
       lastReads.delete(group.key);
-      return yield* eachTarget(group, (target) => finished(group.key, target, detail));
+      return yield* eachTarget(group, (target) =>
+        finished(group.key, target, detail, terminalPullRequestHead(detail)),
+      );
     }
 
     // A failed comments read leaves remarks incomplete, so the next pass reads them again;
@@ -749,6 +770,9 @@ export const make = Effect.gen(function* () {
       status: fingerprint?.status ?? null,
       remarks: fingerprint?.remarks ?? null,
     });
+    // Owner work waits on the fresh read's own head reaching a terminal state, never on a
+    // notification label or a head carried over from an earlier read.
+    const terminal = terminalPullRequestHead(detail);
     yield* eachTarget(group, (target) => {
       const report = evaluatePullRequestWatch(target.watch, detail, remarks, now);
       if (report.changes.length > 0) {
@@ -762,6 +786,7 @@ export const make = Effect.gen(function* () {
           }),
           includesRemarks: report.changes.some((change) => change.kind === "remarks"),
         };
+        const settledHead = terminal === null ? {} : { settledHead: terminal };
         // An ending watch keeps what this pass saw, so watching again starts from it.
         return hold(
           report.exhausted
@@ -772,11 +797,14 @@ export const make = Effect.gen(function* () {
                 endedWatch: report.next,
                 wake,
                 reason: "comment-limit",
+                ...settledHead,
               }
-            : { groupKey: group.key, target, next: report.next, wake },
+            : { groupKey: group.key, target, next: report.next, wake, ...settledHead },
         );
       }
-      return watchesEqual(report.next, target.watch) ? Effect.void : record(target, report.next);
+      return (
+        watchesEqual(report.next, target.watch) ? Effect.void : record(target, report.next)
+      ).pipe(Effect.andThen(settled(target, terminal)));
     });
   });
 

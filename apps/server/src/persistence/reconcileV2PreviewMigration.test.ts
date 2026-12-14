@@ -112,6 +112,12 @@ describe("V2 preview upgrade", () => {
         [131, "WorkflowRunResultPreviews"],
         [132, "DropCommandReceiptSequenceIndex"],
         [133, "StripStoredToolOutputImageBytes"],
+        [134, "ScheduledTaskOvernightDeferral"],
+        [135, "OwnerWork"],
+        [136, "TaskTickets"],
+        [137, "TaskTicketStarts"],
+        [138, "OwnerWorkTimestamps"],
+        [139, "LearnedReplyPreferences"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

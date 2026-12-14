@@ -17,10 +17,12 @@ const DETAIL_RESPONSE = JSON.stringify({
   data: {
     viewer: { login: "julius" },
     repository: {
+      id: "R_web",
       viewerPermission: "TRIAGE",
       planningStatuses: null,
       issue: {
         __typename: "Issue",
+        id: "I_42",
         viewerCanSetStatus: true,
         status: null,
         number: 42,
@@ -71,7 +73,7 @@ const DETAIL_RESPONSE = JSON.stringify({
         },
         assignees: {
           pageInfo: { hasNextPage: false, endCursor: null },
-          nodes: [{ login: "theo", name: null, avatarUrl: "https://avatars/julius" }],
+          nodes: [{ id: "U_theo", login: "theo", name: null, avatarUrl: "https://avatars/julius" }],
         },
         labels: {
           pageInfo: { hasNextPage: true, endCursor: "labels-next" },
@@ -149,7 +151,7 @@ const decodeVariables = Schema.decodeUnknownSync(
   ),
 );
 
-function transport(httpClient: HttpClient.HttpClient) {
+function transport(httpClient: HttpClient.HttpClient, appToken?: string) {
   return GitHubRest.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
@@ -164,10 +166,11 @@ function transport(httpClient: HttpClient.HttpClient) {
               source: "gh" as const,
               fingerprint: "test",
             }),
+          fingerprint: (_host, token) => Effect.succeed(`fp-${token}`),
         }),
         Layer.mock(GitHubAppSignIn.GitHubAppSignIn)({
-          enabled: false,
-          token: () => Effect.succeedNone,
+          enabled: appToken !== undefined,
+          token: () => (appToken === undefined ? Effect.succeedNone : Effect.succeedSome(appToken)),
           invalidate: () => Effect.void,
         }),
         Layer.succeed(HttpClient.HttpClient, httpClient),
@@ -800,6 +803,316 @@ body:
     }),
   );
 
+  it.effect("creates by stable repository, assignee and label ids, never by login", () =>
+    Effect.gen(function* () {
+      const graphqlCalls: Array<{ query: string; variables: Record<string, unknown> }> = [];
+      const restCalls: string[] = [];
+      // The login "theo" now belongs to someone else; only node ids reach the mutation.
+      let applied = { assignees: ["U_theo"], labels: ["LA_p1"] };
+      const http = HttpClient.make((request) => {
+        if (request.body._tag !== "Uint8Array") return Effect.die("Expected a JSON request.");
+        const text = new TextDecoder().decode(request.body.body);
+        if (!request.url.endsWith("/graphql")) {
+          restCalls.push(request.url);
+          return Effect.die("REST must not be used for a create by id.");
+        }
+        const { query, variables } = decodeVariables(text);
+        graphqlCalls.push({ query, variables });
+        const data = query.includes("query RepositoryLabelIds")
+          ? {
+              node: {
+                __typename: "Repository",
+                id: "R_web",
+                labels: {
+                  pageInfo: { hasNextPage: false },
+                  nodes: [
+                    { id: "LA_p1", name: "priority:p1" },
+                    { id: "LA_bug", name: "bug" },
+                  ],
+                },
+              },
+            }
+          : {
+              createIssue: {
+                issue: {
+                  number: 7,
+                  url: "https://github.com/acme/web/issues/7",
+                  repository: { id: "R_web" },
+                  assignees: { nodes: applied.assignees.map((id) => ({ id })) },
+                  labels: { nodes: applied.labels.map((id) => ({ id })) },
+                },
+              },
+            };
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify({ data }), {
+              headers: { "content-type": "application/json" },
+            }),
+          ),
+        );
+      });
+      const api = yield* GitHubIssueTracker.make.pipe(Effect.provide(transport(http)));
+      const input = {
+        cwd: "/w",
+        host: "github.com",
+        scope: "acme/web",
+        title: "Task",
+        body: "Body",
+        labels: ["priority:p1"],
+        assignees: ["theo"],
+        scopeId: "R_web",
+        assigneeIds: ["U_theo"],
+      };
+      expect(yield* api.create(input)).toEqual({
+        key: "7",
+        displayKey: "#7",
+        url: "https://github.com/acme/web/issues/7",
+      });
+      const mutation = graphqlCalls.find((call) =>
+        call.query.includes("mutation CreateIssueByIds"),
+      );
+      expect(mutation?.variables).toEqual({
+        repositoryId: "R_web",
+        title: "Task",
+        body: "Body",
+        assigneeIds: ["U_theo"],
+        labelIds: ["LA_p1"],
+      });
+      expect(JSON.stringify(mutation?.variables)).not.toContain('"theo"');
+      expect(restCalls).toEqual([]);
+
+      // GitHub dropped the assignee (no triage access, or a different account): fail closed.
+      applied = { assignees: [], labels: ["LA_p1"] };
+      expect(yield* Effect.flip(api.create(input))).toMatchObject({
+        operation: "create",
+        reason: "failed",
+      });
+
+      // A label missing from the repository is refused before any mutation.
+      graphqlCalls.length = 0;
+      expect(yield* Effect.flip(api.create({ ...input, labels: ["priority:p0"] }))).toMatchObject({
+        operation: "create",
+        reason: "failed",
+      });
+      expect(graphqlCalls.some((call) => call.query.includes("mutation"))).toBe(false);
+
+      // Stable repository id without an id per assignee never falls back to logins.
+      graphqlCalls.length = 0;
+      expect(yield* Effect.flip(api.create({ ...input, assigneeIds: [] }))).toMatchObject({
+        operation: "create",
+        reason: "failed",
+      });
+      expect(graphqlCalls).toEqual([]);
+      expect(restCalls).toEqual([]);
+    }),
+  );
+
+  it.effect("sends a create by id once, under one credential, despite a partial error", () =>
+    Effect.gen(function* () {
+      const sent: Array<{ operation: string; authorization: string }> = [];
+      const http = HttpClient.make((request) => {
+        if (request.body._tag !== "Uint8Array") return Effect.die("Expected a JSON request.");
+        const { query } = decodeVariables(new TextDecoder().decode(request.body.body));
+        const authorization = request.headers["authorization"] ?? "";
+        const isMutation = query.includes("mutation CreateIssueByIds");
+        sent.push({ operation: isMutation ? "create" : "labels", authorization });
+        const body = isMutation
+          ? {
+              // GitHub created the issue but withheld a nested field from this credential.
+              data: {
+                createIssue: {
+                  issue: {
+                    number: 7,
+                    url: "https://github.com/acme/web/issues/7",
+                    repository: { id: "R_web" },
+                    assignees: { nodes: [{ id: "U_theo" }] },
+                    labels: null,
+                  },
+                },
+              },
+              errors: [
+                { type: "FORBIDDEN", path: ["createIssue", "issue", "labels"], message: "no" },
+                { type: "NOT_FOUND", path: ["createIssue", "issue", "labels"], message: "no" },
+              ],
+            }
+          : authorization.includes("app-token")
+            ? {
+                data: { node: null },
+                errors: [{ type: "NOT_FOUND", path: ["node"], message: "x" }],
+              }
+            : {
+                data: {
+                  node: {
+                    __typename: "Repository",
+                    id: "R_web",
+                    labels: {
+                      pageInfo: { hasNextPage: false },
+                      nodes: [{ id: "LA_p1", name: "priority:p1" }],
+                    },
+                  },
+                },
+              };
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }),
+          ),
+        );
+      });
+      const api = yield* GitHubIssueTracker.make.pipe(Effect.provide(transport(http, "app-token")));
+      const failure = yield* Effect.flip(
+        api.create({
+          cwd: "/w",
+          host: "github.com",
+          scope: "acme/web",
+          title: "Task",
+          body: "Body",
+          labels: ["priority:p1"],
+          assignees: ["theo"],
+          scopeId: "R_web",
+          assigneeIds: ["U_theo"],
+        }),
+      );
+      expect(failure).toMatchObject({ operation: "create" });
+      // Reads keep the app-to-user fallback; the mutation is never replayed.
+      expect(sent.filter((call) => call.operation === "labels").length).toBe(2);
+      const creates = sent.filter((call) => call.operation === "create");
+      expect(creates).toHaveLength(1);
+      expect(creates[0]?.authorization).toContain("test-token");
+    }),
+  );
+
+  it.effect("closes an exact issue by its node id under one credential, or not at all", () =>
+    Effect.gen(function* () {
+      const sent: Array<{ operation: string; variables: unknown; authorization: string }> = [];
+      let identity = { repositoryId: "R_web", issueId: "I_42", body: "filed t3tabc" };
+      let statuses: unknown = null;
+      let partial = false;
+      const http = HttpClient.make((request) => {
+        if (request.body._tag !== "Uint8Array") return Effect.die("Expected a JSON request.");
+        const { query, variables } = decodeVariables(new TextDecoder().decode(request.body.body));
+        const operation = query.match(/(?:query|mutation)\s+(\w+)/)?.[1] ?? "";
+        const authorization = request.headers["authorization"] ?? "";
+        sent.push({ operation, variables, authorization });
+        const issue = { id: "I_42", state: "OPEN" };
+        const body =
+          operation === "IssueNodeId"
+            ? { data: { repository: { issue: { ...issue, stateReason: null } } } }
+            : operation === "IssueWriteIdentity"
+              ? {
+                  data: {
+                    repository: {
+                      id: identity.repositoryId,
+                      issue: { id: identity.issueId, body: identity.body },
+                    },
+                  },
+                }
+              : operation === "IssueStatuses"
+                ? statuses === null
+                  ? NO_STATUSES
+                  : { data: { repository: statuses } }
+                : partial
+                  ? {
+                      data: {
+                        [operation === "SetIssueStatus" ? "setIssueStatus" : "closeIssue"]: null,
+                      },
+                      errors: [{ type: "NOT_FOUND", path: ["closeIssue"], message: "no" }],
+                    }
+                  : operation === "CloseIssueById"
+                    ? { data: { closeIssue: { issue: { id: "I_42", state: "CLOSED" } } } }
+                    : operation === "ReopenIssueById"
+                      ? { data: { reopenIssue: { issue } } }
+                      : { data: { setIssueStatus: { clientMutationId: null } } };
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }),
+          ),
+        );
+      });
+      const api = yield* GitHubIssueTracker.make.pipe(Effect.provide(transport(http, "app-token")));
+      const target = { cwd: "/w", host: "github.com", scope: "acme/web", key: "42" };
+      const expected = { issueId: "I_42", scopeId: "R_web", marker: "t3tabc" };
+      const mutations = () =>
+        sent.filter((call) =>
+          ["CloseIssueById", "ReopenIssueById", "SetIssueStatus"].includes(call.operation),
+        );
+
+      // A mismatch on the issue, the repository or the marker writes nothing.
+      for (const changed of [
+        { ...identity, issueId: "I_other" },
+        { ...identity, repositoryId: "R_recreated" },
+        { ...identity, body: "marker gone" },
+      ]) {
+        identity = changed;
+        yield* Effect.flip(api.setState({ ...target, state: "Completed", expected }));
+      }
+      expect(mutations()).toHaveLength(0);
+      identity = { repositoryId: "R_web", issueId: "I_42", body: "filed t3tabc" };
+
+      // Without planning statuses, the exact close goes to the verified node id, never REST.
+      yield* api.setState({ ...target, state: "Completed", expected });
+      expect(mutations().map(({ operation, variables }) => [operation, variables])).toEqual([
+        ["CloseIssueById", { issueId: "I_42", stateReason: "COMPLETED" }],
+      ]);
+      expect(sent.some((call) => call.operation === "")).toBe(false);
+
+      // A partial answer is not replayed under another credential.
+      partial = true;
+      sent.length = 0;
+      yield* Effect.flip(api.setState({ ...target, state: "Completed", expected }));
+      expect(mutations()).toHaveLength(1);
+      expect(mutations()[0]?.authorization).toContain("test-token");
+
+      // With planning statuses, the exact move is pinned too: one send, never replayed.
+      const done = {
+        id: "IS_3",
+        name: "Done",
+        category: { key: "completed", state: "CLOSED", stateReason: "COMPLETED" },
+      };
+      statuses = {
+        planningStatuses: { nodes: [done] },
+        issue: { viewerCanSetStatus: true, status: null },
+      };
+      sent.length = 0;
+      yield* Effect.flip(api.setState({ ...target, state: "Done", expected }));
+      expect(mutations().map(({ operation, variables }) => [operation, variables])).toEqual([
+        ["SetIssueStatus", { issueId: "I_42", statusId: "IS_3" }],
+      ]);
+      expect(mutations()[0]?.authorization).toContain("test-token");
+    }),
+  );
+
+  it.effect("offers assignees by login with their stable node id", () =>
+    Effect.gen(function* () {
+      const api = yield* tracker(() => {}, {
+        id: "R_web",
+        labels: { pageInfo: { hasNextPage: false }, nodes: [] },
+        assignableUsers: {
+          pageInfo: { hasNextPage: false },
+          nodes: [{ id: "U_theo", login: "theo", name: "Theo", avatarUrl: "https://avatars/theo" }],
+        },
+      });
+      const candidates = yield* api.listCandidates!({
+        cwd: "/w",
+        host: "github.com",
+        scope: "acme/web",
+      });
+      expect(candidates.assignees).toEqual([
+        {
+          login: "theo",
+          name: "Theo",
+          avatarUrl: "https://avatars/theo",
+          id: "theo",
+          accountId: "U_theo",
+        },
+      ]);
+      // The repository's node id, which a renamed or recreated repository does not keep.
+      expect(candidates.scopeId).toBe("R_web");
+    }),
+  );
+
   it.effect("maps a detail read to the neutral issue shape", () =>
     Effect.gen(function* () {
       const seen: unknown[] = [];
@@ -859,6 +1172,8 @@ body:
           comment: true,
         },
         commentsCursor: "Y3Vyc29y",
+        // Node ids, never logins: a login can be renamed and claimed by someone else.
+        identity: { scopeId: "R_web", assigneeIds: ["U_theo"] },
       });
       // The viewer is left out of `actors` and shown as "You"; an empty group is dropped.
       expect(issue.comments[0]?.reactions).toEqual([

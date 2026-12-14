@@ -67,10 +67,14 @@ import * as SpeechSynthesisStreams from "./speech/synthesisStreams.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
+import * as TaskTicketLifecycle from "./issue/TaskTicketLifecycle.ts";
+import * as TaskTicketOwnerWork from "./issue/TaskTicketOwnerWork.ts";
+import * as OwnerWorkStore from "./orchestration-v2/OwnerWorkStore.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
 import * as IssueTrackerRegistry from "./issue/IssueTrackerRegistry.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
+import * as TaskTicketPersistence from "./persistence/TaskTickets.ts";
 import * as PullRequestFilesViewed from "./persistence/PullRequestFilesViewed.ts";
 import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
@@ -494,6 +498,14 @@ const layerIssueService = Layer.merge(IssueService.layer, IssueTrackerConnection
   Layer.provide(Layer.merge(IssueTrackerRegistry.layer, IssueTrackerBindings.layer)),
 );
 
+// Server-owned task start/completion → tracker ticket. Inert until T3CODE_TASK_TICKET_BINDINGS
+// binds a project.
+const layerTaskTicketLifecycle = TaskTicketLifecycle.layer.pipe(
+  Layer.provide(
+    Layer.merge(TaskTicketLifecycle.layerSettingsFromConfig, TaskTicketPersistence.layer),
+  ),
+);
+
 // One instance serves MCP link calls and refreshes snapshots on thread events.
 const layerThreadIssueService = ThreadIssueService.layer;
 
@@ -676,6 +688,8 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(layerServerSettings),
+  // Owner work proves a pull request wait with its own fresh read.
+  Layer.provide(layerPullRequestService.pipe(Layer.provide(RuntimeLayer.layerProjectService))),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
@@ -706,6 +720,18 @@ const layerOrchestrationApplication = Layer.merge(
 const layerThreadSettlementWorker = Layer.effectDiscard(
   ThreadSettlementService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProjectionStoreV2.layer));
+
+// Explicitly ticketed owner work → tracker tickets; inert until a project is bound.
+const layerTaskTicketOwnerWork = TaskTicketOwnerWork.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerTaskTicketLifecycle.pipe(Layer.provide(layerIssueService)),
+      TaskTicketPersistence.layer,
+      OwnerWorkStore.layer,
+      ProjectionStoreV2.layer,
+    ),
+  ),
+);
 
 const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
@@ -766,6 +792,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
+  layerTaskTicketOwnerWork,
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   DatabaseStorage.layer.pipe(
@@ -1004,6 +1031,7 @@ const layerMakeRoutes = Layer.mergeAll(
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
   Layer.provide(layerPullRequestService),
   Layer.provide(layerThreadIssueService),
+  Layer.provide(layerTaskTicketLifecycle),
   Layer.provide(layerIssueService),
   // The same activity instance RunExecutionService reports to, by layer memoization.
   Layer.provide(

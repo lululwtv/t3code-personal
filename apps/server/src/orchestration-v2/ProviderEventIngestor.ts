@@ -653,6 +653,8 @@ export const layer: Layer.Layer<
               ];
             }
             case "steer.updated": {
+              const delivered =
+                input.event.status === "completed" && input.event.atPromptStart === true;
               const item = yield* projections.getTurnItem({
                 threadId: input.event.threadId,
                 itemId: idAllocator.derive.userTurnItem({ messageId: input.event.messageId }),
@@ -660,7 +662,8 @@ export const layer: Layer.Layer<
               if (
                 item?.type !== "user_message" ||
                 item.runId !== input.event.runId ||
-                item.status === input.event.status ||
+                (item.status === input.event.status &&
+                  (!delivered || item.steerDelivered === true)) ||
                 (item.status !== "pending" && item.status !== "completed")
               ) {
                 return [];
@@ -672,6 +675,7 @@ export const layer: Layer.Layer<
                   threadId: item.threadId,
                   payload: {
                     ...item,
+                    ...(delivered ? { steerDelivered: true as const } : {}),
                     status: input.event.status,
                     completedAt: input.event.status === "pending" ? null : occurredAt,
                     updatedAt: occurredAt,

@@ -47,6 +47,7 @@ import {
   IssueTrackerError,
   isStandaloneIssueTracker,
   type IssueInvolvementFilter,
+  type IssueScopeTarget,
   type IssueTrackerApi,
   type StandaloneIssueTrackerApi,
   type TrackerIssueDetail,
@@ -219,6 +220,18 @@ export class IssueService extends Context.Service<
       projectId: ProjectId,
       select?: { readonly key?: string | undefined; readonly scope?: string | undefined },
     ) => Effect.Effect<IssueScopeRef & { readonly host: string }, IssueError>;
+    /**
+     * The project's tracker binding that exactly matches `select`, bound to the account that
+     * binding reads with, for server-owned writes such as task tickets. No match, or more than one,
+     * fails: a destination is never guessed.
+     */
+    readonly projectTracker: (
+      projectId: ProjectId,
+      select: { readonly tracker: string; readonly host: string; readonly scope: string },
+    ) => Effect.Effect<
+      { readonly api: IssueTrackerApi; readonly target: IssueScopeTarget },
+      IssueError
+    >;
     /**
      * Resolve through a matching project, preferring `preferredProjectId`; other scopes are read-only.
      * A standalone link with no project bound to its tracker resolves through `preferredProjectId`,
@@ -872,6 +885,25 @@ const make = Effect.gen(function* () {
     return { projectId, tracker: own.tracker, host: own.host, scope: own.scope };
   });
 
+  const projectTracker: IssueService["Service"]["projectTracker"] = Effect.fn(
+    "IssueService.projectTracker",
+  )(function* (projectId, select) {
+    const matches = (yield* listProjects({ projectId })).supported.filter(
+      (candidate) =>
+        candidate.tracker === select.tracker &&
+        candidate.host === select.host.trim() &&
+        candidate.scope === select.scope.trim(),
+    );
+    const own = matches.length === 1 ? matches[0] : undefined;
+    if (own === undefined) {
+      return yield* new IssueUnavailableError({ reason: "tracker-unsupported" });
+    }
+    return {
+      api: own.api,
+      target: { cwd: own.project.workspaceRoot, host: own.host, scope: own.scope },
+    };
+  });
+
   /** A host whose hostname does not name it, such as GitHub Enterprise Server, is vouched for by a project on it. */
   const parseOnProjectHost = (value: string) => {
     const url = parseUrl(value);
@@ -1046,6 +1078,7 @@ const make = Effect.gen(function* () {
     setState: interactive(traced("setState", setState)),
     react: interactive(traced("react", react)),
     projectScope,
+    projectTracker,
     resolveUrl,
   });
 });

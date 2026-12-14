@@ -108,6 +108,7 @@ import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { ReplyPreference } from "./LearnedReplyPreference.ts";
 import type * as Statement from "effect/sql/Statement";
 
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
@@ -873,6 +874,7 @@ export interface ProjectionStoreV2Shape {
     > & {
       readonly hasConversation: boolean;
       readonly routableSubagents: ReadonlyArray<ProjectionRoutableSubagent>;
+      readonly replyPreference?: ReplyPreference;
     },
     ProjectionStoreV2Error
   >;
@@ -2983,6 +2985,37 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ),
                 )}
             `;
+              if (event.payload.status === "completed") {
+                yield* sql`
+                  INSERT INTO learned_reply_preferences (
+                    project_id, preference, thread_id, run_id, message_id, message_at, message_ordinal
+                  )
+                  SELECT thread.project_id, json_extract(message.payload_json, '$.learnedReplyPreference.value'),
+                         message.thread_id, message.run_id, message.message_id,
+                         json_extract(message.payload_json, '$.learnedReplyPreference.submittedAt') AS submitted_at,
+                         COALESCE(item.ordinal, 0)
+                  FROM orchestration_v2_projection_messages AS message
+                  LEFT JOIN orchestration_v2_projection_turn_items AS item
+                    ON item.thread_id = message.thread_id AND item.run_id = message.run_id
+                   AND json_extract(item.payload_json, '$.messageId') = message.message_id
+                   AND item.type = 'user_message'
+                  JOIN orchestration_v2_projection_threads AS thread
+                    ON thread.thread_id = message.thread_id
+                  WHERE message.run_id = ${event.payload.id} AND message.thread_id = ${event.threadId}
+                    AND (message.message_id = ${event.payload.userMessageId}
+                      OR (item.status = 'completed' AND json_extract(item.payload_json, '$.steerDelivered') = 1))
+                    AND json_extract(message.payload_json, '$.learnedReplyPreference') IS NOT NULL
+                  ORDER BY submitted_at DESC, item.ordinal DESC, message.message_id DESC
+                  LIMIT 1
+                  ON CONFLICT(project_id) DO UPDATE SET
+                    preference = excluded.preference, thread_id = excluded.thread_id,
+                    run_id = excluded.run_id, message_id = excluded.message_id,
+                    message_at = excluded.message_at, message_ordinal = excluded.message_ordinal
+                  WHERE (excluded.message_at, excluded.thread_id, excluded.message_ordinal, excluded.message_id)
+                      > (learned_reply_preferences.message_at, learned_reply_preferences.thread_id,
+                         learned_reply_preferences.message_ordinal, learned_reply_preferences.message_id)
+                `;
+              }
               break;
             }
             case "run.background-work-cancelled": {
@@ -6675,7 +6708,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       OR json_array_length(payload_json, '$.attachments') > 0)
               ) AS present
             `;
+            const preferences = yield* sql<{ preference: ReplyPreference }>`
+              SELECT preference FROM learned_reply_preferences WHERE project_id = ${thread.projectId}
+            `;
             return {
+              ...(preferences[0] === undefined
+                ? {}
+                : { replyPreference: preferences[0].preference }),
               hasConversation:
                 conversation[0]?.present === 1 ||
                 inheritsForkConversation({ thread, contextTransfers, contextHandoffs }),

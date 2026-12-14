@@ -660,6 +660,12 @@ export function getUploadedAttachments(input: {
   return attachments;
 }
 
+/** The server owns an accepted upload. Drop its local record without deleting the file. */
+export function forgetAcceptedAttachmentUpload(attachmentId: string): void {
+  cancelAttachmentUpload(attachmentId);
+  clearUploadState(attachmentId);
+}
+
 /** In-memory queue releases miss uploads after reload; every draft discard must use this path. */
 export function releaseDraftAttachment(
   attachment: ComposerImageAttachment | ComposerFileAttachment,

@@ -376,6 +376,7 @@ export function toIssueCandidates(
 ) {
   const { labels, assignableUsers } = repository;
   return {
+    scopeId: repository.id,
     labels: (labels?.nodes ?? []).flatMap((label) =>
       label === null
         ? []
@@ -387,7 +388,13 @@ export function toIssueCandidates(
             },
           ],
     ),
-    assignees: toActors(assignableUsers.nodes).map((actor) => ({ ...actor, id: actor.login })),
+    // GitHub writes name people by login; the node id is what survives a rename.
+    assignees: (assignableUsers.nodes ?? []).flatMap((node) => {
+      const actor = toActor(node);
+      return actor === null || node === null
+        ? []
+        : [{ ...actor, id: actor.login, accountId: node.id }];
+    }),
     truncated:
       labels?.pageInfo.hasNextPage === true || assignableUsers.pageInfo.hasNextPage === true,
   };

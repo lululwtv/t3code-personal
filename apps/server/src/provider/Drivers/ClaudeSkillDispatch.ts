@@ -11,7 +11,7 @@ export function hasClaudeSkillMention(text: string): boolean {
   return !text.matchAll(SKILL_MENTION_PATTERN).next().done;
 }
 
-export type ClaudeSkillTarget = Pick<ServerProviderSkill, "path" | "userInvocationOnly">;
+export type ClaudeSkillTarget = Pick<ServerProviderSkill, "path" | "userInvocationOnly" | "scope">;
 
 export interface ClaudeSkillDispatch {
   /** The whole prompt with mentions as `/name`, or `undefined` when the mention opens it. */

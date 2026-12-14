@@ -44,6 +44,7 @@ const issue = (
   state: state("In Progress", "started"),
   // The detail query also asks for the team's workflow; a listing ignores it.
   team: {
+    id: `team_${identifier.split("-")[0]}`,
     key: identifier.split("-")[0],
     states: {
       nodes: [
@@ -366,6 +367,64 @@ describe("LinearIssueTracker", () => {
     }),
   );
 
+  it.effect("creates against the expected team id and member id, or not at all", () =>
+    Effect.gen(function* () {
+      const creates: Array<Record<string, unknown>> = [];
+      let teamId = "team_eng";
+      const { tracker } = fakeLinear({
+        T3Team: () => ({
+          teams: {
+            nodes: [
+              {
+                id: teamId,
+                key: "ENG",
+                name: "Engineering",
+                states: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+                labels: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+                members: {
+                  nodes: [user("user_theo", "theo")],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                templates: { nodes: [] },
+              },
+            ],
+          },
+          issueLabels: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+        }),
+        T3IssueCreate: (variables) => {
+          creates.push(variables);
+          return {
+            issueCreate: {
+              success: true,
+              issue: { identifier: "ENG-9", url: "https://linear.app/acme/issue/ENG-9" },
+            },
+          };
+        },
+      });
+      const api = yield* tracker;
+      const input = {
+        ...target,
+        title: "Task",
+        body: "Body",
+        labels: [],
+        assignees: ["theo"],
+        scopeId: "team_eng",
+        assigneeIds: ["user_theo"],
+      };
+      yield* api.create(input);
+      expect(creates[0]?.["input"]).toMatchObject({ teamId: "team_eng", assigneeId: "user_theo" });
+
+      // A member id the team does not hold is refused, never resolved by name.
+      const stranger = yield* Effect.flip(api.create({ ...input, assigneeIds: ["user_other"] }));
+      expect(stranger.operation).toBe("create");
+      // The key ENG now names another team: nothing is created there.
+      teamId = "team_new";
+      const moved = yield* Effect.flip(api.create(input));
+      expect(moved.detail).toContain("no longer the team");
+      expect(creates).toHaveLength(1);
+    }),
+  );
+
   it.effect("closes through the team's completed state, without a key or outside the team", () =>
     Effect.gen(function* () {
       const updates: Array<Record<string, unknown>> = [];
@@ -412,7 +471,7 @@ describe("LinearIssueTracker", () => {
           teams: {
             nodes: [
               {
-                id: "team_eng",
+                id: "team_ENG",
                 key: "ENG",
                 name: "Engineering",
                 states: {
@@ -452,6 +511,20 @@ describe("LinearIssueTracker", () => {
         { stateId: "st_canceled" },
         { stateId: "st_todo" },
       ]);
+      expect(updates.map((update) => update.id)).toEqual(["ENG-1", "ENG-1"]);
+      // An exact write refuses a mismatch without writing, and names the verified id otherwise.
+      const expected = { issueId: "iss_ENG-1", scopeId: "team_ENG" };
+      yield* Effect.flip(
+        live.setState({
+          ...target,
+          key: "ENG-1",
+          state: "Done",
+          expected: { ...expected, issueId: "iss_other" },
+        }),
+      );
+      expect(updates).toHaveLength(2);
+      yield* live.setState({ ...target, key: "ENG-1", state: "Done", expected });
+      expect(updates.at(-1)).toEqual({ id: "iss_ENG-1", input: { stateId: "st_done" } });
     }),
   );
 });

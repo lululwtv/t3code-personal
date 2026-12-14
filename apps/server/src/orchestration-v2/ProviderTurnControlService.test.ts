@@ -128,6 +128,8 @@ function makeProjection(input: {
 
 function layerProjectionStore(
   getProviderControlContext: ProjectionStore.ProjectionStoreV2["Service"]["getProviderControlContext"],
+  getThread: ProjectionStore.ProjectionStoreV2["Service"]["getThread"] = () =>
+    Effect.die("unused getThread"),
 ) {
   return Layer.succeed(
     ProjectionStore.ProjectionStoreV2,
@@ -153,7 +155,7 @@ function layerProjectionStore(
       getThreadTitles: () => Effect.die("unused getThreadTitles"),
       getThreadLinkMetadata: () => Effect.die("unused getThreadLinkMetadata"),
       findGuestShareThreadId: () => Effect.die("unused findGuestShareThreadId"),
-      getThread: () => Effect.die("unused getThread"),
+      getThread,
       findThread: () => Effect.die("unused findThread"),
       getSettlementCandidates: () => Effect.die("unused getSettlementCandidates"),
       getThreadsWithPullRequests: () => Effect.die("unused getThreadsWithPullRequests"),
@@ -416,27 +418,29 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
     const layerControl = ProviderTurnControlService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
-          layerProjectionStore(() =>
-            Effect.succeed({
-              providerThread,
-              providerTurn: projection.providerTurns[0],
-              attempt: projection.attempts[0],
-              message: {
-                id: MessageId.make("message:steer-app-context"),
-                text: "What did the app report?",
-                attachments: [],
-                createdBy: "agent",
-                creationSource: "mcp",
-                senderThreadId: ThreadId.make("thread:steer-sender"),
-              } as unknown as NonNullable<
-                ProjectionStore.ProjectionProviderControlContext["message"]
-              >,
-              run: {
-                id: RunId.make("run:steer-app-context"),
-                status: "running",
-                activeAttemptId: attemptId,
-              } as OrchestrationV2Run,
-            }),
+          layerProjectionStore(
+            () =>
+              Effect.succeed({
+                providerThread,
+                providerTurn: projection.providerTurns[0],
+                attempt: projection.attempts[0],
+                message: {
+                  id: MessageId.make("message:steer-app-context"),
+                  text: "What did the app report?",
+                  attachments: [],
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  senderThreadId: ThreadId.make("thread:steer-sender"),
+                } as unknown as NonNullable<
+                  ProjectionStore.ProjectionProviderControlContext["message"]
+                >,
+                run: {
+                  id: RunId.make("run:steer-app-context"),
+                  status: "running",
+                  activeAttemptId: attemptId,
+                } as OrchestrationV2Run,
+              }),
+            (id) => Effect.succeed({ ...projection.thread, id }),
           ),
           layerSessions(sessionId, runtime),
           Layer.mock(EventSink.EventSinkV2)({}),
@@ -468,6 +472,8 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
     }).pipe(Effect.provide(layerControl));
 
     assert.equal(steered.length, 1);
+    // A local sender keeps owner provenance; the adapter still loads skills only for user messages.
+    assert.equal(steered[0]!.ownerSkills, true);
     assert.equal(
       steered[0]!.message.text,
       '[T3 Code: the agent in T3 thread "thread:steer-sender" sent this message, not the user.]\n\nWhat did the app report?',
@@ -479,5 +485,114 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
         updatedAt: "2026-11-23T14:02:17.000Z",
       },
     ]);
+  }),
+);
+
+it.effect.each([
+  { case: "local owner", thread: {}, message: {}, owner: true },
+  { case: "guest share", thread: { guestShare: { id: "share" } }, message: {}, owner: false },
+  { case: "linked thread", thread: { linkOrigin: { id: "link" } }, message: {}, owner: false },
+  { case: "delegated thread", thread: { delegatedFrom: { id: "d" } }, message: {}, owner: false },
+  { case: "linked sender", thread: {}, message: { linkedSender: { id: "peer" } }, owner: false },
+  {
+    case: "shared ancestor",
+    thread: {
+      lineage: {
+        parentThreadId: "thread:steer-owner-parent",
+        relationshipToParent: "fork",
+        rootThreadId: "thread:steer-owner-parent",
+      },
+    },
+    message: {},
+    owner: false,
+  },
+] as const)("marks owner skills on a steer only for local ownership: $case", (input) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:steer-owner");
+    const sessionId = ProviderSessionId.make("provider-session:steer-owner");
+    const providerTurnId = ProviderTurnId.make("provider-turn:steer-owner");
+    const attemptId = RunAttemptId.make("run-attempt:steer-owner");
+    const providerThread = {
+      id: ProviderThreadId.make("provider-thread:steer-owner"),
+      driver,
+      providerInstanceId,
+      providerSessionId: sessionId,
+    } as OrchestrationV2ProviderThread;
+    const projection = makeProjection({ now, threadId, providerThread, providerTurnId, attemptId });
+    const steered: Array<ProviderAdapter.ProviderAdapterV2SteerInput> = [];
+    const runtime = {
+      instanceId: providerInstanceId,
+      driver,
+      providerSessionId: sessionId,
+      steerTurn: (steer: ProviderAdapter.ProviderAdapterV2SteerInput) =>
+        Effect.sync(() => void steered.push(steer)),
+    } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+    const threads = new Map<string, typeof projection.thread>([
+      [threadId, { ...projection.thread, ...input.thread } as typeof projection.thread],
+      [
+        "thread:steer-owner-parent",
+        {
+          ...projection.thread,
+          id: ThreadId.make("thread:steer-owner-parent"),
+          guestShare: { id: "share" },
+        } as unknown as typeof projection.thread,
+      ],
+    ]);
+    yield* Effect.gen(function* () {
+      const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+      yield* control.steer({
+        threadId,
+        providerSessionId: sessionId,
+        providerThreadId: providerThread.id,
+        providerTurnId,
+        messageId: MessageId.make("message:steer-owner"),
+      });
+    }).pipe(
+      Effect.provide(
+        ProviderTurnControlService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerProjectionStore(
+                () =>
+                  Effect.succeed({
+                    providerThread,
+                    providerTurn: projection.providerTurns[0],
+                    attempt: projection.attempts[0],
+                    message: {
+                      id: MessageId.make("message:steer-owner"),
+                      text: "Also check the tests.",
+                      attachments: [],
+                      createdBy: "user",
+                      creationSource: "web",
+                      ...input.message,
+                    } as unknown as NonNullable<
+                      ProjectionStore.ProjectionProviderControlContext["message"]
+                    >,
+                    run: {
+                      id: RunId.make("run:steer-owner"),
+                      status: "running",
+                      activeAttemptId: attemptId,
+                    } as OrchestrationV2Run,
+                  }),
+                (id) => {
+                  const thread = threads.get(id);
+                  return thread === undefined
+                    ? Effect.die("missing thread")
+                    : Effect.succeed(thread);
+                },
+              ),
+              layerSessions(sessionId, runtime),
+              Layer.mock(EventSink.EventSinkV2)({}),
+              Layer.mock(McpAppModelContext.McpAppModelContext)({
+                forThread: () => Effect.succeed([]),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+    assert.equal(steered.length, 1);
+    assert.equal(steered[0]!.ownerSkills, input.owner ? true : undefined);
   }),
 );

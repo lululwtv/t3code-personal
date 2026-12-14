@@ -3492,6 +3492,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly subagentModel?: string;
     readonly nativeSessionId?: string;
     readonly settings?: ClaudeSettings;
+    readonly autoInvokedSkills?: ReadonlyArray<string>;
     readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
     readonly freshQueueOnReopen?: boolean;
     readonly forkSession?: ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerShape["forkSession"];
@@ -3556,6 +3557,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
         instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
         settings: options?.settings ?? DEFAULT_CLAUDE_SETTINGS,
+        ...(options?.autoInvokedSkills === undefined
+          ? {}
+          : { autoInvokedSkills: options.autoInvokedSkills }),
         ...(options?.modelCatalog === undefined ? {} : { modelCatalog: options.modelCatalog }),
         ...(options?.runtimeHome ? { runtimeHome: options.runtimeHome } : {}),
         environment: options?.environment ?? {},
@@ -5620,6 +5624,371 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           : (content ?? []).map((block) => (block.type === "text" ? block.text : ""));
       assert.isFalse(blocks.some((text) => text.startsWith("/review")));
       assert.include(blocks.join("\n"), "$review the diff");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    {
+      text: "What is 2 + 2?",
+      createdBy: "user",
+      owner: true,
+      loaded: ["swe", "delegate"],
+      last: "What is 2 + 2?",
+    },
+    {
+      text: "$swe tidy this",
+      createdBy: "user",
+      owner: true,
+      loaded: ["delegate"],
+      last: "/swe tidy this",
+    },
+    { text: "/compact", createdBy: "user", owner: true, loaded: [], last: "/compact" },
+    {
+      text: "/home/me/a.ts is broken",
+      createdBy: "user",
+      owner: true,
+      loaded: ["swe", "delegate"],
+      last: "/home/me/a.ts is broken",
+    },
+    {
+      text: "/swe tidy this",
+      createdBy: "user",
+      owner: true,
+      loaded: ["delegate"],
+      last: "/swe tidy this",
+    },
+    {
+      text: "Continue the task.",
+      createdBy: "agent",
+      owner: true,
+      loaded: [],
+      last: "Continue the task.",
+    },
+    // A guest, shared, linked or delegated thread reaches the adapter without server-verified ownership.
+    {
+      text: "What is 2 + 2?",
+      createdBy: "user",
+      owner: false,
+      loaded: [],
+      last: "What is 2 + 2?",
+    },
+  ] as const)(
+    "attaches configured user skills once to prompts and steers: $text by $createdBy (owner $owner)",
+    ({ text, createdBy, owner, loaded, last }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-auto-skills-" });
+        for (const name of ["swe", "delegate", "other"]) {
+          const directory = path.join(homePath, "skills", name);
+          yield* fs.makeDirectory(directory, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(directory, "SKILL.md"),
+            `---\nname: ${name}\ndescription: synthetic\n---\nsynthetic body of ${name}\n`,
+          );
+        }
+        const harness = yield* makeWakeHarnessWithOptions({
+          settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath },
+          autoInvokedSkills: ["swe", "delegate", "missing"],
+        });
+        const turnInput = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("auto-skills"),
+          text,
+          attachments: [],
+          runtimePolicy: { ...CLAUDE_TEST_RUNTIME_POLICY, cwd: homePath },
+        });
+        const blocksOf = (index: number) => {
+          const content = harness.offeredMessages[index]?.message.content;
+          return Array.isArray(content)
+            ? content.map((block) => (block.type === "text" ? block.text : ""))
+            : [String(content)];
+        };
+        const assertSkills = (blocks: ReadonlyArray<string>, userText: string) => {
+          const all = blocks.join("\n");
+          for (const name of ["swe", "delegate", "missing", "other"]) {
+            const count = all.split(`synthetic body of ${name}`).length - 1;
+            assert.strictEqual(
+              count,
+              (loaded as ReadonlyArray<string>).includes(name) ? 1 : 0,
+              name,
+            );
+          }
+          assert.isTrue(blocks.at(-1)?.endsWith(userText), blocks.at(-1));
+        };
+        yield* harness.runtime.startTurn({
+          ...turnInput,
+          ...(owner ? { ownerSkills: true as const } : {}),
+          message: { ...turnInput.message, createdBy },
+        });
+        assert.strictEqual(harness.offeredMessages.length, 1);
+        assertSkills(blocksOf(0), last);
+        if (text.startsWith("/compact")) {
+          assert.strictEqual(harness.offeredMessages[0]?.message.content, "/compact");
+        }
+        if (text.startsWith("$") || text.startsWith("/")) return;
+
+        yield* harness.runtime.steerTurn({
+          threadId: harness.threadId,
+          runId: turnInput.runId,
+          providerThread: harness.providerThread,
+          providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeTurnId: "turn:auto-skills",
+          }),
+          ...(owner ? { ownerSkills: true as const } : {}),
+          message: {
+            createdBy,
+            creationSource: "web",
+            messageId: MessageId.make("steer-auto-skills"),
+            text: "Also check the tests.",
+            attachments: [],
+          },
+        });
+        assert.strictEqual(harness.offeredMessages.length, 2);
+        assertSkills(blocksOf(1), "Also check the tests.");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect.each([
+    {
+      name: "launch args",
+      launchArgs: "--disallowedTools Skill(swe)",
+      denials: [],
+      loaded: ["delegate"],
+    },
+    { name: "owner denials", launchArgs: "", denials: ["Skill(delegate)"], loaded: ["swe"] },
+    { name: "both", launchArgs: "--disallowed-tools Skill", denials: [], loaded: [] },
+    { name: "read-only tools", launchArgs: "", denials: [], loaded: [], readOnly: true },
+    { name: "settings file", launchArgs: "--settings {}", denials: [], loaded: [] },
+    {
+      name: "tools allowlist",
+      launchArgs: "--tools Read,Grep",
+      denials: [],
+      loaded: [],
+      tools: "Read,Grep",
+    },
+    // parseCliArgs forwards only "Read"; the positional Skill never reaches Claude.
+    {
+      name: "tools positional Skill",
+      launchArgs: "--tools Read Skill",
+      denials: [],
+      loaded: [],
+      tools: "Read",
+    },
+    {
+      name: "quoted tools with Skill",
+      launchArgs: '--tools "Read Skill"',
+      denials: [],
+      loaded: ["swe", "delegate"],
+      tools: "Read Skill",
+    },
+    {
+      name: "inline tools with Skill",
+      launchArgs: "--tools=Read,Skill",
+      denials: [],
+      loaded: ["swe", "delegate"],
+      tools: "Read,Skill",
+    },
+    {
+      name: "default tools",
+      launchArgs: "--tools default",
+      denials: [],
+      loaded: ["swe", "delegate"],
+      tools: "default",
+    },
+    { name: "bare tools", launchArgs: "--tools", denials: [], loaded: [], tools: null },
+    { name: "empty tools", launchArgs: '--tools ""', denials: [], loaded: [], tools: "" },
+    {
+      name: "unsupported tools expression",
+      launchArgs: "--tools 'Skill;Read'",
+      denials: [],
+      loaded: [],
+      tools: "Skill;Read",
+    },
+  ] as ReadonlyArray<{
+    name: string;
+    launchArgs: string;
+    denials: ReadonlyArray<string>;
+    loaded: ReadonlyArray<string>;
+    readOnly?: true;
+    tools?: string | null;
+  }>)(
+    "applies the effective tool policy and request tail to configured skills: $name",
+    ({ launchArgs, denials, loaded, readOnly, tools }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-auto-policy-" });
+        for (const name of ["swe", "delegate"]) {
+          const directory = path.join(homePath, "skills", name);
+          yield* fs.makeDirectory(directory, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(directory, "SKILL.md"),
+            `---\nname: ${name}\n---\nsynthetic body of ${name}\n`,
+          );
+        }
+        const harness = yield* makeWakeHarnessWithOptions({
+          settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath, launchArgs },
+          autoInvokedSkills: ["swe", "delegate"],
+        });
+        // Mentions in inline handoff history do not count as this request's.
+        const history = "Context handoff:\n[Historical user; user_message]\n$swe and $delegate";
+        const text = withInlineContext(history, "continue");
+        const turnInput = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("auto-policy"),
+          text,
+          attachments: [],
+          runtimePolicy: {
+            ...CLAUDE_TEST_RUNTIME_POLICY,
+            cwd: homePath,
+            ...(readOnly
+              ? {
+                  approvalPolicy: "never" as const,
+                  sandboxPolicy: {
+                    type: "readOnly" as const,
+                    access: { type: "fullAccess" as const },
+                    networkAccess: false,
+                  },
+                }
+              : {}),
+          },
+        });
+        yield* harness.runtime.startTurn({
+          ...turnInput,
+          inlineContextLength: text.length - "continue".length,
+          ownerSkills: true,
+          ...(denials.length === 0
+            ? {}
+            : { ownerInstructions: "Owner rules", claudeCustomHomeDisallowedTools: denials }),
+        });
+        // Steers follow the running query's policy too.
+        yield* harness.runtime.steerTurn({
+          threadId: harness.threadId,
+          runId: turnInput.runId,
+          providerThread: harness.providerThread,
+          providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeTurnId: "turn:auto-policy",
+          }),
+          ownerSkills: true,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("steer-auto-policy"),
+            text: "Also check the tests.",
+            attachments: [],
+          },
+        });
+        // The guard reads the same value the SDK launch forwards.
+        assert.strictEqual(harness.getOpenedOptions()?.extraArgs?.tools, tools);
+        assert.strictEqual(harness.offeredMessages.length, 2);
+        for (const index of [0, 1]) {
+          const content = harness.offeredMessages[index]?.message.content;
+          const all = Array.isArray(content)
+            ? content.map((block) => (block.type === "text" ? block.text : "")).join("\n")
+            : String(content);
+          for (const name of ["swe", "delegate"]) {
+            assert.strictEqual(
+              all.includes(`synthetic body of ${name}`),
+              loaded.includes(name),
+              `${name} in message ${index}`,
+            );
+          }
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect("loads only permitted installed user skills with bounded reads", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-auto-bounds-" });
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-auto-project-" });
+      const outside = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-auto-linked-" });
+      const body = (name: string) => `---\nname: ${name}\n---\nsynthetic body of ${name}\n`;
+      const write = Effect.fnUntraced(function* (directory: string, text: string) {
+        yield* fs.makeDirectory(directory, { recursive: true });
+        yield* fs.writeFileString(path.join(directory, "SKILL.md"), text);
+      });
+      for (const name of ["swe", "delegate", "uio", "denied", "barred"]) {
+        yield* write(path.join(homePath, "skills", name), body(name));
+      }
+      yield* write(path.join(homePath, "skills", "big"), `${body("big")}${"x".repeat(70 * 1024)}`);
+      // A SKILL.md that is a directory is not a regular file.
+      yield* fs.makeDirectory(path.join(homePath, "skills", "odd", "SKILL.md"), {
+        recursive: true,
+      });
+      // A linked skill folder is followed, as Claude's own discovery does.
+      yield* write(path.join(outside, "linked"), body("linked"));
+      yield* fs.symlink(path.join(outside, "linked"), path.join(homePath, "skills", "linked"));
+      // A project skill is the repository's, not the owner's.
+      yield* write(path.join(cwd, ".claude", "skills", "proj"), body("proj"));
+      yield* fs.writeFileString(
+        path.join(homePath, "settings.json"),
+        JSON.stringify({
+          skillOverrides: { delegate: "off", uio: "user-invocable-only" },
+          permissions: { deny: ["Skill(denied)", "Skill(barred:*)"] },
+        }),
+      );
+      const names = ["swe", "delegate", "uio", "denied", "barred", "big", "odd", "linked", "proj"];
+      const harness = yield* makeWakeHarnessWithOptions({
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath },
+        autoInvokedSkills: names,
+      });
+      const turnInput = makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("auto-bounds"),
+        text: "Work.",
+        attachments: [],
+        runtimePolicy: { ...CLAUDE_TEST_RUNTIME_POLICY, cwd },
+      });
+      yield* harness.runtime.startTurn({ ...turnInput, ownerSkills: true });
+      const content = harness.offeredMessages[0]?.message.content;
+      const all = Array.isArray(content)
+        ? content.map((block) => (block.type === "text" ? block.text : "")).join("\n")
+        : String(content);
+      for (const name of names) {
+        assert.strictEqual(
+          all.includes(`synthetic body of ${name}`),
+          name === "swe" || name === "linked",
+          name,
+        );
+      }
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

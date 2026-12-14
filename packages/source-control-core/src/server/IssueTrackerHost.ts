@@ -44,6 +44,7 @@ export function asIssueTrackerAccount(
     comment,
     update,
     setState,
+    transition,
     setReaction,
     listTemplates,
     listCandidates,
@@ -53,6 +54,7 @@ export function asIssueTrackerAccount(
   const wrapped: { readonly [K in keyof IssueTrackerApi]-?: IssueTrackerApi[K] | undefined } = {
     kind: api.kind,
     capabilities: api.capabilities,
+    verifiesExpected: api.verifiesExpected,
     getViewer: (input) => as(api.getViewer(input)),
     listIssues: (input) => as(api.listIssues(input)),
     getIssue: (input) => as(api.getIssue(input)),
@@ -62,6 +64,7 @@ export function asIssueTrackerAccount(
     comment: comment && ((input) => as(comment(input))),
     update: update && ((input) => as(update(input))),
     setState: setState && ((input) => as(setState(input))),
+    transition: transition && ((input) => as(transition(input))),
     setReaction: setReaction && ((input) => as(setReaction(input))),
     listTemplates: listTemplates && ((input) => as(listTemplates(input))),
     listCandidates: listCandidates && ((input) => as(listCandidates(input))),

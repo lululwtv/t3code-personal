@@ -2437,8 +2437,10 @@ effectIt.effect("passes owner instructions to local starts but excludes linked s
       const start = harness.startRootRun.mock.calls[0]?.[0];
       if (linked) {
         expect(start).not.toHaveProperty("ownerInstructions");
+        expect(start).not.toHaveProperty("ownerSkills");
       } else {
         expect(start).toHaveProperty("ownerInstructions", ownerInstructions);
+        expect(start).toHaveProperty("ownerSkills", true);
       }
     }
   }).pipe(Effect.provide(NodeServices.layer)),

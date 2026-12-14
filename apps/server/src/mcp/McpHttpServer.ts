@@ -81,6 +81,8 @@ import * as TerminalHandlers from "./toolkits/terminal/handlers.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
+import * as OwnerWorkHandlers from "./toolkits/ownerWork/handlers.ts";
+import { OwnerWorkToolkit } from "./toolkits/ownerWork/tools.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
@@ -1685,6 +1687,7 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  toolkitRegistration(OwnerWorkToolkit, OwnerWorkHandlers.layer),
 );
 
 const enabledWhenFallbackClient = {

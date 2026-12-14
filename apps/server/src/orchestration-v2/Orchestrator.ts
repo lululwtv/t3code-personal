@@ -97,6 +97,11 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
+  extractReplyPreference,
+  ReplyPreferenceReroute,
+  ReplyPreferenceSubmission,
+} from "./LearnedReplyPreference.ts";
+import {
   contextBoundaryOrdinal,
   isScheduledFreshRun,
   turnItemsSinceContextBoundary,
@@ -115,6 +120,7 @@ import {
   hasPendingBackgroundSubagent,
   pendingBackgroundTurnItems,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { OwnerWorkStack } from "./OwnerWorkStack.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -2069,6 +2075,49 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     <Event extends OrchestrationV2DomainEvent>(event: Omit<Event, "id">) =>
       Effect.gen(function* () {
         const withId = yield* makeEvent(command, event);
+        if (withId.type === "message.updated" && withId.payload.role === "user") {
+          const authCommandId = yield* ReplyPreferenceSubmission;
+          const isSubmission =
+            command.type === "queued-run.edit" ||
+            (command.type === "message.dispatch" &&
+              command.messageId === withId.payload.id &&
+              command.guestMessageId === undefined);
+          const isAuthorized =
+            isSubmission &&
+            authCommandId !== null &&
+            (command.commandId === authCommandId ||
+              command.commandId === `${authCommandId}:initial-message`) &&
+            withId.payload.createdBy === "user";
+          const value = extractReplyPreference(withId.payload);
+          let learnedReplyPreference = withId.payload.learnedReplyPreference;
+          if (isAuthorized && value !== null) {
+            learnedReplyPreference = { value, submittedAt: DateTime.formatIso(withId.occurredAt) };
+          } else if (
+            value !== null &&
+            (command.type === "queued-message.promote-to-steer" ||
+              (command.type === "message.dispatch" &&
+                command.commandId === (yield* ReplyPreferenceReroute)))
+          ) {
+            const previous = yield* projectionStore
+              .getMessagesById(withId.threadId, [withId.payload.id])
+              .pipe(mapDispatchError(command));
+            learnedReplyPreference = previous.get(withId.payload.id)?.learnedReplyPreference;
+          } else if (command.type === "queued-run.edit") {
+            learnedReplyPreference = undefined;
+          }
+          if (learnedReplyPreference !== withId.payload.learnedReplyPreference) {
+            const { learnedReplyPreference: _, ...payload } = withId.payload;
+            const accepted = {
+              ...withId,
+              payload:
+                learnedReplyPreference?.value === value
+                  ? { ...payload, learnedReplyPreference }
+                  : payload,
+            };
+            yield* Ref.update(events, (existing) => [...existing, accepted]);
+            return accepted;
+          }
+        }
         yield* Ref.update(events, (existing) => [...existing, withId]);
         return withId;
       });
@@ -4050,9 +4099,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         left.afterRunOrdinal - right.afterRunOrdinal || left.item.ordinal - right.item.ordinal,
     );
     for (const { run, message, steer, afterRunOrdinal } of placed) {
+      const commandId = CommandId.make(`command:unread-steer:${run.id}:${message.id}`);
       yield* dispatchWithReceiptEffect({
         type: "message.dispatch",
-        commandId: CommandId.make(`command:unread-steer:${run.id}:${message.id}`),
+        commandId,
         threadId,
         messageId: message.id,
         steerFollowUpOfRunId: run.id,
@@ -4076,6 +4126,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
         ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
       }).pipe(
+        Effect.provideService(ReplyPreferenceReroute, commandId),
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to requeue an unread steer", {
             threadId,
@@ -9292,7 +9343,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.stack === true &&
         activeRun !== undefined &&
         !projection.runs.some(
-          (run) => run.status === "queued" && !isAutomaticCompletionRun(projection, run),
+          (run) =>
+            run.status === "queued" &&
+            !isAutomaticCompletionRun(projection, run) &&
+            !(
+              command.createdBy === "agent" &&
+              (run.explicitQueue === true ||
+                (run.steerWhenReadyRunId === activeRun.id && run.steerWithoutRestart === true))
+            ),
         ) &&
         !projection.messages.some(
           (message) =>
@@ -9307,17 +9365,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const queuedEvents = yield* Ref.get(events);
         const promotionEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
         const promotionEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
-        const promoted = yield* dispatchQueuedMessagePromoteToSteer(
-          {
-            type: "queued-message.promote-to-steer",
-            commandId: command.commandId,
-            threadId: command.threadId,
-            queuedRunId: runId,
-            targetRunId: activeRun.id,
-          },
-          promotionEvents,
-          promotionEffects,
-          events,
+        const precedingSteers =
+          command.createdBy === "agent"
+            ? queuedRunsInDeliveryOrder(projection).filter(
+                (run) =>
+                  run.steerWhenReadyRunId === activeRun.id && run.steerWithoutRestart === true,
+              )
+            : [];
+        const promoted = yield* Effect.forEach(
+          [...precedingSteers.map((run) => run.id), runId],
+          (queuedRunId) =>
+            Effect.gen(function* () {
+              const visibleEvents = yield* Ref.make([
+                ...queuedEvents,
+                ...(yield* Ref.get(promotionEvents)),
+              ]);
+              yield* dispatchQueuedMessagePromoteToSteer(
+                {
+                  type: "queued-message.promote-to-steer",
+                  commandId:
+                    queuedRunId === runId
+                      ? command.commandId
+                      : CommandId.make(`${command.commandId}:stack:${queuedRunId}`),
+                  threadId: command.threadId,
+                  queuedRunId,
+                  targetRunId: activeRun.id,
+                },
+                promotionEvents,
+                promotionEffects,
+                visibleEvents,
+              );
+            }),
+          { discard: true },
         ).pipe(
           Effect.as(true),
           Effect.tapError(() =>
@@ -18608,6 +18687,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (Option.isSome(existingReceipt)) {
       return yield* replayCommandReceipt(command, existingReceipt.value);
+    }
+
+    const ownerStack = yield* OwnerWorkStack;
+    if (command.type === "message.dispatch" && ownerStack?.commandId === command.commandId) {
+      const shell = yield* projectionStore
+        .getThreadShell(command.threadId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      if (ownerStack.runId === null || shell?.activeRunId !== ownerStack.runId) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            "The active turn ended before this message could stack. Send it again to save it to the work queue.",
+        });
+      }
     }
 
     // Recheck under the lock; the user may have raised modes since sender preflight.

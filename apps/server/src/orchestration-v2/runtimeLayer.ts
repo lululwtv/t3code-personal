@@ -2,6 +2,9 @@ import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as GoalLoopWorker from "./GoalLoopWorker.ts";
+import * as OwnerWorkLoop from "./OwnerWorkLoop.ts";
+import * as OwnerWorkIngress from "./OwnerWorkIngress.ts";
+import * as OwnerWorkStore from "./OwnerWorkStore.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as Layer from "effect/Layer";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -176,6 +179,7 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       McpAppModelContext.layer,
+      OwnerWorkStore.layer,
       PreviewAgentActivity.layer,
       layerCheckpointServiceProvided,
       layerEventSink,
@@ -209,6 +213,7 @@ const layerProviderTurnControlServiceProvided = ProviderTurnControlService.layer
     Layer.mergeAll(
       layerEventSink,
       McpAppModelContext.layer,
+      OwnerWorkStore.layer,
       ProjectionStore.layer,
       layerProviderSessionManagerProvided,
     ),
@@ -465,6 +470,17 @@ export const layerProduction = Layer.mergeAll(
   layerFeedbackStoreProvided,
   GuestShareService.layer.pipe(
     Layer.provide(Layer.merge(layerOrchestratorProvided, layerCommandOutputHubProvided)),
+  ),
+  OwnerWorkLoop.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        OwnerWorkStore.layer,
+        OwnerWorkIngress.layerUserReplay.pipe(Layer.provide(layerThreadManagementProvided)),
+        ProjectionStore.layer,
+        layerThreadManagementProvided,
+        layerOrchestratorProvided,
+      ),
+    ),
   ),
   GoalLoopWorker.layer.pipe(
     Layer.provide(Layer.merge(ProjectionStore.layer, layerOrchestratorProvided)),

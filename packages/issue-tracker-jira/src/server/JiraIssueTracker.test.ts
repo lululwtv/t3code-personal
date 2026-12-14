@@ -359,6 +359,52 @@ describe("JiraIssueTracker", () => {
     }),
   );
 
+  it.effect("makes a configured move only on the expected issue in the expected project", () =>
+    Effect.gen(function* () {
+      let current = issue(
+        "ENG-7",
+        { project: { id: "10001", key: "ENG" }, description: { type: "doc", content: [] } },
+        { transitions: [{ id: "31", name: "Finish", to: { ...DONE, id: "10002" } }] },
+      );
+      const { tracker, requests } = fakeJira({
+        "GET /rest/api/3/issue/ENG-7": () => current,
+        "POST /rest/api/3/issue/ENG-7/transitions": () => undefined,
+        "POST /rest/api/3/issue/id_ENG-7/transitions": () => undefined,
+      });
+      const api = yield* tracker;
+      const move = { ...target, key: "ENG-7", transitionId: "31", toStateId: "10002" };
+      const expected = { issueId: "id_ENG-7", scopeId: "10001" };
+      // The key now names another issue: refused before any write.
+      current = { ...current, id: "id_other" };
+      const moved = yield* Effect.flip(api.transition!({ ...move, expected }));
+      expect(moved.detail).toContain("no longer the expected issue");
+      // The marker this server filed is gone from the body: refused too.
+      current = { ...current, id: "id_ENG-7" };
+      yield* Effect.flip(
+        api.transition!({ ...move, expected: { ...expected, marker: "t3ttabc" } }),
+      );
+      expect(requests.some((request) => request.method === "POST")).toBe(false);
+      yield* Effect.flip(
+        api.setState({
+          ...target,
+          key: "ENG-7",
+          state: "Finish",
+          expected: { ...expected, scopeId: "x" },
+        }),
+      );
+      expect(requests.some((request) => request.method === "POST")).toBe(false);
+      // The verified move is sent to the issue's stable id, never back through its key.
+      yield* api.transition!({ ...move, expected });
+      expect(requests.at(-1)?.path).toBe("/rest/api/3/issue/id_ENG-7/transitions");
+      expect(requests.at(-1)?.body).toEqual({ transition: { id: "31" } });
+      yield* api.setState({ ...target, key: "ENG-7", state: "Finish", expected });
+      expect(requests.at(-1)?.path).toBe("/rest/api/3/issue/id_ENG-7/transitions");
+      // A generic caller without an expectation keeps addressing the key.
+      yield* api.transition!(move);
+      expect(requests.at(-1)?.path).toBe("/rest/api/3/issue/ENG-7/transitions");
+    }),
+  );
+
   it.effect("files an issue as a Task with names turned into what Jira addresses", () =>
     Effect.gen(function* () {
       const { tracker, requests } = fakeJira({
@@ -399,6 +445,45 @@ describe("JiraIssueTracker", () => {
           assignee: { accountId: "acc_theo" },
         },
       });
+    }),
+  );
+
+  it.effect("files an exact create by project id and account id", () =>
+    Effect.gen(function* () {
+      const { tracker, requests } = fakeJira({
+        "GET /rest/api/3/issue/createmeta/10001/issuetypes": () => ({
+          issueTypes: [{ id: "3", name: "Task" }],
+        }),
+        "GET /rest/api/3/user/assignable/search": () => [THEO],
+        "POST /rest/api/3/issue": () => ({ id: "1", key: "ENG-9" }),
+      });
+      const api = yield* tracker;
+      const input = {
+        ...target,
+        title: "New",
+        body: "",
+        labels: [],
+        assignees: ["theo@acme.test"],
+        scopeId: "10001",
+        assigneeIds: ["acc_theo"],
+      };
+      yield* api.create(input);
+      const search = requests.find((request) => request.path.endsWith("/assignable/search"));
+      expect(search?.query.get("project")).toBe("10001");
+      expect(search?.query.get("accountId")).toBe("acc_theo");
+      expect(requests.at(-1)?.body).toEqual({
+        fields: {
+          project: { id: "10001" },
+          issuetype: { id: "3" },
+          summary: "New",
+          assignee: { accountId: "acc_theo" },
+        },
+      });
+      // An account the project cannot assign is refused rather than matched by name.
+      const before = requests.filter((request) => request.method === "POST").length;
+      const refused = yield* Effect.flip(api.create({ ...input, assigneeIds: ["acc_other"] }));
+      expect(refused.operation).toBe("create");
+      expect(requests.filter((request) => request.method === "POST")).toHaveLength(before);
     }),
   );
 

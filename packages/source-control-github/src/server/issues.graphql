@@ -48,12 +48,14 @@ query IssueSearch($q: String!, $cursor: String, $rows: Int!) {
 
 fragment IssueDetailFields on Issue {
   ...IssueRow
+  id
   assignees(first: 100) {
     pageInfo {
       hasNextPage
       endCursor
     }
     nodes {
+      id
       login
       name
       avatarUrl
@@ -241,6 +243,7 @@ query IssueDetail($owner: String!, $name: String!, $number: Int!) {
     login
   }
   repository(owner: $owner, name: $name) {
+    id
     viewerPermission
     issue(number: $number) {
       ...IssueDetailFields
@@ -295,6 +298,16 @@ query IssueNodeId($owner: String!, $name: String!, $number: Int!) {
   }
 }
 
+query IssueWriteIdentity($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    id
+    issue(number: $number) {
+      id
+      body
+    }
+  }
+}
+
 query IssueCommentScope($owner: String!, $name: String!, $number: Int!, $commentId: ID!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
@@ -312,6 +325,7 @@ query IssueCommentScope($owner: String!, $name: String!, $number: Int!, $comment
 
 query IssueCandidates($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
+    id
     labels(first: 100) {
       pageInfo {
         hasNextPage
@@ -327,6 +341,7 @@ query IssueCandidates($owner: String!, $name: String!) {
         hasNextPage
       }
       nodes {
+        id
         login
         name
         avatarUrl
@@ -405,6 +420,7 @@ query IssueCollections(
           endCursor
         }
         nodes {
+          id
           login
           name
           avatarUrl
@@ -485,6 +501,7 @@ query IssueDetailWithStatus($owner: String!, $name: String!, $number: Int!) {
     login
   }
   repository(owner: $owner, name: $name) {
+    id
     viewerPermission
     planningStatuses(first: 50) {
       nodes {
@@ -520,5 +537,76 @@ query IssueStatuses($owner: String!, $name: String!, $number: Int!) {
 mutation SetIssueStatus($issueId: ID!, $statusId: ID!) {
   setIssueStatus(input: { issueId: $issueId, statusId: $statusId }) {
     clientMutationId
+  }
+}
+
+query RepositoryLabelIds($repositoryId: ID!) {
+  node(id: $repositoryId) {
+    ... on Repository {
+      id
+      labels(first: 100) {
+        pageInfo {
+          hasNextPage
+        }
+        nodes {
+          id
+          name
+        }
+      }
+    }
+  }
+}
+
+mutation CreateIssueByIds(
+  $repositoryId: ID!
+  $title: String!
+  $body: String!
+  $assigneeIds: [ID!]!
+  $labelIds: [ID!]!
+) {
+  createIssue(
+    input: {
+      repositoryId: $repositoryId
+      title: $title
+      body: $body
+      assigneeIds: $assigneeIds
+      labelIds: $labelIds
+    }
+  ) {
+    issue {
+      number
+      url
+      repository {
+        id
+      }
+      assignees(first: 100) {
+        nodes {
+          id
+        }
+      }
+      labels(first: 100) {
+        nodes {
+          id
+        }
+      }
+    }
+  }
+}
+
+mutation CloseIssueById($issueId: ID!, $stateReason: IssueClosedStateReason) {
+  closeIssue(input: { issueId: $issueId, stateReason: $stateReason }) {
+    issue {
+      id
+      state
+    }
+  }
+}
+
+mutation ReopenIssueById($issueId: ID!) {
+  reopenIssue(input: { issueId: $issueId }) {
+    issue {
+      id
+      state
+    }
   }
 }

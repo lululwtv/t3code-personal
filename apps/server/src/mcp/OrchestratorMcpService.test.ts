@@ -76,6 +76,7 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as OwnerWorkLoop from "../orchestration-v2/OwnerWorkLoop.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -1576,6 +1577,132 @@ describe("OrchestratorMcpService provider resolution", () => {
         assert.deepEqual(yield* Ref.get(threadWaitBudgets), [scenario.budgetMs]);
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
     }),
+  );
+
+  it.effect.each([{ delivered: false }, { delivered: true }])(
+    "keeps a held owner-work wait to its requested timeout (delivered: $delivered)",
+    ({ delivered }) =>
+      Effect.gen(function* () {
+        const ownerThreadId = ThreadId.make("thread:mcp-held-owner");
+        const itemId = "work:thread:mcp-held-owner:message:b";
+        const heldRunId = RunId.make("run:mcp-held-b");
+        const runs = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+        const subscribed = yield* Deferred.make<void>();
+        const threadWaits = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        const projection = Effect.gen(function* () {
+          return {
+            thread: { id: ownerThreadId, projectId: "project:mcp-held" },
+            runs: yield* Ref.get(runs),
+            subagents: [],
+            nodes: [],
+            turnItems: [],
+            messages: [],
+          } as unknown as OrchestrationV2ThreadProjection;
+        });
+        const ownerWork = Layer.mock(OwnerWorkLoop.OwnerWorkLoop)({
+          list: () =>
+            Effect.succeed({
+              items: [{ id: itemId, status: "active", source: { messageId: "message:b" } }],
+              dispatches: [],
+            } as never),
+        });
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: () => projection,
+            getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+            getThreadEventSequence: () => Effect.succeed(0),
+            streamStoredEventsFrom: () =>
+              Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
+                Stream.drain,
+                Stream.concat(Stream.fromQueue(events)),
+              ),
+            waitForThread: (input) =>
+              Ref.update(threadWaits, (waits) => [...waits, input]).pipe(
+                Effect.as({ threadId: ownerThreadId, run: null, timedOut: true }),
+              ),
+          }),
+          ownerWork,
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([]),
+          }),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-held"),
+          requestNamespace: "provider-session:mcp-held",
+          thread: {
+            threadId: ownerThreadId,
+            providerSessionId: "provider-session:mcp-held",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const waiting = yield* service
+            .waitForThread(scope, {
+              threadId: ownerThreadId,
+              runId: RunId.make(`owner-work:${itemId}`),
+              timeoutMs: 5_000,
+            })
+            .pipe(Effect.forkChild);
+          yield* Effect.raceFirst(
+            Deferred.await(subscribed),
+            Fiber.await(waiting).pipe(
+              Effect.flatMap((exit) =>
+                Effect.die(`wait ended before subscribing: ${String(exit)}`),
+              ),
+            ),
+          );
+          if (!delivered) {
+            // Still held: no early timeout, and it settles exactly at the requested deadline.
+            yield* TestClock.adjust(Duration.millis(4_999));
+            assert.isUndefined(waiting.pollUnsafe());
+            yield* TestClock.adjust(Duration.millis(1));
+            const result = yield* Fiber.join(waiting);
+            assert.include(result, { status: "queued", timedOut: true });
+            assert.deepEqual(yield* Ref.get(threadWaits), []);
+            return;
+          }
+          // Delivered after 2 s: the handle maps to the real run with the remaining 3 s.
+          yield* TestClock.adjust(Duration.millis(2_000));
+          yield* Ref.set(runs, [
+            {
+              id: heldRunId,
+              threadId: ownerThreadId,
+              userMessageId: "message:b",
+              status: "running",
+            },
+          ]);
+          yield* Queue.offer(events, {
+            sequence: 1,
+            event: { type: "run.created", threadId: ownerThreadId, payload: { id: heldRunId } },
+          } as unknown as OrchestrationV2StoredEvent);
+          yield* Fiber.join(waiting);
+          assert.deepEqual(
+            (yield* Ref.get(threadWaits)).map((wait) => {
+              const { runId, timeoutMs } = wait as { runId: unknown; timeoutMs: unknown };
+              return { runId, timeoutMs };
+            }),
+            [{ runId: heldRunId, timeoutMs: 3_000 }],
+          );
+        }).pipe(
+          // The handler reads owner work from the calling context, as the MCP server provides it.
+          Effect.provide(
+            Layer.merge(layerOrchestratorService.pipe(Layer.provide(dependencies)), ownerWork),
+          ),
+        );
+      }),
   );
 
   it.effect.each([{ name: "ten-minute default", timeoutMs: undefined, budgetMs: 600_000 }])(

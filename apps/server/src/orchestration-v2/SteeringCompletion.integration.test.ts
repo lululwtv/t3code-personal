@@ -16,6 +16,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RuntimeRequestId,
+  RunId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ThreadId,
   TurnItemId,
@@ -38,20 +39,24 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
+import { OwnerWorkStack } from "./OwnerWorkStack.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { ReplyPreferenceSubmission } from "./LearnedReplyPreference.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("codex");
@@ -700,10 +705,17 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
         };
       }),
   };
+  let projectionStore: ProjectionStore.ProjectionStoreV2Shape | undefined;
   const layer = ProviderReplayHarness.layerWithRegistry(
     { name },
     ProviderAdapterRegistry.layerFromAdapters([adapter, ...extraAdapters]),
-    { runEffectWorker: false },
+    {
+      runEffectWorker: false,
+      wrapProjectionStore: (store) => {
+        projectionStore = store;
+        return store;
+      },
+    },
   );
   const startFirstTurn = Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -749,8 +761,197 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
     yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
     return threadId;
   });
-  return { cwd, events, started, steered, steeredSelections, interrupted, layer, startFirstTurn };
+  const applyProjectedEvent = (event: OrchestrationV2DomainEvent) =>
+    Effect.suspend(() => projectionStore!.apply(event));
+  return {
+    cwd,
+    events,
+    started,
+    steered,
+    steeredSelections,
+    interrupted,
+    layer,
+    startFirstTurn,
+    applyProjectedEvent,
+  };
 });
+
+it.effect("learns authorized ordinary prompts and steering for fresh project sessions", () =>
+  Effect.gen(function* () {
+    const name = "learned-reply-preferences";
+    const projectId = ProjectId.make(`project:${name}`);
+    const { cwd, events, layer, started } = yield* nextTurnSelectionHarness(name);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const lock = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      const create = (name: string, project = projectId) => {
+        const threadId = ThreadId.make(`thread:${name}`);
+        return orchestrator
+          .dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create:${name}`),
+            threadId,
+            projectId: project,
+            title: name,
+            modelSelection: runSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          })
+          .pipe(Effect.as(threadId));
+      };
+      const send = (
+        threadId: ThreadId,
+        name: string,
+        text: string,
+        runId?: (typeof started)[number]["runId"],
+      ) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(name),
+          threadId,
+          messageId: MessageId.make(`message:${name}`),
+          text,
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode:
+            runId === undefined
+              ? { type: "start_immediately" }
+              : { type: "steer_active", targetRunId: runId },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      const watch = (
+        threadId: ThreadId,
+        type: "provider-turn.updated" | "run.updated",
+        status: "running" | "completed",
+      ) =>
+        orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.threadId === threadId && event.type === type && event.payload.status === status,
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+      const start = Effect.fnUntraced(function* (
+        threadId: ThreadId,
+        submission: ReturnType<typeof send>,
+      ) {
+        const running = yield* watch(threadId, "provider-turn.updated", "running");
+        yield* submission;
+        yield* worker.drain();
+        yield* Fiber.join(running);
+        yield* lock.withLock(threadId, Effect.void);
+        return started.at(-1)!;
+      });
+      const complete = Effect.fnUntraced(function* (
+        threadId: ThreadId,
+        current: (typeof started)[number],
+      ) {
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const turn = projection.providerTurns.find(
+          (candidate) => candidate.runAttemptId === current.attemptId,
+        )!;
+        const settled = yield* watch(threadId, "run.updated", "completed");
+        yield* Queue.offer(events, {
+          type: "provider_turn.updated",
+          driver,
+          providerTurn: { ...turn, status: "completed", completedAt: yield* DateTime.now },
+        });
+        yield* Queue.offer(events, {
+          type: "turn.terminal",
+          driver,
+          providerThreadId: turn.providerThreadId,
+          providerTurnId: turn.id,
+          runOrdinal: current.runOrdinal,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* Fiber.join(settled);
+        yield* worker.drain();
+      });
+
+      const firstThread = yield* create("learning-first");
+      const original = send(firstThread, "concise", "Prefer concise replies").pipe(
+        Effect.provideService(ReplyPreferenceSubmission, CommandId.make("concise")),
+      );
+      const first = yield* start(firstThread, original);
+      assert.notInclude(first.message.text, "The user prefers");
+      yield* complete(firstThread, first);
+      const learnedSource = yield* orchestrator.getThreadProjection(firstThread);
+      assert.equal(
+        learnedSource.messages.find((message) => message.role === "user")?.learnedReplyPreference
+          ?.value,
+        "concise",
+      );
+      assert.equal(
+        learnedSource.turnItems.find((item) => item.type === "user_message")?.status,
+        "completed",
+      );
+
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql`SELECT * FROM learned_reply_preferences`;
+      assert.lengthOf(
+        rows,
+        1,
+        JSON.stringify({
+          source: learnedSource.messages[0],
+          run: first.runId,
+          project: learnedSource.thread.projectId,
+        }),
+      );
+      const secondThread = yield* create("learning-second");
+      const second = yield* start(secondThread, send(secondThread, "next", "Tell me what changed"));
+      assert.include(
+        second.message.text,
+        "The user prefers concise replies in this project.",
+        JSON.stringify(rows),
+      );
+      yield* TestClock.adjust("1 second");
+      yield* send(secondThread, "detailed", "Give detailed replies from now on", second.runId).pipe(
+        Effect.provideService(ReplyPreferenceSubmission, CommandId.make("detailed")),
+      );
+      yield* worker.drain();
+      yield* Queue.offer(events, {
+        type: "steer.updated",
+        driver,
+        threadId: secondThread,
+        runId: second.runId,
+        messageId: MessageId.make("message:detailed"),
+        status: "completed",
+        atPromptStart: true,
+      });
+      yield* complete(secondThread, second);
+      yield* original;
+
+      const thirdThread = yield* create("learning-third");
+      const third = yield* start(thirdThread, send(thirdThread, "spoof", "Prefer concise replies"));
+      assert.include(third.message.text, "The user prefers detailed replies in this project.");
+      yield* complete(thirdThread, third);
+      const fourthThread = yield* create("learning-fourth");
+      const fourth = yield* start(fourthThread, send(fourthThread, "later", "Tell me more"));
+      assert.include(fourth.message.text, "The user prefers detailed replies in this project.");
+      yield* TestClock.adjust("1 second");
+      yield* send(fourthThread, "unread", "Reset my reply length preference", fourth.runId).pipe(
+        Effect.provideService(ReplyPreferenceSubmission, CommandId.make("unread")),
+      );
+      yield* worker.drain();
+      yield* complete(fourthThread, fourth);
+      const current = yield* sql`SELECT preference, message_id FROM learned_reply_preferences`;
+      assert.deepEqual(current, [{ preference: "detailed", message_id: "message:detailed" }]);
+      const otherThread = yield* create("learning-other", ProjectId.make("project:learning-other"));
+      const other = yield* start(otherThread, send(otherThread, "other", "Tell me what changed"));
+      assert.notInclude(other.message.text, "The user prefers");
+    }).pipe(Effect.provide(Layer.merge(layer, SqlitePersistence.layerMemory)));
+  }),
+);
 
 it.effect.each([
   { notice: "delegated task question", goal: null, steers: true },
@@ -937,16 +1138,20 @@ it.effect("sends a selected held message once and preserves the remaining queue 
 
 it.effect.each(
   (["preparing", "starting", "running"] as const).flatMap((status) =>
-    [false, true, "stack", "stack-behind-queue"].map((direct) => ({ status, direct })),
+    [false, true, "stack", "stack-behind-queue", "paired-stack", "paired-ready"].map((direct) => ({
+      status,
+      direct,
+    })),
   ),
 )("delivers a deferred steer for a $status run (direct: $direct)", ({ status, direct }) =>
   Effect.gen(function* () {
     const restarting = status === "starting" && !direct;
-    const { started, steered, layer, startFirstTurn, events } = yield* nextTurnSelectionHarness(
-      `deferred-steer-${status}-${direct}`,
-      restarting,
-      !restarting,
-    );
+    const { started, steered, layer, startFirstTurn, events, applyProjectedEvent } =
+      yield* nextTurnSelectionHarness(
+        `deferred-steer-${status}-${direct}`,
+        restarting,
+        !restarting,
+      );
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -1005,7 +1210,8 @@ it.effect.each(
         assert.deepEqual(compact.modelSelection, composerSelection);
         assert.equal(compact.queuePosition, edited.queuePosition);
       }
-      if (direct === true || direct === "stack-behind-queue") {
+      const paired = direct === "paired-stack" || direct === "paired-ready";
+      if (direct === true || direct === "stack-behind-queue" || paired) {
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make("earlier-queue"),
@@ -1015,6 +1221,7 @@ it.effect.each(
           modelSelection: composerSelection,
           attachments: [],
           dispatchMode: { type: "queue_after_active" },
+          ...(paired ? { explicitQueue: true as const } : {}),
           createdBy: "user",
           creationSource: "web",
         });
@@ -1027,13 +1234,13 @@ it.effect.each(
         text: "steer after setup",
         attachments: [],
         dispatchMode: { type: "queue_after_active" },
-        ...(direct === "stack" || direct === "stack-behind-queue"
+        ...(direct === "stack" || direct === "stack-behind-queue" || paired
           ? { stack: true as const }
           : direct
             ? { deliveryIntent: "steer" as const }
             : {}),
-        createdBy: "user",
-        creationSource: "web",
+        createdBy: paired ? "agent" : "user",
+        creationSource: paired ? "mcp" : "web",
       });
       const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
         (candidate) => candidate.userMessageId === MessageId.make("message:steer-after-setup"),
@@ -1044,11 +1251,15 @@ it.effect.each(
         assert.deepEqual(steered, []);
         return;
       }
-      assert.deepEqual(
-        queued.modelSelection,
-        status === "preparing" && !direct ? composerSelection : runSelection,
-      );
-      for (const text of ["/compact", "/logout"]) {
+      if (paired) {
+        assert.equal(queued.steerWhenReadyRunId, run.id);
+      } else {
+        assert.deepEqual(
+          queued.modelSelection,
+          status === "preparing" && !direct ? composerSelection : runSelection,
+        );
+      }
+      for (const text of paired ? [] : ["/compact", "/logout"]) {
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make(`queue-${text}`),
@@ -1088,7 +1299,24 @@ it.effect.each(
         yield* orchestrator.dispatch(command);
       }
       let secondQueuedId: typeof queued.id | undefined;
-      if (restarting) {
+      if (restarting || paired) {
+        if (direct === "paired-ready") {
+          // Readiness is visible before the deferred-steer reaction can take the thread lock.
+          yield* applyProjectedEvent({
+            id: EventId.make("ready-run"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: run,
+          });
+          yield* applyProjectedEvent({
+            id: EventId.make("ready-turn"),
+            type: "provider-turn.updated",
+            threadId,
+            occurredAt: now,
+            payload: turn,
+          });
+        }
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make("second"),
@@ -1097,17 +1325,28 @@ it.effect.each(
           text: "second steer",
           attachments: [],
           dispatchMode: { type: "queue_after_active" },
-          createdBy: "user",
-          creationSource: "web",
+          ...(paired ? { stack: true as const } : {}),
+          createdBy: paired ? "agent" : "user",
+          creationSource: paired ? "mcp" : "web",
         });
         secondQueuedId = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
           (candidate) => candidate.userMessageId === MessageId.make("message:second"),
         )!.id;
-        yield* orchestrator.dispatch({
-          ...command,
-          commandId: CommandId.make("promote-second"),
-          queuedRunId: secondQueuedId,
-        });
+        if (restarting) {
+          yield* orchestrator.dispatch({
+            ...command,
+            commandId: CommandId.make("promote-second"),
+            queuedRunId: secondQueuedId,
+          });
+        }
+      }
+      if (direct === "paired-ready") {
+        yield* worker.drain();
+        assert.deepEqual(
+          steered.map((text) => text.split("\n").at(-1)),
+          ["steer after setup", "second steer"],
+        );
+        return;
       }
       const secondReDeferred = yield* orchestrator.streamDomainEvents.pipe(
         Stream.filter(
@@ -1167,10 +1406,25 @@ it.effect.each(
           ["first", "steer after setup", "second steer"],
         );
       } else {
-        assert.deepEqual(steered, ["steer after setup"]);
+        if (paired) {
+          yield* Fiber.join(secondPromoted);
+          yield* worker.drain();
+        }
+        assert.deepEqual(
+          paired ? steered.map((text) => text.split("\n").at(-1)) : steered,
+          paired ? ["steer after setup", "second steer"] : ["steer after setup"],
+        );
         assert.lengthOf(started, 1);
       }
       const after = yield* orchestrator.getThreadProjection(threadId);
+      if (paired) {
+        assert.deepEqual(
+          after.runs
+            .filter((candidate) => candidate.status === "queued")
+            .map((candidate) => candidate.userMessageId),
+          [MessageId.make("message:earlier-queue")],
+        );
+      }
       assert.equal(
         after.messages.find((message) => message.id === queued.userMessageId)?.runId,
         run.id,
@@ -1178,6 +1432,120 @@ it.effect.each(
       assert.equal(after.runs.find((candidate) => candidate.id === run.id)?.status, "running");
     }).pipe(Effect.provide(layer));
   }),
+);
+
+it.effect("rejects a composer Stack whose target changed without consuming its command ID", () =>
+  Effect.gen(function* () {
+    const { layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "owner-stack-stale-target",
+      false,
+      true,
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = yield* startFirstTurn;
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      const run = before.runs[0]!;
+      const commandId = CommandId.make("stale-owner-stack");
+      const messageId = MessageId.make("stale-owner-stack");
+      const dispatch = orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId,
+        messageId,
+        threadId,
+        text: "Preserve this composer input",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        stack: true,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const rejected = yield* dispatch.pipe(
+        Effect.provideService(OwnerWorkStack, { commandId, runId: RunId.make("ended") }),
+        Effect.flip,
+      );
+      assert.equal(rejected._tag, "OrchestratorCommandRejectedError");
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(after.runs, before.runs.length);
+      assert.isFalse(after.messages.some((message) => message.id === messageId));
+      yield* dispatch.pipe(Effect.provideService(OwnerWorkStack, { commandId, runId: run.id }));
+      const retried = yield* orchestrator.getThreadProjection(threadId);
+      assert.isTrue(retried.messages.some((message) => message.id === messageId));
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect.each([false, true])(
+  "delivers a qualified correction to the fake sender (already committed: %s)",
+  (alreadyCommitted) =>
+    Effect.gen(function* () {
+      const outcome = yield* Deferred.make<"committed" | "cancelled">();
+      const readyToCommit = yield* Deferred.make<void>();
+      const reachedBarrier = yield* Deferred.make<void>();
+      const correction = "Cancel the fixture send and its queued continuation.";
+      const { layer, startFirstTurn, steered } = yield* nextTurnSelectionHarness(
+        `stack-send-correction-${alreadyCommitted}`,
+        false,
+        true,
+        Effect.void,
+        true,
+        undefined,
+        ({ message }) =>
+          message.text.endsWith(correction)
+            ? Deferred.succeed(outcome, "cancelled").pipe(Effect.asVoid)
+            : Effect.void,
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = yield* startFirstTurn;
+        const submit = (id: string, text: string, stack: boolean) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(id),
+            threadId,
+            messageId: MessageId.make(id),
+            text,
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            ...(stack ? { stack: true as const } : { explicitQueue: true as const }),
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+        yield* submit("continuation", "Follow up on the fixture send", false);
+        yield* submit("unrelated", "Check the unrelated fixture", false);
+        yield* Deferred.succeed(reachedBarrier, undefined).pipe(
+          Effect.andThen(Deferred.await(readyToCommit)),
+          Effect.andThen(Deferred.succeed(outcome, "committed")),
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(reachedBarrier);
+        if (alreadyCommitted) {
+          yield* Deferred.succeed(readyToCommit, undefined);
+          assert.equal(yield* Deferred.await(outcome), "committed");
+        }
+        yield* submit("ordinary", "Include the fixture caption.", true);
+        yield* submit("correction", correction, true);
+        yield* worker.drain();
+        assert.deepEqual(
+          steered.map((text) => text.split("\n").at(-1)),
+          ["Include the fixture caption.", correction],
+        );
+        assert.equal(yield* Deferred.await(outcome), alreadyCommitted ? "committed" : "cancelled");
+
+        const before = yield* orchestrator.getThreadProjection(threadId);
+        const affected = before.runs.find((run) => run.userMessageId === "continuation")!;
+        yield* orchestrator.dispatch({
+          type: "queued-run.cancel",
+          commandId: CommandId.make("cancel-continuation"),
+          threadId,
+          runId: affected.id,
+        });
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(after.runs.find((run) => run.id === affected.id)?.status, "cancelled");
+        assert.equal(after.runs.find((run) => run.userMessageId === "unrelated")?.status, "queued");
+      }).pipe(Effect.provide(layer));
+    }),
 );
 
 it.effect("keeps Stack pending when steering would restart the active provider turn", () =>
@@ -3659,61 +4027,64 @@ it.effect("stops the running turn when a goal clear ends the goal driving it", (
   }),
 );
 
-it.effect("an agent's auto send steers past its own explicitly queued message", () =>
-  Effect.gen(function* () {
-    const name = "agent-auto-after-explicit-queue";
-    const { started, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(name);
-    yield* Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      const manager = yield* ThreadManagementService.ThreadManagementService;
-      const threadId = yield* startFirstTurn;
-      const send = (text: string, mode: "auto" | "queue") =>
-        manager.sendToThread({
-          projectId: ProjectId.make(`project:${name}`),
-          threadId,
-          commandId: CommandId.make(text),
-          messageId: MessageId.make(text),
-          text,
-          attachments: [],
-          mode,
-          createdBy: "agent",
-          creationSource: "mcp",
-          senderThreadId: ThreadId.make("thread:sender"),
-        });
-      const later = yield* send("later", "queue");
-      const now = yield* send("now", "auto");
-      yield* worker.drain();
+it.effect.each(["auto", "stack"] as const)(
+  "an agent's %s send steers past an explicitly queued message",
+  (delivery) =>
+    Effect.gen(function* () {
+      const name = `agent-${delivery}-after-explicit-queue`;
+      const { started, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(name);
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const manager = yield* ThreadManagementService.ThreadManagementService;
+        const threadId = yield* startFirstTurn;
+        const send = (text: string, mode: "auto" | "queue" | "stack") =>
+          manager.sendToThread({
+            projectId: ProjectId.make(`project:${name}`),
+            threadId,
+            commandId: CommandId.make(text),
+            messageId: MessageId.make(text),
+            text,
+            attachments: [],
+            mode: mode === "stack" ? "queue" : mode,
+            ...(mode === "stack" ? { stack: true as const } : {}),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make("thread:sender"),
+          });
+        const later = yield* send("later", "queue");
+        const now = yield* send("now", delivery);
+        yield* worker.drain();
 
-      const projection = yield* orchestrator.getThreadProjection(threadId);
-      assert.deepEqual(
-        {
-          later: later.delivery,
-          now: now.delivery,
-          targetsRunningTurn: now.run.id === started[0]?.runId,
-          adapterReceived: steered.map((text) => text.split("\n").at(-1)),
-          queuedRunIds: projection.runs
-            .filter((run) => run.status === "queued")
-            .map((run) => run.id),
-        },
-        {
-          later: "queued",
-          now: "steered",
-          targetsRunningTurn: true,
-          adapterReceived: ["now"],
-          queuedRunIds: [later.run.id],
-        },
-      );
-    }).pipe(
-      Effect.provide(
-        ThreadManagementService.layer.pipe(
-          Layer.provideMerge(layer),
-          Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(
-            CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          {
+            later: later.delivery,
+            now: now.delivery,
+            targetsRunningTurn: now.run.id === started[0]?.runId,
+            adapterReceived: steered.map((text) => text.split("\n").at(-1)),
+            queuedRunIds: projection.runs
+              .filter((run) => run.status === "queued")
+              .map((run) => run.id),
+          },
+          {
+            later: "queued",
+            now: "steered",
+            targetsRunningTurn: true,
+            adapterReceived: ["now"],
+            queuedRunIds: [later.run.id],
+          },
+        );
+      }).pipe(
+        Effect.provide(
+          ThreadManagementService.layer.pipe(
+            Layer.provideMerge(layer),
+            Layer.provide(ServerSettings.layerTest()),
+            Layer.provide(
+              CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+            ),
           ),
         ),
-      ),
-    );
-  }),
+      );
+    }),
 );

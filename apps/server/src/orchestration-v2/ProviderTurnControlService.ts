@@ -20,6 +20,8 @@ import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import { ownerInstructionsApply } from "./OwnerInstructions.ts";
+import * as OwnerWorkStore from "./OwnerWorkStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -125,6 +127,9 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const ownerWork = Option.getOrUndefined(
+      yield* Effect.serviceOption(OwnerWorkStore.OwnerWorkStore),
+    );
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -439,6 +444,7 @@ export const layer: Layer.Layer<
           }
           const loaded = yield* load({ ...input, operation: "steer" });
           if (Option.isNone(loaded.session)) return;
+          const session = loaded.session.value;
           const { message, run } = loaded.context;
           if (message === undefined || run === undefined) {
             return yield* new ProviderTurnControlError({
@@ -451,9 +457,18 @@ export const layer: Layer.Layer<
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
             input.threadId,
+            ownerWork,
+          );
+          // The same server-side ownership check as a fresh turn; a missing thread fails closed.
+          const ownerSkills = yield* projections.getThread(input.threadId).pipe(
+            Effect.flatMap((thread) =>
+              ownerInstructionsApply(thread, message, session.driver, projections.getThread),
+            ),
+            Effect.orElseSucceed(() => false),
           );
           yield* loaded.session.value
             .steerTurn({
+              ...(ownerSkills ? { ownerSkills: true as const } : {}),
               threadId: input.threadId,
               runId: run.id,
               providerThread: loaded.providerThread,

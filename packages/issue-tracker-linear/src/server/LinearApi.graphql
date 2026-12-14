@@ -68,6 +68,7 @@ fragment LinearIssue on Issue {
     ...LinearWorkflowState
   }
   team {
+    id
     key
   }
   creator {

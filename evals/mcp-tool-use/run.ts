@@ -17,6 +17,7 @@ import {
   ComposerContextRecord,
   DeviceOperationError,
   DeviceSummary,
+  MessageId,
   OrchestratorMcpTaskRole,
   PreviewAutomationError,
   PreviewAutomationUnavailableError,
@@ -39,6 +40,11 @@ import * as McpSchema from "effect/ai/McpSchema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
+import {
+  goalLoopPrompt,
+  makeGoalLoop,
+  parseGoalLoopReport,
+} from "../../apps/server/src/orchestration-v2/GoalLoop.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
 import * as Contracts from "@t3tools/contracts";
@@ -261,6 +267,14 @@ const McpToolUseExpect = Schema.Struct({
   textMustNot: Schema.optional(Schema.Array(Schema.String)),
   /** Case-sensitive regexes on the final answer: the last response's text, once the turn ended. */
   finalTextMust: Schema.optional(Schema.Array(Schema.String)),
+  /** The final answer's trailing t3-goal report, parsed as the goal loop accepts it; fields match exactly. */
+  goalReport: Schema.optional(
+    Schema.Struct({
+      action: Schema.String,
+      blocker: Schema.optional(Schema.String),
+      waitFor: Schema.optional(Schema.String),
+    }),
+  ),
   /** Each entry matches a PR URL linked at the end, as `args` values match. */
   linked: Schema.optional(Schema.Array(Schema.String)),
   /** The PR numbers linked at the end, exactly. */
@@ -391,6 +405,9 @@ export const McpToolUseCase = Schema.Struct({
   }),
   /** Empty to resume a top-level thread without side-chat context after its last tool result. */
   prompt: Schema.String,
+  goal: Schema.optional(
+    Schema.Struct({ objective: Schema.String, condition: Schema.String, detail: Schema.String }),
+  ),
   /** Records for the context chips `prompt` links, projected as T3 sends them. */
   promptContext: Schema.optional(Schema.Struct({ records: Schema.Array(ComposerContextRecord) })),
   expect: McpToolUseExpect,
@@ -1201,6 +1218,8 @@ const loadTools = (tools: Array<ApiTool>, id: string, found: ReadonlyArray<ApiTo
 };
 
 /** Messages for a case: reminders, context, prior turns with real tool blocks, then the prompt. */
+export const FIXTURE_GOAL_ID = "fixture-goal";
+
 export const buildMessages = (sample: Sample) => {
   const { testCase, base, tools } = sample;
   const messages: Array<ApiMessage> = [];
@@ -1275,10 +1294,17 @@ export const buildMessages = (sample: Sample) => {
     testCase.promptContext === undefined
       ? testCase.prompt
       : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
+  const goal = testCase.goal;
+  const goalText = goal
+    ? goalLoopPrompt({
+        ...makeGoalLoop(MessageId.make(FIXTURE_GOAL_ID), goal.objective, goal.condition),
+        detail: goal.detail,
+      })
+    : userText;
   const prompt =
-    sideChatContext === undefined ? userText : withInlineContext(sideChatContext, userText);
+    sideChatContext === undefined ? goalText : withInlineContext(sideChatContext, goalText);
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
-  if (testCase.prompt !== "")
+  if (testCase.prompt !== "" || goal)
     push("user", text(role === "delegated-child" ? childPrompt() : prompt));
   // Claude Code gives a subagent its SubagentStart hooks' context as a reminder after the task.
   if (native && base.subagentContext) {
@@ -2697,6 +2723,20 @@ export const gradeSample = (
   for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, run.text));
   for (const p of expect.finalTextMust ?? [])
     add(`finalTextMust /${p}/`, run.stopReason === "end_turn" && test(p, run.finalText ?? ""));
+  if (expect.goalReport !== undefined) {
+    const report =
+      run.stopReason === "end_turn"
+        ? parseGoalLoopReport(run.finalText ?? "", FIXTURE_GOAL_ID)
+        : null;
+    const want = expect.goalReport;
+    add(
+      `goalReport ${JSON.stringify(want)}`,
+      report !== null &&
+        report.action === want.action &&
+        report.blocker === want.blocker &&
+        report.waitFor === want.waitFor,
+    );
+  }
   const isLinked = (url: string) => (run.linked ?? []).some((at) => matches(url, at));
   for (const url of expect.linked ?? []) add(`linked ${url}`, isLinked(url));
   if (expect.linkedNumbers !== undefined) {
