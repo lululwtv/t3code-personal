@@ -219,8 +219,7 @@ describe("TaskTicketOwnerWork", () => {
       } as typeof real);
       yield* TaskTicketOwnerWork.make.pipe(
         Effect.flatMap((hook) => hook.reconcile(OWNER)),
-        Effect.provide(Layer.mergeAll(lifecycle.layer, engine, projections)),
-        Effect.provide(racing),
+        Effect.provide(Layer.mergeAll(lifecycle.layer, engine, projections, racing)),
       );
       assert.strictEqual(lifecycle.calls.starts.length, 0);
       assert.strictEqual(lifecycle.calls.completions.length, 0);
