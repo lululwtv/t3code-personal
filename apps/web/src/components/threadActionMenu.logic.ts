@@ -6,6 +6,7 @@ import { m, type MessageResolver } from "../i18n/messages";
 
 export type ThreadActionMenuId =
   | "global-main"
+  | "orchestrator"
   | "project-main"
   | "find"
   | "new-thread-on-branch"
@@ -99,6 +100,7 @@ export function buildDraftActionMenuItems(
 
 export interface ThreadActionMenuState {
   readonly coordinatorBindings?: {
+    readonly orchestrator?: boolean;
     readonly pinned: boolean;
     readonly global: boolean;
     readonly project: boolean;
@@ -196,6 +198,12 @@ export function buildThreadActionMenuItems(
       : []),
     ...(state.coordinatorBindings
       ? [
+          {
+            id: "orchestrator" as const,
+            label: state.coordinatorBindings.orchestrator
+              ? resolve(msg("Turn off orchestrator mode"))
+              : resolve(msg("Turn on orchestrator mode")),
+          },
           {
             id: "global-main" as const,
             ...(state.coordinatorBindings.pinned

@@ -32,6 +32,9 @@ describe("buildThreadActionMenuItems", () => {
       ...baseState,
       coordinatorBindings: { global: true, project: false, pinned: true },
     });
+    expect(items.find((item) => item.id === "orchestrator")?.label).toBe(
+      "Turn on orchestrator mode",
+    );
     expect(items.find((item) => item.id === "global-main")).toMatchObject({
       label: "Clear global main",
       disabled: true,

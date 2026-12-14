@@ -1,3 +1,4 @@
+import { ProjectId } from "@t3tools/contracts";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -292,6 +293,7 @@ export function layerWithRegistry<Error>(
       SqlClient.SqlClient,
       MigrationError | PlatformError.PlatformError | SqlError
     >;
+    readonly projectMainThreadId?: import("@t3tools/contracts").ThreadId;
     readonly globalMainThreadId?: import("@t3tools/contracts").ThreadId;
     readonly runEffectWorker?: boolean;
     readonly runContinuationWorker?: boolean;
@@ -356,6 +358,9 @@ export function layerWithRegistry<Error>(
     Effect.map(ManagedPolicy.fromDocument("/test/policy.json", options.managedPolicy), (policy) =>
       ServerSettings.layerTest(
         {
+          ...(options.projectMainThreadId
+            ? { projectMainThreadIds: { [ProjectId.make("project")]: options.projectMainThreadId } }
+            : {}),
           ...(options.globalMainThreadId ? { globalMainThreadId: options.globalMainThreadId } : {}),
           responseStreamingMode: "turn",
           ...(options.continueThreadsAfterServerUpdate === undefined

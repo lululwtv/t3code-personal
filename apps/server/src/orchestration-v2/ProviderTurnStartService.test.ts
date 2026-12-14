@@ -22,6 +22,7 @@ import {
   ScheduledTaskId,
   ThreadId,
   ProjectId,
+  ServerSettingsError,
   WORKSPACE_MISSING_ERROR_CODE,
   missingWorkspaceMessage,
   type OrchestrationV2Checkpoint,
@@ -97,6 +98,8 @@ const normalize = (target: string) => {
 const layerWorktreeLocation = (
   worktreesDir = managedWorktreesDir,
   stateDir = "/tmp/provider-turn-start-state",
+  main?: ThreadId,
+  settingsFailure = false,
 ) =>
   Layer.mergeAll(
     Path.layer,
@@ -105,7 +108,18 @@ const layerWorktreeLocation = (
       worktreesDir,
       stateDir,
     } as ServerConfig.ServerConfig["Service"]),
-    ServerSettings.layerTest(),
+    settingsFailure
+      ? Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.fail(
+            new ServerSettingsError({
+              settingsPath: "/test/settings.json",
+              operation: "read-file",
+            }),
+          ),
+        })
+      : ServerSettings.layerTest(
+          main ? { projectMainThreadIds: { [ProjectId.make("project")]: main } } : {},
+        ),
   );
 
 function startWithMissingWorktree(
@@ -529,6 +543,8 @@ it.each([
 });
 
 function makeLocalCommandHarness(input: {
+  readonly orchestrator?: boolean;
+  readonly settingsFailure?: boolean;
   readonly text: string;
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
@@ -1465,7 +1481,12 @@ function makeLocalCommandHarness(input: {
               };
             }),
         }),
-        layerWorktreeLocation(input.worktreesDir, input.stateDir),
+        layerWorktreeLocation(
+          input.worktreesDir,
+          input.stateDir,
+          input.orchestrator ? threadId : undefined,
+          input.settingsFailure,
+        ),
         layerNoTaskFolders,
         input.fileSystem === undefined
           ? FileSystem.layerNoop({ exists: () => Effect.succeed(true) })
@@ -2394,6 +2415,46 @@ effectIt.effect.each([
     expect(harness.interruptTurn).not.toHaveBeenCalled();
     expect(harness.projection().runs.at(-1)?.status).toBe("running");
   }),
+);
+
+effectIt.effect("starts without orchestrator instructions when settings cannot be read", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      settingsFailure: true,
+      previousTurn: { runStatus: "completed", turnStatus: "completed" },
+    });
+    yield* harness.start;
+    expect(harness.startRootRun).toHaveBeenCalledTimes(1);
+    expect(harness.startRootRun.mock.calls[0]?.[0]).not.toHaveProperty(
+      "ownerInstructions",
+      expect.stringContaining("Never edit code yourself"),
+    );
+  }),
+);
+
+effectIt.effect("starts the orchestrator with delegation and merge sequencing instructions", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-role-fixture-" });
+    const harness = makeLocalCommandHarness({
+      text: "Delegate PR1 then PR2",
+      orchestrator: true,
+      previousTurn: { runStatus: "completed", turnStatus: "completed" },
+      fileSystem: fs,
+      stateDir,
+    });
+    yield* harness.start;
+    const start = harness.startRootRun.mock.calls[0]?.[0];
+    expect(start).toHaveProperty(
+      "ownerInstructions",
+      expect.stringContaining("watch_pull_request"),
+    );
+    expect(start).toHaveProperty(
+      "ownerInstructions",
+      expect.stringContaining("Never edit code yourself"),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 effectIt.effect("passes owner instructions to local starts but excludes linked sender starts", () =>

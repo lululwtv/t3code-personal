@@ -85,62 +85,71 @@ const makeTestLayer = (
   );
 const layerTest = makeTestLayer();
 
-it.effect("pins ordinary and explicitly queued messages only on the global coordinator", () =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    for (const name of ["coordinator", "ordinary"]) {
-      const threadId = ThreadId.make(name);
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        threadId,
-        commandId: CommandId.make(name),
-        projectId: ProjectId.make("project"),
-        title: name,
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "user",
-        creationSource: "web",
-      });
-      for (const explicit of [false, true]) {
-        const id = name + String(explicit);
+it.effect(
+  "preserves manual models on existing project mains and ordinary chats for immediate and queued turns",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      for (const name of ["coordinator", "project-main", "ordinary"]) {
+        const threadId = ThreadId.make(name);
         yield* orchestrator.dispatch({
-          type: "message.dispatch",
+          type: "thread.create",
           threadId,
-          messageId: MessageId.make(id),
-          commandId: CommandId.make(id),
-          text: "test",
-          attachments: [],
+          commandId: CommandId.make(name),
+          projectId: ProjectId.make("project"),
+          title: name,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
           createdBy: "user",
           creationSource: "web",
-          dispatchMode: { type: explicit ? "queue_after_active" : "start_immediately" },
-          ...(explicit ? { modelSelection: { ...modelSelection, model: "another-model" } } : {}),
         });
+        for (const explicit of [false, true]) {
+          const id = name + String(explicit);
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            threadId,
+            messageId: MessageId.make(id),
+            commandId: CommandId.make(id),
+            text: "test",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+            dispatchMode: { type: explicit ? "queue_after_active" : "start_immediately" },
+            ...(explicit ? { modelSelection: { ...modelSelection, model: "another-model" } } : {}),
+          });
+        }
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(runs.length, 2);
+        assert.deepEqual(
+          runs.map((run) => run.modelSelection),
+          name === "coordinator"
+            ? Array.from({ length: 2 }, () => ({
+                instanceId,
+                model: "gpt-6.3-astra",
+                options: [
+                  { id: "reasoningEffort", value: "low" },
+                  { id: "serviceTier", value: "default" },
+                ],
+              }))
+            : [modelSelection, { ...modelSelection, model: "another-model" }],
+        );
       }
-      const { runs } = yield* orchestrator.getThreadProjection(threadId);
-      assert.equal(runs.length, 2);
-      assert.deepEqual(
-        runs.map((run) => run.modelSelection),
-        name === "coordinator"
-          ? Array(2).fill({
-              instanceId,
-              model: "gpt-6.2-sol",
-              options: [{ id: "reasoningEffort", value: "medium" }],
-            })
-          : [modelSelection, { ...modelSelection, model: "another-model" }],
-      );
-    }
-  }).pipe(
-    Effect.provide(
-      ProviderReplayHarness.layerWithRegistry(
-        { name: "coordinator-model" },
-        ProviderAdapterRegistry.layerFromAdapters([adapter]),
-        { runEffectWorker: false, globalMainThreadId: ThreadId.make("coordinator") },
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "coordinator-model" },
+          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+          {
+            runEffectWorker: false,
+            globalMainThreadId: ThreadId.make("coordinator"),
+            projectMainThreadId: ThreadId.make("project-main"),
+          },
+        ),
       ),
     ),
-  ),
 );
 
 it.effect.each(

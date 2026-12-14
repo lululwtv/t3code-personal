@@ -914,9 +914,9 @@ describe("OwnerWorkStore", () => {
     }),
   );
 
-  it.effect(
-    "binds a pull request wait to the watched head and wakes an already-terminal one once",
-    () =>
+  it.effect.each(["checks", "merge"] as const)(
+    "resumes durable dependent work only after its watched PR event: %s",
+    (event) =>
       Effect.gen(function* () {
         const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "owner-work-pr-loop-"));
         const url = "https://github.com/acme/repo/pull/7";
@@ -940,9 +940,22 @@ describe("OwnerWorkStore", () => {
             return Effect.succeed(detail as never);
           },
         } as never);
-        // An unreachable owner keeps the wake's reservation pending for inspection.
+        // Only the merge fixture has a reachable owner. Capture its delayed handoff.
+        const launched: string[] = [];
         const threads = ThreadManagementService.ThreadManagementService.of({
-          getThreadShell: () => Effect.succeed(null),
+          getThreadShell: (threadId: string) =>
+            Effect.succeed(
+              event === "merge" && threadId === OWNER
+                ? { projectId: "project-1", archivedAt: null, deletedAt: null }
+                : null,
+            ),
+          sendToThread: (input: { threadId: string; projectId: string; text: string }) =>
+            Effect.sync(() => {
+              assert.equal(input.threadId, OWNER);
+              assert.equal(input.projectId, "project-1");
+              assert.include(input.text, "Delegate coding PR2");
+              launched.push("pr2");
+            }),
         } as never);
         try {
           yield* Effect.gen(function* () {
@@ -951,6 +964,40 @@ describe("OwnerWorkStore", () => {
             const a = yield* store.apply(OWNER, (s) => recordRequest(s, request("a")));
             yield* store.apply(OWNER, (s) => dispatchSent(s, ok(a).next!.id));
             const caller = ThreadId.make(OWNER);
+            if (event === "merge") {
+              assert.equal(caller, OWNER);
+              assert.isTrue(
+                NodePath.resolve(dir).startsWith(NodePath.resolve(NodeOS.tmpdir()) + NodePath.sep),
+              );
+              launched.push("pr1");
+              const task = {
+                key: "pr2",
+                title: "PR2",
+                nextStep: "Delegate coding PR2 after PR1 merges",
+              };
+              ok(
+                yield* loop.block({
+                  callerThreadId: caller,
+                  task,
+                  dependency: { kind: "pull_request_merge", url },
+                }),
+              );
+              const pending = Effect.map(store.pendingDispatches(), (rows) =>
+                rows.map((row) => row.id),
+              );
+              yield* loop.pullRequestSettled({ url, headSha: "head-new" });
+              yield* loop.pullRequestSettled({ url: url + "0", headSha: "head-new", merged: true });
+              assert.deepStrictEqual(yield* pending, []);
+              assert.equal(status(yield* store.load(OWNER), "deferred:pr2"), "blocked");
+              assert.deepStrictEqual(launched, ["pr1"]);
+              const merge = loop.pullRequestSettled({ url, headSha: "head-new", merged: true });
+              yield* merge;
+              assert.deepStrictEqual(launched, ["pr1", "pr2"]);
+              yield* merge;
+              assert.deepStrictEqual(launched, ["pr1", "pr2"]);
+              assert.deepStrictEqual(yield* pending, []);
+              return;
+            }
             // An unwatched URL is refused; the model cannot name a head.
             const refused = yield* Effect.flip(
               loop.block({

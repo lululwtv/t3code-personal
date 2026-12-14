@@ -2,7 +2,6 @@ import type { ChatComposerProps } from "./ChatComposer";
 import type { PromptUltrathink } from "./TraitsPicker";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { type AppModelOption } from "../../modelSelection";
-import { GLOBAL_COORDINATOR_EFFORT } from "@t3tools/shared/model";
 import { useGT, useMessages } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
@@ -252,7 +251,12 @@ export function ComposerControlsBar(props: {
   );
   const fixedModel = props.coordinatorSelection && (
     <span className="shrink-0 text-xs text-muted-foreground">
-      {props.coordinatorSelection.model} · {GLOBAL_COORDINATOR_EFFORT}
+      {[
+        props.coordinatorSelection.model,
+        props.coordinatorSelection.options?.find(({ id }) => id === "reasoningEffort")?.value,
+      ]
+        .filter(Boolean)
+        .join(" · ")}
     </span>
   );
   return showProviderUnavailable ? (

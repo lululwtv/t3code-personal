@@ -3058,6 +3058,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           return;
         }
         switch (clicked.value) {
+          case "orchestrator":
           case "global-main":
           case "project-main": {
             if (!coordinatorBindings) return;
