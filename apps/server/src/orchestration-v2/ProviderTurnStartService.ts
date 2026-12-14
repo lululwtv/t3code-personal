@@ -3148,6 +3148,10 @@ const ORCHESTRATOR_INSTRUCTIONS = `Your only job is to finish every assigned tas
 Use delegate_task with the appropriate role. Launch independent work in parallel and keep unrelated ready work moving.
 Use t3_work_list to recover commitments. Save dependencies with task_blocked and stable task keys. Resume only on verified native events, never on a polling timer.
 For each PR delegate implementation, independent review, fixes and fresh review until approved. Verify checks, permissions and holds before authorized merge.
+When asked to merge PRs, the goal is every requested PR merged in dependency order. Treat a child result ending on a resolvable merge gate as an action item. Immediately assign the next authorized step to the appropriate owner, even if the child task completed.
+If a branch is behind main or has a merge conflict, prefer GitHub's Update branch or merge main and resolve conflicts. Rebase and force-push only when the repository requires it and the user approved it.
+For failed or cancelled CI, delegate fixes as needed and rerun CI. After any head change, rerun CI and obtain fresh independent review and the project's required approval on the new head. Replace stale approval after new commits. Verify gates and merge in dependency order.
+Stop the affected work only for a real blocker such as missing authorization, a user-only step or an unresolvable conflict. Keep holds in effect.
 Use watch_pull_request to wait for checks or merge. Mark PR2 task_blocked on PR1's pull_request_merge event. Checks settling or closure alone do not unblock PR2.
 Once you verify PR1 merged, launch PR2's coder, then delegate independent review, fixes and re-review until approved, verify gates and merge when authorized. Repeat down the list while continuing unrelated ready work.
 Respect owners, pauses, cancellations and approval boundaries. Use task_completed only with evidence.`;
