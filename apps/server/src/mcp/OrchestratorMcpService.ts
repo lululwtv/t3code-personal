@@ -3157,6 +3157,17 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      );
+      const roleSelection =
+        input.role === "implementation" || input.role === "test"
+          ? settings.coderModel
+          : input.role === "review"
+            ? settings.reviewerModel
+            : input.role === "research"
+              ? settings.tracerModel
+              : undefined;
       const title = firstLineTitle(input.title);
       const environmentId =
         input.target === undefined
@@ -3169,7 +3180,20 @@ const make = Effect.gen(function* () {
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
           ...(title === undefined ? {} : { title }),
-          target: { ...input.target, environmentId },
+          target: {
+            ...(roleSelection &&
+            input.target.model === undefined &&
+            input.target.driverKind === undefined &&
+            input.target.providerInstanceId === undefined
+              ? {
+                  providerInstanceId: roleSelection.instanceId,
+                  model: roleSelection.model,
+                  options: roleSelection.options,
+                }
+              : {}),
+            ...input.target,
+            environmentId,
+          },
         });
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
@@ -3206,25 +3230,13 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const settings = yield* serverSettings.getSettings.pipe(
-        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
-      );
-      const coordinator =
-        settings.globalMainThreadId === parent.thread.id ||
-        settings.projectMainThreadIds[parent.thread.projectId] === parent.thread.id;
-      const defaultSelection = resolveProjectSettings(settings, parent.thread.projectId).settings
-        .defaultModelSelection;
-      const roleDriver =
-        defaultSelection === null &&
-        coordinator &&
-        !input.target &&
-        (input.role === "implementation" || input.role === "review")
-          ? ProviderDriverKind.make(input.role === "implementation" ? "codex" : "claudeAgent")
-          : undefined;
+      const defaultSelection =
+        (input.target?.model === undefined ? roleSelection : undefined) ??
+        resolveProjectSettings(settings, parent.thread.projectId).settings.defaultModelSelection;
       const target = yield* resolveTargetRechecking({
         parent,
-        target: roleDriver ? { driverKind: roleDriver } : input.target,
-        ...(defaultSelection !== null || roleDriver ? { defaultSelection } : {}),
+        target: input.target,
+        ...(defaultSelection !== null ? { defaultSelection } : {}),
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,

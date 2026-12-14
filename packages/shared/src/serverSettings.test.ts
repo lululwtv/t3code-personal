@@ -758,3 +758,17 @@ describe("resolveSpeechPostProcessingModelSelection", () => {
     ).toBeNull();
   });
 });
+
+it("replaces one role without leaking traits or changing the others", () => {
+  const settings = decodeServerSettings({});
+  expect(settings.orchestratorModel).toEqual(settings.coderModel);
+  const updated = applyServerSettingsPatch(
+    settings,
+    decodeServerSettingsPatch({
+      coderModel: settings.reviewerModel,
+    }),
+  );
+  expect(updated.coderModel).toEqual(settings.reviewerModel);
+  expect(updated.orchestratorModel).toEqual(settings.orchestratorModel);
+  expect(updated.tracerModel).toEqual(settings.tracerModel);
+});

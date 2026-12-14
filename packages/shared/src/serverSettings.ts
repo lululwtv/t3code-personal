@@ -537,6 +537,11 @@ export function applyServerSettingsPatch(
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
     ...next,
+    // Role selections replace all traits, including when switching providers.
+    orchestratorModel: patch.orchestratorModel ?? current.orchestratorModel,
+    coderModel: patch.coderModel ?? current.coderModel,
+    reviewerModel: patch.reviewerModel ?? current.reviewerModel,
+    tracerModel: patch.tracerModel ?? current.tracerModel,
     clearedProjectMains,
     ...(retireCoordinatorThread === current.globalMainThreadId && !current.telegramMainPinned
       ? { globalMainThreadId: null }
