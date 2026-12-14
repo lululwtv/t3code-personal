@@ -24,7 +24,7 @@ const REJECTIONS = {
   queue_changed: "The queue changed. Reload it and try again.",
   not_delivered: "That item's turn has not been delivered to this thread yet.",
   wrong_run:
-    "Only the live run that received this item's delivered turn can complete it; call `t3_work_list`.",
+    "Only the owning thread can complete this item during its delivered turn or a later run. Please call `t3_work_list`.",
   unverified_evidence:
     "The evidence must quote output from this run's own tool, command or delegate results. For read-only work, pass `readOnly: true` and quote the evidence in your final answer.",
 } as const;

@@ -105,7 +105,7 @@ export type CompletionProof = "receipt" | "response";
 /** The caller's live run as the server observed it, never as the model described it. */
 export interface CompletionRun {
   readonly runId: string;
-  /** The message that started the run (after following server-side continuations). */
+  /** The live message, or a delivery verified to precede this run in its thread. */
   readonly userMessageId: string;
 }
 
@@ -421,7 +421,7 @@ export const MIN_EVIDENCE_LENGTH = 8;
 
 /**
  * The only transition to a different item: success, then the oldest ready item starts.
- * `run` is the caller's live run resolved by the server; it must be the run that received this
+ * `run` is the caller's live run resolved by the server; it must be at or after this delivered
  * revision. `receipt` says whether the server found the evidence in that run's trusted receipts.
  * Without one, a `readOnly` claim waits for the run's settled final answer (`responseSettled`).
  */
@@ -444,8 +444,7 @@ export function taskCompleted(
   if (item.status !== "active" || (!isDeferredWork(item) && currentItem(state)?.id !== item.id)) {
     return { ok: false, reason: "not_active" };
   }
-  // Bound to the run that actually received this revision: a completion before its delivery
-  // was acknowledged (or for a reservation that failed) is not the owner's turn reporting.
+  // Recheck the observed delivery against the current revision inside the transaction.
   const delivered = deliveredMessages(state, item);
   if (delivered.size === 0) return { ok: false, reason: "not_delivered" };
   if (input.run === null || !delivered.has(input.run.userMessageId)) {
@@ -582,45 +581,6 @@ export function dependencyResolved(
   }
   const started = start(state, item, "prompt");
   return changed(started.state, started.next);
-}
-
-/** Continuations one delivered revision may get when its turns end without reporting. */
-const CONTINUATION_LIMIT = 2;
-
-/**
- * A run that one of the current active item's delivered messages started ended without
- * reporting; the item continues, at most `CONTINUATION_LIMIT` times per revision. Any other
- * run (unrelated, or the previous item's) neither continues it nor spends that budget.
- */
-export function turnEnded(
-  state: OwnerWorkState,
-  input: { readonly actor: WorkActor; readonly run: CompletionRun | null },
-): WorkResult {
-  if (input.actor.kind !== "system") return { ok: false, reason: "unauthorized" };
-  const run = input.run;
-  if (run === null) return unchanged(state);
-  const current = currentItem(state);
-  const item = state.items.find(
-    (entry) =>
-      entry.status === "active" &&
-      (entry === current || isDeferredWork(entry)) &&
-      deliveredMessages(state, entry).has(run.userMessageId),
-  );
-  if (!item) return unchanged(state);
-  const base = `${item.id}#${item.revision}`;
-  const id = `${base}@${run.runId}`;
-  if (state.dispatches.some((dispatch) => dispatch.id === id)) return unchanged(state);
-  const used = state.dispatches.filter((dispatch) => dispatch.id.startsWith(`${base}@`));
-  if (used.length >= CONTINUATION_LIMIT) return unchanged(state);
-  const dispatch: WorkDispatch = {
-    id,
-    ownerThreadId: item.ownerThreadId,
-    itemId: item.id,
-    revision: item.revision,
-    kind: "prompt",
-    status: "pending",
-  };
-  return changed({ ...state, dispatches: [...state.dispatches, dispatch] }, dispatch);
 }
 
 /** Pause, cancel or resume. Only the user can hold work; the model cannot. */
@@ -765,6 +725,24 @@ export function dispatchSent(state: OwnerWorkState, dispatchId: string): WorkRes
  */
 export function claimDispatch(state: OwnerWorkState, dispatchId: string): WorkResult {
   const dispatch = state.dispatches.find((entry) => entry.id === dispatchId);
+  // Recovery must drop obsolete prompts, including turn-end reminders from older servers.
+  const item = dispatch && findItem(state, dispatch.itemId);
+  if (
+    dispatch &&
+    (dispatch.status === "pending" || dispatch.status === "claimed") &&
+    dispatch.kind === "prompt" &&
+    (item?.status !== "active" ||
+      item.revision !== dispatch.revision ||
+      (!isDeferredWork(item) && currentItem(state)?.id !== item.id) ||
+      dispatch.id.startsWith(`${dispatch.itemId}#${dispatch.revision}@`))
+  ) {
+    return changed({
+      ...state,
+      dispatches: state.dispatches.map((entry) =>
+        entry === dispatch ? { ...entry, status: "cancelled" } : entry,
+      ),
+    });
+  }
   if (dispatch?.status === "claimed") return { ok: true, state, duplicate: true, next: dispatch };
   if (dispatch?.status !== "pending") return { ok: false, reason: "held" };
   const claimed = { ...dispatch, status: "claimed" as const };

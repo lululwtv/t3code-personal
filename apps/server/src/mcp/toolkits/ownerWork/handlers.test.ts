@@ -173,6 +173,7 @@ const makeFixture = Effect.gen(function* () {
                   threadId: OWNER,
                   status: "running",
                   userMessageId: message,
+                  startedAt: DateTime.makeUnsafe(message === "message:other" ? 1 : 3),
                 } as never),
           providerThread: undefined,
           providerTurn: undefined,
@@ -199,10 +200,20 @@ const makeFixture = Effect.gen(function* () {
             : undefined,
       ),
     getRuntimeRequest: () => Effect.undefined,
-    getThreadRecords: (threadId) =>
+    getThreadRecords: (threadId, _fields, filter) =>
       Effect.sync(() => {
         const runId = live.message === null ? null : runOf(live.message);
         return {
+          runs:
+            filter?.runForMessageId === undefined
+              ? []
+              : [
+                  {
+                    threadId,
+                    userMessageId: filter.runForMessageId,
+                    startedAt: DateTime.makeUnsafe(2),
+                  },
+                ],
           messages: [],
           subagents: live.subagents,
           nodes: [
@@ -548,7 +559,7 @@ describe("owner work through MCP ingress and dispatch", () => {
         yield* Effect.gen(function* () {
           yield* send("a", "Audit the release notes");
           yield* send("b", "Task B");
-          // A run another message started cannot report A, even with a real receipt.
+          // A run started before delivery cannot report A, even with a real receipt.
           fixture.live.override = "message:other";
           assert.include(
             errorText(
@@ -557,7 +568,7 @@ describe("owner work through MCP ingress and dispatch", () => {
                 evidence: "CI green at abc",
               }),
             ),
-            "Only the live run",
+            "Only the owning thread",
           );
           fixture.live.override = null;
           // A's own run, but the claim is in none of its receipts.
@@ -588,11 +599,8 @@ describe("owner work through MCP ingress and dispatch", () => {
           yield* settle;
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
           assert.isFalse(fixture.accepted.includes("command:b"));
-          assert.deepStrictEqual(ownerDispatches(fixture), [
-            `server:owner-work:${item("a")}#1@run:message:a`,
-          ]);
-
-          // The continuation's run claims again and its settled answer carries the evidence.
+          assert.deepStrictEqual(ownerDispatches(fixture), []);
+          fixture.live.message = "message:later";
           structured(
             yield* call(OWNER, "task_completed", {
               itemId: item("a"),
@@ -601,7 +609,7 @@ describe("owner work through MCP ingress and dispatch", () => {
             }),
           );
           fixture.live.finalAnswer = "Done.\nrelease notes match the changelog";
-          yield* runEnded(`run:owner-work-message:${item("a")}#1@run:message:a`);
+          yield* runEnded("run:message:later");
           yield* settle;
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "completed");
           assert.strictEqual(yield* statusOf(OWNER, item("b")), "active");
@@ -612,7 +620,7 @@ describe("owner work through MCP ingress and dispatch", () => {
             revision: 1,
             dispatchId: `${item("a")}#1`,
             evidence: "release notes match the changelog",
-            runId: `run:owner-work-message:${item("a")}#1@run:message:a`,
+            runId: "run:message:later",
             proof: "response",
           });
           // B's own run completes it from a trusted receipt.
@@ -740,7 +748,7 @@ describe("owner work through MCP ingress and dispatch", () => {
     ),
   );
 
-  it.live("continues a proposal-only turn on the same item, bounded, without displacing work", () =>
+  it.live("resumes only once on delegate settlement and accepts a later owner receipt", () =>
     withTempDb((dbPath) =>
       Effect.gen(function* () {
         const fixture = yield* makeFixture;
@@ -754,7 +762,7 @@ describe("owner work through MCP ingress and dispatch", () => {
           yield* send("a", "Task A");
           yield* send("b", "Task B");
           const origins = fixture.live.origins;
-          // An unrelated run (a steer's) ends: it neither continues A nor spends its budget.
+          // An unrelated run (a steer's) ends: it cannot wake A.
           origins.set("run:steer", "message:steer");
           yield* runEnded("run:steer");
           yield* settle;
@@ -763,14 +771,13 @@ describe("owner work through MCP ingress and dispatch", () => {
           origins.set("run:1", "message:a");
           yield* runEnded("run:1");
           yield* settle;
-          const continued = `server:owner-work:${item("a")}#1@run:1`;
-          assert.deepStrictEqual(ownerDispatches(fixture), [continued]);
+          assert.deepStrictEqual(ownerDispatches(fixture), []);
           // The same run end again (replayed event) adds nothing; a failed turn never continues.
           yield* runEnded("run:1");
           yield* runEnded("run:x", "failed");
           yield* runEnded("run:y", "interrupted");
           yield* settle;
-          assert.deepStrictEqual(ownerDispatches(fixture), [continued]);
+          assert.deepStrictEqual(ownerDispatches(fixture), []);
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
           assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
           assert.isFalse(fixture.accepted.includes("command:b"));
@@ -785,28 +792,31 @@ describe("owner work through MCP ingress and dispatch", () => {
           yield* runEnded("run:2");
           yield* settle;
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "blocked");
-          assert.deepStrictEqual(ownerDispatches(fixture), [continued]);
+          assert.deepStrictEqual(ownerDispatches(fixture), []);
           // The matched wake resumes A itself, never B.
           yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
           yield* settle;
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
           assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
-          // Each later proposal-only end continues A, at most twice per revision.
-          // Each run started by A's latest delivery, its continuations included.
-          const resumed = `owner-work-message:${item("a")}#2`;
-          origins.set("run:3", resumed);
-          origins.set("run:4", `${resumed}@run:3`);
-          origins.set("run:5", `${resumed}@run:4`);
-          for (const runId of ["run:3", "run:4", "run:5"]) yield* runEnded(runId);
+          const resume = `server:owner-work:${item("a")}#2`;
+          yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
+          yield* runEnded(`run:owner-work-message:${item("a")}#2`);
           yield* settle;
-          assert.deepStrictEqual(ownerDispatches(fixture), [
-            continued,
-            `server:owner-work:${item("a")}#2`,
-            `server:owner-work:${item("a")}#2@run:3`,
-            `server:owner-work:${item("a")}#2@run:4`,
-          ]);
-          assert.isFalse(fixture.accepted.includes("command:b"));
-          assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
+          assert.deepStrictEqual(ownerDispatches(fixture), [resume]);
+          fixture.live.override = "message:later";
+          const complete = () =>
+            call(OWNER, "task_completed", { itemId: item("a"), evidence: "CI green at abc" });
+          // A prior run's tool output cannot supply the later run's proof.
+          assert.include(errorText(yield* complete()), "must quote output");
+          fixture.live.message = "message:later";
+          structured(yield* complete());
+          yield* runEnded("run:message:later");
+          yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
+          yield* runEnded("run:message:later");
+          yield* settle;
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "completed");
+          assert.deepStrictEqual(ownerDispatches(fixture), [resume]);
+          assert.strictEqual(fixture.accepted.filter((id) => id === "command:b").length, 1);
         }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
       }),
     ),
