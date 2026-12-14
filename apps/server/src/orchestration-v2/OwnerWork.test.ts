@@ -23,7 +23,6 @@ import {
   releaseClaim,
   responseSettled,
   taskCompleted,
-  turnEnded,
   withdrawRequest,
   workItemId,
   type CompletionRun,
@@ -317,7 +316,19 @@ describe("OwnerWork transitions", () => {
     });
   });
 
-  it("binds completion to the live run that received the delivered revision", () => {
+  it("retires legacy turn-end reminders during recovery", () => {
+    const state = delivered(ok(recordRequest(empty, request("a"))).state);
+    for (const status of ["pending", "claimed"] as const) {
+      const reminder = { ...state.dispatches[0]!, id: `${id("a")}#1@run:first`, status };
+      const recovered = ok(
+        claimDispatch({ ...state, dispatches: [...state.dispatches, reminder] }, reminder.id),
+      );
+      assert.isNull(recovered.next);
+      assert.strictEqual(recovered.state.dispatches.at(-1)?.status, "cancelled");
+    }
+  });
+
+  it("requires a verified delivery of the current revision", () => {
     const b = ok(
       recordRequest(delivered(ok(recordRequest(empty, request("a"))).state), request("b")),
     );
@@ -337,25 +348,6 @@ describe("OwnerWork transitions", () => {
       reason: "unverified_evidence",
     });
     assert.strictEqual(status(b.state, "a"), "active");
-    // A continuation the server delivered for the same revision is the same item's turn.
-    const continued = delivered(
-      ok(
-        turnEnded(b.state, {
-          actor: system,
-          run: { runId: "run:first", userMessageId: prompt("a") },
-        }),
-      ).state,
-    );
-    const done = ok(
-      taskCompleted(continued, {
-        itemId: id("a"),
-        actor: owner,
-        evidence: "fixture green",
-        ...viaRun(`owner-work-message:${id("a")}#1@run:first`, true, "run:second"),
-      }),
-    );
-    assert.strictEqual(done.next?.itemId, id("b"));
-    assert.strictEqual(acceptedCompletion(done.state, id("a"))?.runId, "run:second");
   });
 
   it("completes read-only work only when the run's settled answer carries the evidence", () => {
@@ -419,24 +411,6 @@ describe("OwnerWork transitions", () => {
     });
   });
 
-  it("continues only after a run its own delivered revision started", () => {
-    const b = ok(
-      recordRequest(delivered(ok(recordRequest(empty, request("a"))).state), request("b")),
-    );
-    const ended = (state: OwnerWorkState, runId: string, userMessageId: string) =>
-      ok(turnEnded(state, { actor: system, run: { runId, userMessageId } }));
-    // Unrelated runs (a steer, an older turn, an unknown run) neither continue A nor spend its budget.
-    assert.isTrue(ended(b.state, "run:steer", "message:steer").duplicate);
-    assert.isTrue(ended(b.state, "run:old", prompt("a", 2)).duplicate);
-    assert.isTrue(ok(turnEnded(b.state, { actor: system, run: null })).duplicate);
-    // A's own runs continue it, through a continuation chain, up to the limit.
-    const first = ended(b.state, "run:1", prompt("a"));
-    assert.strictEqual(first.next?.id, `${id("a")}#1@run:1`);
-    const second = ended(delivered(first.state), "run:2", `owner-work-message:${first.next!.id}`);
-    assert.strictEqual(second.next?.id, `${id("a")}#1@run:2`);
-    assert.isTrue(ended(delivered(second.state), "run:3", prompt("a")).duplicate);
-  });
-
   it("does not continue the next item after a read-only completion of the previous one", () => {
     const b = ok(
       recordRequest(delivered(ok(recordRequest(empty, request("a"))).state), {
@@ -461,17 +435,16 @@ describe("OwnerWork transitions", () => {
       }),
     );
     assert.strictEqual(done.next?.itemId, id("b"));
-    // B's message is delivered and acknowledged before A's run end reaches turnEnded.
     const sent = ok(dispatchSent(done.state, done.next!.id)).state;
     const after = ok(
-      turnEnded(sent, { actor: system, run: { runId: "run:owner", userMessageId: prompt("a") } }),
+      responseSettled(sent, {
+        actor: system,
+        runId: "run:owner",
+        finalAnswer: "audit shows 0 open findings",
+      }),
     );
-    assert.isTrue(after.duplicate);
     assert.isNull(after.next);
     assert.strictEqual(after.state.dispatches.filter((d) => d.itemId === id("b")).length, 1);
-    // B's own finished run still continues it.
-    const own = ok(turnEnded(sent, { actor: system, run: { runId: "run:b", userMessageId: "b" } }));
-    assert.strictEqual(own.next?.id, `${id("b")}#1@run:b`);
   });
 
   it("parks the current item on a block and resumes it on its exact dependency", () => {

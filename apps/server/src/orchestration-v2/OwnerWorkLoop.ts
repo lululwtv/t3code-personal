@@ -4,11 +4,11 @@ import {
   MessageId,
   OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
   type RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -41,7 +41,7 @@ import {
   recordRequest,
   resolveItemRef,
   taskCompleted,
-  turnEnded,
+  deliveredMessages,
   withdrawRequest,
   workItemId,
   type OwnerWorkState,
@@ -147,7 +147,7 @@ export class OwnerWorkLoop extends Context.Service<
     /** The user stopped the owner's run: park its active item until the user resumes it. */
     readonly stoppedByUser: (ownerThreadId: ThreadId) => Effect.Effect<void>;
     /**
-     * The owning run reports success. It must be the caller's live run that received the item's
+     * The owning run reports success. It must be a live run in the owning thread at or after the item's
      * delivered revision, and the evidence must appear in that run's trusted receipts; a
      * `readOnly` claim instead waits for the run's settled final answer to carry it.
      */
@@ -229,9 +229,6 @@ const dispatchPrompt = (state: OwnerWorkState, dispatch: WorkDispatch) => {
     "Act on it now rather than only describing a plan. Call `task_completed` with this item and verifiable evidence when it is done, or `task_blocked` with its exact dependency.",
   ].join("\n");
 };
-
-/** Continuation links followed from the live run back to the run that received the delivery. */
-const CONTINUATION_HOPS = 4;
 
 /**
  * Pending upload IDs a held source still needs. An open item's stay until its source is delivered.
@@ -329,70 +326,48 @@ const make = Effect.gen(function* () {
     return null;
   });
 
-  /** `run` and the runs it continues (server restarts, usage-limit or manual), newest first. */
-  const runChain = Effect.fn("OwnerWorkLoop.runChain")(function* (
-    threadId: ThreadId,
-    run: OrchestrationV2Run,
-  ) {
-    if (Option.isNone(projections)) return [run];
-    const chain: Array<OrchestrationV2Run> = [run];
-    for (let hop = 0; hop < CONTINUATION_HOPS; hop++) {
-      const last = chain[chain.length - 1]!;
-      const origin =
-        last.restartContinuationOfRunId ??
-        last.usageLimitContinuationOfRunId ??
-        last.manualContinuationOfRunId;
-      if (origin === undefined) break;
-      const previous = yield* projections.value.getRun(threadId, origin);
-      if (previous === undefined) break;
-      chain.push(previous);
-    }
-    return chain;
-  });
-
-  /** The caller's live run chain. Without projections nothing is live, so completion fails closed. */
-  const liveRunChain = Effect.fn("OwnerWorkLoop.liveRunChain")(function* (threadId: ThreadId) {
-    if (Option.isNone(projections)) return [];
-    const live = (yield* projections.value.getRunningTurnContext(threadId)).run;
-    if (live === undefined || live.status !== "running") return [];
-    return yield* runChain(threadId, live);
-  });
-
   const completionProof = Effect.fn("OwnerWorkLoop.completionProof")(function* (
     threadId: ThreadId,
+    itemId: string,
     evidence: string,
   ) {
-    const chain = yield* liveRunChain(threadId);
-    const live = chain[0];
-    if (live === undefined || Option.isNone(projections)) {
+    if (Option.isNone(projections)) return { run: null, receipt: false };
+    const live = (yield* projections.value.getRunningTurnContext(threadId)).run;
+    if (live?.status !== "running" || live.threadId !== threadId)
       return { run: null, receipt: false };
+    const state = yield* store.load(threadId);
+    const item = state.items.find((entry) => entry.id === itemId);
+    if (!item) return { run: null, receipt: false };
+    const messages = deliveredMessages(state, item);
+    let userMessageId: string = live.userMessageId;
+    // Queued runs may execute out of ordinal order. Require an actual earlier start.
+    if (!messages.has(userMessageId) && live.startedAt !== null) {
+      for (const message of messages) {
+        const { runs } = yield* projections.value.getThreadRecords(threadId, ["runs"], {
+          runForMessageId: MessageId.make(message),
+        });
+        const prior = runs[0];
+        if (
+          prior?.threadId === threadId &&
+          prior.userMessageId === message &&
+          prior.startedAt !== null &&
+          DateTime.isLessThan(prior.startedAt, live.startedAt)
+        ) {
+          userMessageId = message;
+          break;
+        }
+      }
     }
-    const run: CompletionRun = {
-      runId: live.id,
-      userMessageId: chain[chain.length - 1]!.userMessageId,
-    };
+    const run: CompletionRun = { runId: live.id, userMessageId };
     const snippet = evidence.trim();
-    if (snippet.length < MIN_EVIDENCE_LENGTH) return { run, receipt: false };
-    const runIds = chain.map((entry) => entry.id);
+    if (!messages.has(userMessageId) || snippet.length < MIN_EVIDENCE_LENGTH)
+      return { run, receipt: false };
     const records = yield* projections.value.getThreadRecords(
       threadId,
       ["messages", "turnItems", "subagents"],
-      { turnItemRunIds: runIds, messageRunIds: runIds },
+      { turnItemRunIds: [live.id], messageRunIds: [live.id] },
     );
-    return { run, receipt: chain.some((entry) => runReceiptMatches(entry, snippet, records)) };
-  });
-
-  /** A finished run with the message that started its continuation chain; null when unknown. */
-  const finishedRun = Effect.fn("OwnerWorkLoop.finishedRun")(function* (
-    threadId: ThreadId,
-    runId: RunId,
-  ) {
-    if (Option.isNone(projections)) return null;
-    const finished = yield* projections.value.getRun(threadId, runId);
-    if (finished === undefined) return null;
-    const chain = yield* runChain(threadId, finished);
-    const run: CompletionRun = { runId, userMessageId: chain[chain.length - 1]!.userMessageId };
-    return run;
+    return { run, receipt: runReceiptMatches(live, snippet, records) };
   });
 
   /** The settled final answer of a finished run, from projections only. */
@@ -813,7 +788,7 @@ const make = Effect.gen(function* () {
     // item's reservation is committed now but delivered only when that run ends (see `layer`),
     // or by startup recovery, so the next item never displaces or steers the reporting run.
     complete: Effect.fn("OwnerWorkLoop.complete")(function* (input) {
-      const proof = yield* completionProof(input.callerThreadId, input.evidence);
+      const proof = yield* completionProof(input.callerThreadId, input.itemId, input.evidence);
       return yield* store.apply(input.callerThreadId, (state) =>
         taskCompleted(state, {
           itemId: input.itemId,
@@ -889,22 +864,15 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  // A read-only claim is decided first, at the run's settled final answer; only an item that is
-  // still active afterwards gets a continuation.
-  const continueAfterTurn = (ownerThreadId: string, runId: string) =>
+  // A turn ending can settle a read-only claim. By itself it says nothing about child readiness.
+  const settleAfterTurn = (ownerThreadId: string, runId: string) =>
     finalAnswer(ThreadId.make(ownerThreadId), runId as RunId).pipe(
       Effect.flatMap((answer) =>
         run(ownerThreadId, (state) =>
           responseSettled(state, { actor: { kind: "system" }, runId, finalAnswer: answer }),
         ),
       ),
-      Effect.andThen(finishedRun(ThreadId.make(ownerThreadId), runId as RunId)),
-      Effect.flatMap((finished) =>
-        run(ownerThreadId, (state) =>
-          turnEnded(state, { actor: { kind: "system" }, run: finished }),
-        ),
-      ),
-      logged("Owner work continuation failed"),
+      logged("Owner work response settlement failed"),
     );
 
   /**
@@ -922,9 +890,7 @@ const make = Effect.gen(function* () {
           .getRun(ThreadId.make(ownerThreadId), runId as RunId)
           .pipe(
             Effect.flatMap((claimed) =>
-              claimed?.status === "completed"
-                ? continueAfterTurn(ownerThreadId, runId)
-                : Effect.void,
+              claimed?.status === "completed" ? settleAfterTurn(ownerThreadId, runId) : Effect.void,
             ),
           ),
       { discard: true },
@@ -941,7 +907,7 @@ const make = Effect.gen(function* () {
     recoverPending,
     reconcileDependencies,
     reconcileClaims,
-    continueAfterTurn,
+    settleAfterTurn,
   };
 });
 
@@ -972,19 +938,19 @@ export const layer = Layer.effect(
       recoverPending,
       reconcileDependencies,
       reconcileClaims,
-      continueAfterTurn,
+      settleAfterTurn,
     } = yield* make;
     const engine = yield* Orchestrator.OrchestratorV2;
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) => {
         if (event.type === "thread.unarchived") return recoverPending(event.threadId);
-        // Only a normally finished turn continues; failed or interrupted ones may have left
+        // Only a normally finished turn settles a response; failed or interrupted ones may have left
         // ambiguous side effects and wait for the user.
         if (event.type === "run.updated") {
           const { status, threadId, id } = event.payload;
           if (!TERMINAL_RUN_STATUSES.has(status)) return Effect.void;
           // A reservation committed mid-run (a completion) is delivered once the run has exited.
-          return (status === "completed" ? continueAfterTurn(threadId, id) : Effect.void).pipe(
+          return (status === "completed" ? settleAfterTurn(threadId, id) : Effect.void).pipe(
             Effect.andThen(recoverPending(threadId)),
           );
         }
