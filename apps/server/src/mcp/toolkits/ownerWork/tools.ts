@@ -14,7 +14,7 @@ const shared = {
   ],
 };
 
-const ItemId = Schema.String.annotate({ description: "id from t3_work_list" });
+const ItemId = Schema.String;
 
 const WorkItemView = Schema.Struct({
   id: Schema.String,
@@ -33,13 +33,16 @@ const Transition = Schema.Struct({
 const Dependency = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("task"), taskId: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("approval"), requestId: Schema.String }),
-  Schema.Struct({ kind: Schema.Literal("pull_request"), url: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literals(["pull_request", "pull_request_merge"]),
+    url: Schema.String,
+  }),
 ]);
 
 export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("t3_work_list", {
     ...shared,
-    description: "List this thread's open items, status and dependencies.",
+    description: "List open work.",
     success: Schema.Struct({ open: Schema.Array(WorkItemView) }),
   })
     .annotate(Tool.Readonly, true)
@@ -49,15 +52,11 @@ export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("task_completed", {
     ...shared,
     description:
-      "Only the owner can complete its active item. Quote this run's tool, command or delegate output in evidence. Without a receipt for read-only work, set readOnly and repeat evidence verbatim in the final answer. Completion then waits for that answer. Only completion advances work. End this turn so the next ready item (started) gets its own turn.",
+      "Owner only. Quote this run's tool output. If read-only without receipts, set readOnly and repeat evidence verbatim in final answer. End turn for next item.",
     parameters: Schema.Struct({
       itemId: ItemId,
-      evidence: Schema.String.annotate({
-        description: "Quote proving acceptance.",
-      }),
-      readOnly: Schema.optional(Schema.Boolean).annotate({
-        description: "Read-only completion via final answer.",
-      }),
+      evidence: Schema.String,
+      readOnly: Schema.optional(Schema.Boolean),
     }),
     success: Transition,
   })
@@ -67,8 +66,18 @@ export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("task_blocked", {
     ...shared,
     description:
-      "Pause the active item until its delegate or approval resolves, or its watched PR head finishes checks or the PR closes. No other item starts until this one completes.",
-    parameters: Schema.Struct({ itemId: ItemId, dependency: Dependency }),
+      "Pause itemId or task (stable key). Watched PRs: pull_request for checks/closure, pull_request_merge for merge. Other work can proceed.",
+    parameters: Schema.Struct({
+      itemId: Schema.optional(ItemId),
+      task: Schema.optional(
+        Schema.Struct({
+          key: Schema.NonEmptyString,
+          title: Schema.NonEmptyString,
+          nextStep: Schema.NonEmptyString,
+        }),
+      ),
+      dependency: Dependency,
+    }),
     success: Transition,
   })
     .annotate(Tool.Destructive, false)

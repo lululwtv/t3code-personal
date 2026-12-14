@@ -140,6 +140,31 @@ describe("OwnerWork transitions", () => {
       { ok: false, reason: "queue_changed" },
     );
   });
+  it("keeps the ready queue parked when deferred work completes after the current item was cancelled", () => {
+    const a = ok(recordRequest(empty, request("a")));
+    const b = ok(recordRequest(a.state, request("b", peer)));
+    const cancelled = ok(holdTask(b.state, { itemId: id("a"), actor: user, action: "cancel" }));
+    const dependency = { kind: "task", taskId: "task-1" } as const;
+    const waiting = ok(
+      recordRequest(cancelled.state, { ...request("c"), actor: owner, dependency }),
+    );
+    const active = ok(dependencyResolved(waiting.state, { actor: system, dependency }));
+    const done = ok(
+      taskCompleted(delivered(active.state), {
+        itemId: id("deferred:c"),
+        actor: owner,
+        evidence: "fixture green",
+        ...viaRun(prompt("deferred:c")),
+      }),
+    );
+    assert.isNull(done.next);
+    assert.strictEqual(status(done.state, "deferred:c"), "completed");
+    assert.strictEqual(status(done.state, "b"), "ready");
+    assert.include(ownerWorkCheckpoint(done.state), "even if deferred work completes");
+    const resumed = ok(holdTask(done.state, { itemId: id("b"), actor: user, action: "resume" }));
+    assert.strictEqual(resumed.next?.itemId, id("b"));
+  });
+
   it("starts only on admission into an empty list and keeps the current item", () => {
     const a = ok(recordRequest(empty, { ...request("a"), source: source("a") }));
     assert.strictEqual(a.next?.id, `${id("a")}#1`);

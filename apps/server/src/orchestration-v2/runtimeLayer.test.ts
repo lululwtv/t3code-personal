@@ -5984,7 +5984,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         link: { url, source: "agent" },
       });
       let state: PullRequestDetail["state"] = "open";
-      const observed: Array<{ readonly url: string; readonly headSha: string }> = [];
+      const observed: Array<{
+        readonly url: string;
+        readonly headSha: string;
+        readonly merged?: boolean;
+      }> = [];
       const host = Layer.mergeAll(
         NodeServices.layer,
         NodeCrypto.layer,
@@ -6020,7 +6024,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       state = "closed";
       yield* TestClock.adjust("10 minutes");
       yield* reactor.sweep;
-      assert.deepEqual(observed, [{ url, headSha: "abc1234def" }]);
+      assert.deepEqual(observed, [{ url, headSha: "abc1234def", merged: false }]);
 
       // The watch ended with that wake; later sweeps never report the head again.
       yield* TestClock.adjust("10 minutes");
