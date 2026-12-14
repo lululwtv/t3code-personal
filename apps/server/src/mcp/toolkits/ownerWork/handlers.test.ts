@@ -728,9 +728,11 @@ describe("owner work through MCP ingress and dispatch", () => {
         fixture.receipts.set("command:b", "Task B");
         const turnsBefore = fixture.turns.length;
         yield* Effect.gen(function* () {
-          yield* settle;
           const store = yield* OwnerWorkStore.OwnerWorkStore;
-          assert.deepStrictEqual(yield* store.pendingDispatches(), []);
+          const pending = yield* store
+            .pendingDispatches()
+            .pipe(Effect.repeat({ while: (entries) => entries.length > 0, times: 200 }));
+          assert.deepStrictEqual(pending, []);
         }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
         assert.strictEqual(fixture.turns.length, turnsBefore);
         assert.isFalse(fixture.accepted.includes("command:b"));
