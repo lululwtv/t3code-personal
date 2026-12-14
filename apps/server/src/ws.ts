@@ -2731,12 +2731,6 @@ export const layerWsRpc = (
                   ),
                   Effect.map((result) => ({
                     sequence: result.sequence,
-                    ...("ownerWorkDisposition" in result &&
-                    (result.ownerWorkDisposition === "held" ||
-                      result.ownerWorkDisposition === "closed" ||
-                      result.ownerWorkDisposition === "stalled")
-                      ? { ownerWorkDisposition: result.ownerWorkDisposition }
-                      : {}),
                   })),
                   Effect.mapError((cause) => {
                     if (cause._tag === "EnvironmentAuthorizationError") return cause;

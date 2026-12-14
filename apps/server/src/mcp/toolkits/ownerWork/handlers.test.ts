@@ -919,6 +919,26 @@ describe("owner work through MCP ingress and dispatch", () => {
     ),
   );
 
+  it.live("Stop pauses the active assignment and preserves queued work", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          yield* send("a", "First assignment");
+          yield* send("b", "Next assignment");
+          yield* OwnerWorkIngress.withUserIngress(
+            yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop),
+            { type: "thread.stop", commandId: "stop", threadId: OWNER } as never,
+            () => Effect.void,
+            () => undefined,
+          );
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "paused");
+          assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+      }),
+    ),
+  );
+
   it.live(
     "delivers authenticated text, Telegram photos and corrections with active and blocked owner work",
     () =>
