@@ -1,6 +1,4 @@
-import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import {
-  isCompactionCommandMessage,
   isDelegatedAppThread,
   type OrchestrationV2Command,
   type ThreadId,
@@ -11,28 +9,15 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 
-import { currentItem } from "./OwnerWork.ts";
 import * as OwnerWorkLoop from "./OwnerWorkLoop.ts";
-import { OwnerWorkStack } from "./OwnerWorkStack.ts";
-import { ReplyPreferenceSubmission } from "./LearnedReplyPreference.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import type * as ThreadManagementService from "./ThreadManagementService.ts";
-
-/**
- * Owner work ingress (#49): the composer and paired bridge arrive as an authenticated user
- * `message.dispatch`. Every top-level request is work, steers and questions included; server
- * continuations, scheduled, guest and `!work` control messages are not.
- */
 
 const encodeEnvelopeJson = Schema.encodeEffect(OwnerWorkLoop.EnvelopeJson);
 const encodeEnvelope = (value: unknown) =>
   encodeEnvelopeJson(value).pipe(
     Effect.mapError((cause) => new OwnerWorkLoop.OwnerWorkLoopError({ message: String(cause) })),
   );
-
-type MessageDispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
-
-const stackIntake = Effect.runSync(KeyedLock.make<string>());
 
 const CONTROL = /^\s*!work\s+(pause|cancel|resume)\s+(\S+)\s*$/i;
 
@@ -47,34 +32,6 @@ const parseWorkControl = (
   };
 };
 
-const isNewUserWork = (command: MessageDispatch): boolean =>
-  command.createdBy === "user" &&
-  command.guestMessageId === undefined &&
-  command.scheduledTaskId === undefined &&
-  command.senderThreadId === undefined &&
-  command.linkedSender === undefined &&
-  command.idleCompaction === undefined &&
-  command.delegatedCompletion === undefined &&
-  command.restartContinuationOfRunId === undefined &&
-  command.usageLimitContinuationOfRunId === undefined &&
-  command.manualContinuationOfRunId === undefined &&
-  // Authenticated steering stays steering for the active turn: it is neither new work nor a
-  // completion, and it never starts a queued item.
-  command.deliveryIntent !== "steer" &&
-  command.deliveryIntent !== "restart" &&
-  command.dispatchMode?.type !== "steer_active" &&
-  command.dispatchMode?.type !== "restart_active" &&
-  command.steerFollowUpOfRunId === undefined &&
-  command.usageLimitRecoveryRequestId === undefined &&
-  command.text.trim() !== "" &&
-  !command.text.trimStart().startsWith("/") &&
-  parseWorkControl(command.text) === null &&
-  !isCompactionCommandMessage({
-    role: "user",
-    text: command.text,
-    attachments: command.attachments,
-  });
-
 /**
  * A send that failed was never delivered, so its admission is withdrawn. An interrupted send may
  * have been applied; its admission stays and recovery replays it under the same command ID.
@@ -88,34 +45,12 @@ const withdrawOnFailure =
       ),
     );
 
-const loadOwnerThread = (
-  threads: ThreadManagementService.ThreadManagementService["Service"],
-  threadId: ThreadId,
-) =>
-  threads.getThreadShell(threadId).pipe(
-    Effect.map((shell) =>
-      shell !== null &&
-      shell.archivedAt === null &&
-      shell.deletedAt === null &&
-      !isDelegatedAppThread(shell)
-        ? shell
-        : null,
-    ),
-    Effect.catchCause(() => Effect.undefined),
-  );
-
-/**
- * Runs a user's authenticated command with owner work admission around it: new work is persisted
- * before the send and withdrawn if the send fails; `!work` controls and a user's Stop hold work.
- */
+/** Only explicit controls and Stop affect owner work. Ordinary sends retain normal delivery. */
 export const withUserIngress = <A, B, E, R>(
   loop: Option.Option<OwnerWorkLoop.OwnerWorkLoop["Service"]>,
-  threads: ThreadManagementService.ThreadManagementService["Service"],
   command: OrchestrationV2Command,
-  /** Dispatches the command as given; admitted owner work passes its own delivery form. */
   send: (command: OrchestrationV2Command) => Effect.Effect<A, E, R>,
-  /** Acknowledges owner work that did not dispatch a turn. */
-  controlled: (reason: "control" | "held" | "closed" | "stalled") => B,
+  controlled: () => B,
 ): Effect.Effect<A | B, E, R> => {
   const dispatch = send(command);
   if (Option.isNone(loop)) return dispatch;
@@ -138,104 +73,10 @@ export const withUserIngress = <A, B, E, R>(
             : Effect.logInfo("Owner work control rejected", { reason: result.reason }),
         ),
         Effect.catchCause((cause) => Effect.logWarning("Owner work control failed", { cause })),
-        Effect.as(controlled("control")),
+        Effect.as(controlled()),
       );
   }
-  if (!isNewUserWork(command)) return dispatch;
-  const owned = asOwnRun(command);
-  const unavailableStack =
-    command.stack === true
-      ? dispatch.pipe(
-          Effect.provideService(OwnerWorkStack, { commandId: command.commandId, runId: null }),
-        )
-      : dispatch;
-  const admitOrStack = Effect.gen(function* () {
-    if (command.stack === true && (yield* threads.hasReceipt(command.commandId)))
-      return yield* dispatch;
-    if (command.deliveryIntent === "auto" && !command.explicitQueue && !command.stack) {
-      const state = yield* work.list(command.threadId).pipe(Effect.orElseSucceed(() => null));
-      if (
-        state?.items.some((item) => item.status === "blocked") &&
-        !state.items.some((item) => item.source?.commandId === command.commandId)
-      ) {
-        return yield* dispatch;
-      }
-    }
-    const shell = yield* loadOwnerThread(threads, command.threadId);
-    if (shell === undefined) return yield* unavailableStack;
-    if (shell === null) return yield* dispatch;
-    const hasLiveRun = shell.activeRunId != null || shell.activityRunStatus != null;
-    // Stack uses the normal dispatcher to preserve ordered steering and its queue fallback.
-    if (shell.activeRunId != null && command.stack === true && !command.freshContext) {
-      const existing = yield* work.list(command.threadId).pipe(Effect.orElseSucceed(() => null));
-      if (
-        existing !== null &&
-        !existing.items.some((item) => item.source?.commandId === command.commandId)
-      ) {
-        return yield* dispatch.pipe(
-          Effect.provideService(OwnerWorkStack, {
-            commandId: command.commandId,
-            runId: shell.activeRunId,
-          }),
-        );
-      }
-    }
-    const preferenceSubmission = yield* ReplyPreferenceSubmission;
-    const admission = yield* encodeEnvelope(
-      preferenceSubmission === command.commandId ? { replyPreferenceCommand: owned } : owned,
-    ).pipe(
-      Effect.flatMap((envelope) =>
-        work.admit({
-          ownerThreadId: command.threadId,
-          ingress: { kind: "user" },
-          recoverOrphan: command.deliveryIntent === "auto" && !command.explicitQueue,
-          commandId: command.commandId,
-          messageId: command.messageId,
-          message: command.text,
-          envelope,
-        }),
-      ),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Owner work admission failed", { cause }).pipe(Effect.as(null)),
-      ),
-    );
-    if (admission === null) return yield* unavailableStack;
-    // Held behind the current item: persisted, never delivered until completion reserves it.
-    if (admission.queued) {
-      if (admission.closed) return controlled("closed");
-      if (!hasLiveRun) {
-        const state = yield* work.list(command.threadId).pipe(Effect.orElseSucceed(() => null));
-        const current = state === null ? undefined : currentItem(state);
-        if (
-          current?.status === "active" &&
-          !state?.dispatches.some(
-            (entry) =>
-              entry.itemId === current.id &&
-              (entry.status === "pending" || entry.status === "claimed"),
-          )
-        )
-          return controlled("stalled");
-      }
-      return controlled("held");
-    }
-    const result = yield* send(owned).pipe(withdrawOnFailure(work, admission));
-    yield* work.admitted(admission);
-    return result;
-  });
-  return command.stack === true
-    ? stackIntake.withLock(command.commandId, admitOrStack)
-    : admitOrStack;
-};
-
-/**
- * An owner item starts its own run: a composer `auto` send would otherwise steer into a live run
- * whose initiating message can never prove ownership of the new item. Explicit steers are not
- * new work and never reach here.
- */
-const asOwnRun = (command: MessageDispatch): MessageDispatch => {
-  if (command.deliveryIntent !== "auto" && command.stack !== true) return command;
-  const { deliveryIntent: _auto, stack: _stack, ...rest } = command;
-  return { ...rest, dispatchMode: { type: "queue_after_active" } };
+  return dispatch;
 };
 
 /**

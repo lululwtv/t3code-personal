@@ -1805,7 +1805,6 @@ it.live("stacks chat text and a Telegram photo in the running turn while owner w
         for (const deliveryIntent of ["auto", "steer"] as const) {
           yield* withUserIngress(
             loop,
-            yield* ThreadManagementService.ThreadManagementService,
             {
               type: "message.dispatch",
               commandId: CommandId.make(`fixture:${deliveryIntent}`),

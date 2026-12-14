@@ -4,6 +4,7 @@ import {
   OrchestrationDispatchCommandError,
   RoadmapListError,
   OwnerQueueError,
+  type OwnerQueueAction,
 } from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
@@ -2023,14 +2024,12 @@ export const layerWsRpc = (
       ) =>
         OwnerWorkIngress.withUserIngress(
           ownerWork,
-          threadManagement,
           command,
           (owned) => ThreadMessageIntake.dispatchCommand(owned, sender),
-          (reason) => ({
+          () => ({
             sequence: 0,
             storedEvents: [],
             replayed: true as const,
-            ...(reason === "control" ? {} : { ownerWorkDisposition: reason }),
           }),
         );
       const intakeContext = yield* Effect.context<
@@ -3283,37 +3282,42 @@ export const layerWsRpc = (
                 ),
               ),
           }),
-        [WS_METHODS.ownerQueueControl]: ({ threadId, action }) =>
-          Effect.gen(function* () {
-            if (Option.isNone(ownerWork)) {
-              return yield* new OwnerQueueError({ message: "The work queue is unavailable." });
-            }
-            const shell = yield* threadManagement
-              .getThreadShell(threadId)
-              .pipe(
-                Effect.mapError(() => new OwnerQueueError({ message: "Could not find the chat." })),
-              );
-            if (shell === null || shell.archivedAt !== null || shell.deletedAt !== null) {
-              return yield* new OwnerQueueError({
-                message: "The work queue is unavailable for this chat.",
-              });
-            }
-            const result = yield* ownerWork.value
-              .queueControl(threadId, action)
-              .pipe(
-                Effect.mapError(
-                  () => new OwnerQueueError({ message: "Could not update the work queue." }),
-                ),
-              );
-            if (!result.ok) {
-              return yield* new OwnerQueueError({
-                message: "The queue changed. Review it and try again.",
-              });
-            }
-            return {
-              affected: result.duplicate ? 0 : action.type === "clear" ? action.ids.length : 1,
-            };
-          }),
+        [WS_METHODS.ownerQueueControl]: Effect.fn("ws.ownerQueueControl")(function* ({
+          threadId,
+          action,
+        }: {
+          threadId: ThreadId;
+          action: OwnerQueueAction;
+        }) {
+          if (Option.isNone(ownerWork)) {
+            return yield* new OwnerQueueError({ message: "The work queue is unavailable." });
+          }
+          const shell = yield* threadManagement
+            .getThreadShell(threadId)
+            .pipe(
+              Effect.mapError(() => new OwnerQueueError({ message: "Could not find the chat." })),
+            );
+          if (shell === null || shell.archivedAt !== null || shell.deletedAt !== null) {
+            return yield* new OwnerQueueError({
+              message: "The work queue is unavailable for this chat.",
+            });
+          }
+          const result = yield* ownerWork.value
+            .queueControl(threadId, action)
+            .pipe(
+              Effect.mapError(
+                () => new OwnerQueueError({ message: "Could not update the work queue." }),
+              ),
+            );
+          if (!result.ok) {
+            return yield* new OwnerQueueError({
+              message: "The queue changed. Review it and try again.",
+            });
+          }
+          return {
+            affected: result.duplicate ? 0 : action.type === "clear" ? action.ids.length : 1,
+          };
+        }),
         [WS_METHODS.serverGetConfig]: (_input) =>
           loadServerConfig({
             usageLimitsCommand: false,

@@ -917,168 +917,8 @@ describe("owner work through MCP ingress and dispatch", () => {
     ),
   );
 
-  it.live("admits trusted user ingress and applies user-only holds and Stop", () =>
-    withTempDb((dbPath) =>
-      Effect.gen(function* () {
-        const fixture = yield* makeFixture;
-        yield* Effect.gen(function* () {
-          const loop = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
-          const threads = yield* ThreadManagementService.ThreadManagementService;
-          const userSend = (
-            messageId: string,
-            text: string,
-            extra: Record<string, unknown> = {},
-          ) => {
-            const command = {
-              type: "message.dispatch",
-              commandId: `command:${messageId}`,
-              threadId: OWNER,
-              messageId,
-              text,
-              attachments: [],
-              createdBy: "user",
-              creationSource: "web",
-              dispatchMode: { type: "queue_after_active" },
-              ...extra,
-            } as never;
-            return OwnerWorkIngress.withUserIngress(
-              loop,
-              threads,
-              command,
-              (owned) => threads.dispatch(owned as never).pipe(Effect.as("dispatched")),
-              (reason) => reason,
-            );
-          };
-          const userItem = (messageId: string) => workItemId(OWNER, messageId);
-          // The composer's default `auto` send while an untracked run is live: the admitted item
-          // starts its own queued run instead of joining that run.
-          fixture.live.message = "message:untracked";
-          yield* userSend("u1", "Rename fixture helper", {
-            deliveryIntent: "auto",
-            dispatchMode: { type: "start_immediately" },
-          });
-          assert.strictEqual(yield* statusOf(OWNER, userItem("u1")), "active");
-          const u1 = fixture.sent.get("command:u1") as {
-            dispatchMode: unknown;
-            deliveryIntent?: unknown;
-          };
-          assert.deepStrictEqual(u1.dispatchMode, { type: "queue_after_active" });
-          assert.isUndefined(u1.deliveryIntent);
-          // Authenticated steering reaches the active turn immediately and is not new work: it
-          // neither completes u1 nor starts anything. Slash commands are not work either.
-          assert.strictEqual(
-            yield* userSend("u2", "Also add a changelog entry", {
-              deliveryIntent: "steer",
-              dispatchMode: { type: "steer_active", targetRunId: "run" },
-            }),
-            "dispatched",
-          );
-          assert.deepStrictEqual(
-            fixture.accepted.filter((id) => id === "command:u2"),
-            ["command:u2"],
-          );
-          assert.deepStrictEqual(
-            (fixture.sent.get("command:u2") as { dispatchMode: unknown }).dispatchMode,
-            {
-              type: "steer_active",
-              targetRunId: "run",
-            },
-          );
-          yield* userSend("u3", "/compact");
-          // A server continuation of a steer is not a new request.
-          yield* userSend("u5", "continue", { steerFollowUpOfRunId: "run" });
-          assert.isUndefined(yield* statusOf(OWNER, userItem("u2")));
-          assert.strictEqual(yield* statusOf(OWNER, userItem("u1")), "active");
-          assert.isUndefined(yield* statusOf(OWNER, userItem("u3")));
-          assert.isUndefined(yield* statusOf(OWNER, userItem("u5")));
-          fixture.shells.set(OWNER, {
-            ...liveThreadShell(OWNER),
-            activeRunId: RunId.make("run:live"),
-          });
-          assert.strictEqual(
-            yield* userSend("stack-live", "Correct the active fixture", { stack: true }),
-            "dispatched",
-          );
-          assert.isUndefined(yield* statusOf(OWNER, userItem("stack-live")));
-          assert.propertyVal(fixture.sent.get("command:stack-live"), "stack", true);
-          fixture.live.message = "u1";
-          // An ordinary later request is held, not delivered, while u1 is open.
-          assert.strictEqual(yield* userSend("u4", "Then update the docs index"), "held");
-          assert.isFalse(fixture.accepted.includes("command:u4"));
-          fixture.shells.set(OWNER, { ...liveThreadShell(OWNER), activeRunId: null });
-          assert.strictEqual(
-            yield* userSend("stack-idle", "Preserve this after the orphan", { stack: true }),
-            "stalled",
-          );
-          assert.strictEqual(yield* statusOf(OWNER, userItem("stack-idle")), "ready");
-          fixture.shells.set(OWNER, liveThreadShell(OWNER));
-          assert.strictEqual(
-            yield* userSend("stack-idle", "Preserve this after the orphan", { stack: true }),
-            "held",
-          );
-          assert.isFalse(fixture.accepted.includes("command:stack-idle"));
-          assert.strictEqual(
-            yield* userSend("stack-live", "Correct the active fixture", { stack: true }),
-            "dispatched",
-          );
-          assert.isUndefined(yield* statusOf(OWNER, userItem("stack-live")));
-
-          // Stop parks the current item; the next one does not start.
-          yield* OwnerWorkIngress.withUserIngress(
-            loop,
-            threads,
-            // The advertised Stop button dispatches `thread.stop` without a reason.
-            { type: "thread.stop", commandId: "stop", threadId: OWNER } as never,
-            () => Effect.void,
-            () => undefined,
-          );
-          assert.strictEqual(yield* statusOf(OWNER, userItem("u1")), "paused");
-          assert.strictEqual(yield* statusOf(OWNER, userItem("u4")), "ready");
-          assert.include(
-            errorText(
-              yield* call(OWNER, "task_completed", { itemId: userItem("u1"), evidence: "x" }),
-            ),
-            "held by the user",
-          );
-          const turnsBefore = fixture.turns.length;
-          assert.strictEqual(yield* userSend("c1", "!work resume #1"), "control");
-          assert.strictEqual(yield* statusOf(OWNER, userItem("u1")), "active");
-          assert.deepStrictEqual(ownerDispatches(fixture), [
-            `server:owner-work:${userItem("u1")}#2`,
-          ]);
-          yield* userSend("u6", "Then tidy the fixture names");
-          yield* userSend("c2", "!work cancel #4");
-          assert.strictEqual(yield* statusOf(OWNER, userItem("u6")), "cancelled");
-          assert.isFalse(fixture.accepted.includes("command:u6"));
-          assert.isUndefined(yield* statusOf(OWNER, userItem("c1")));
-          // Controls reach neither thread management nor a model turn; only the resume
-          // reservation's own prompt did.
-          assert.isFalse(fixture.accepted.includes("command:c1"));
-          assert.isFalse(fixture.accepted.includes("command:c2"));
-          assert.deepStrictEqual(fixture.turns.slice(turnsBefore), [
-            `server:owner-work:${userItem("u1")}#2`,
-          ]);
-
-          // Cancelling the current item parks the list: B stays ready and nothing advances
-          // until the user resumes it explicitly.
-          yield* userSend("c3", "!work cancel #1");
-          assert.strictEqual(yield* statusOf(OWNER, userItem("u4")), "ready");
-          const parkedTurns = fixture.turns.length;
-          yield* settle;
-          assert.strictEqual(fixture.turns.length, parkedTurns);
-          yield* userSend("c4", "!work resume #2");
-          assert.strictEqual(yield* statusOf(OWNER, userItem("u4")), "active");
-          // u4 never started, so its own held message is delivered, once, under its own IDs.
-          assert.deepStrictEqual(fixture.turns.slice(parkedTurns), ["command:u4"]);
-        }).pipe(
-          Effect.provide(Layer.mergeAll(fixture.threads, serverLayer(fixture, dbPath, "service"))),
-        );
-      }),
-    ),
-  );
-
   it.live(
-    "delivers authenticated text, Telegram photos and corrections while owner work is blocked",
+    "delivers authenticated text, Telegram photos and corrections with active and blocked owner work",
     () =>
       withTempDb((dbPath) =>
         Effect.gen(function* () {
@@ -1087,10 +927,6 @@ describe("owner work through MCP ingress and dispatch", () => {
             const loop = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
             const threads = yield* ThreadManagementService.ThreadManagementService;
             yield* send("a", "Existing owner assignment");
-            yield* call(OWNER, "task_blocked", {
-              itemId: item("a"),
-              dependency: { kind: "task", taskId: "task-1" },
-            });
             const userSend = (
               messageId: string,
               text: string,
@@ -1107,14 +943,34 @@ describe("owner work through MCP ingress and dispatch", () => {
               } as never;
               return OwnerWorkIngress.withUserIngress(
                 loop,
-                threads,
                 command,
                 (input) => threads.dispatch(input).pipe(Effect.as("dispatched")),
                 () => "controlled",
               );
             };
 
-            assert.strictEqual(yield* userSend("text", "Check the fixture"), "dispatched");
+            assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+            assert.strictEqual(
+              yield* userSend("active", "Add this too", { stack: true }),
+              "dispatched",
+            );
+            assert.include(fixture.sent.get("command:active"), {
+              stack: true,
+              deliveryIntent: "auto",
+            });
+            assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+            yield* call(OWNER, "task_blocked", {
+              itemId: item("a"),
+              dependency: { kind: "task", taskId: "task-1" },
+            });
+            assert.strictEqual(
+              yield* userSend("text", "Check the fixture", { stack: true }),
+              "dispatched",
+            );
+            assert.include(fixture.sent.get("command:text"), {
+              stack: true,
+              deliveryIntent: "auto",
+            });
             for (const deliveryIntent of ["auto", "steer"]) {
               const messageId = `photo-${deliveryIntent}`;
               assert.strictEqual(
@@ -1146,6 +1002,7 @@ describe("owner work through MCP ingress and dispatch", () => {
             );
             assert.deepStrictEqual(fixture.accepted, [
               "command:a",
+              "command:active",
               "command:text",
               "command:photo-auto",
               "command:photo-steer",
@@ -1155,7 +1012,7 @@ describe("owner work through MCP ingress and dispatch", () => {
             const store = yield* OwnerWorkStore.OwnerWorkStore;
             assert.deepStrictEqual(
               (yield* store.load(OWNER)).items.map(({ id }) => id),
-              [item("a"), workItemId(OWNER, "correction")],
+              [item("a")],
             );
           }).pipe(
             Effect.provide(
@@ -1383,12 +1240,12 @@ describe("owner work through MCP ingress and dispatch", () => {
             dispatchMode: { type: "queue_after_active" },
           } as never;
           const ingress = <E>(send: (owned: OrchestrationV2Command) => Effect.Effect<string, E>) =>
-            OwnerWorkIngress.withUserIngress(loop, threads, command, send, () => "controlled");
-          // The first send is interrupted before it applies: no receipt, the reservation pending.
+            OwnerWorkIngress.withUserIngress(loop, command, send, () => "controlled");
+          // The first send is interrupted before it applies: no receipt or owner reservation.
           const first = yield* Effect.exit(ingress(() => Effect.interrupt));
           assert.isTrue(first._tag === "Failure");
           assert.isFalse(fixture.accepted.includes("command:i1"));
-          assert.strictEqual(yield* statusOf(OWNER, workItemId(OWNER, "i1")), "active");
+          assert.isUndefined(yield* statusOf(OWNER, workItemId(OWNER, "i1")));
           // The same command retried on the idle owner sends it now, exactly once.
           const dispatch = (owned: OrchestrationV2Command) =>
             threads.dispatch(owned).pipe(Effect.as("dispatched"));
@@ -1402,7 +1259,7 @@ describe("owner work through MCP ingress and dispatch", () => {
             ["command:i1"],
           );
           assert.deepStrictEqual(ownerDispatches(fixture), []);
-          assert.strictEqual(yield* statusOf(OWNER, workItemId(OWNER, "i1")), "active");
+          assert.isUndefined(yield* statusOf(OWNER, workItemId(OWNER, "i1")));
         }).pipe(
           Effect.provide(Layer.mergeAll(fixture.threads, serverLayer(fixture, dbPath, "service"))),
         );
@@ -1456,8 +1313,7 @@ describe("owner work through MCP ingress and dispatch", () => {
           ),
         );
         yield* Effect.gen(function* () {
-          const loop = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
-          const threads = yield* ThreadManagementService.ThreadManagementService;
+          const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
           const command = {
             type: "message.dispatch",
             commandId: "command:r1",
@@ -1469,20 +1325,16 @@ describe("owner work through MCP ingress and dispatch", () => {
             creationSource: "web",
             dispatchMode: { type: "queue_after_active" },
           } as never;
-          const sent: Array<string> = [];
           armed = true;
           const fiber = yield* Effect.forkChild(
-            OwnerWorkIngress.withUserIngress(
-              loop,
-              threads,
-              command,
-              (owned) =>
-                Effect.sync(() => sent.push("r1")).pipe(
-                  Effect.andThen(threads.dispatch(owned)),
-                  Effect.as("dispatched"),
-                ),
-              (reason) => reason,
-            ),
+            loop.admit({
+              ownerThreadId: OWNER,
+              ingress: { kind: "user" },
+              commandId: "command:r1",
+              messageId: "r1",
+              message: "Rotate the keys",
+              envelope: JSON.stringify(command),
+            }),
           );
           yield* Deferred.await(reached);
           // The user's cancel commits while admission still awaits its retention write.
@@ -1493,8 +1345,7 @@ describe("owner work through MCP ingress and dispatch", () => {
           });
           assert.isTrue(cancelled.ok);
           yield* Deferred.succeed(release, undefined);
-          assert.strictEqual(yield* Fiber.join(fiber), "closed");
-          assert.deepStrictEqual(sent, []);
+          assert.isTrue((yield* Fiber.join(fiber))?.closed);
           assert.isFalse(fixture.accepted.includes("command:r1"));
           assert.strictEqual(yield* statusOf(OWNER, workItemId(OWNER, "r1")), "cancelled");
           // Recovery has nothing to start: the cancelled reservation was never claimed.
