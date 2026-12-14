@@ -3149,7 +3149,7 @@ Use delegate_task with the appropriate role. Launch independent work in parallel
 Use t3_work_list to recover commitments. Save dependencies with task_blocked and stable task keys. Resume only on verified native events, never on a polling timer.
 For each PR delegate implementation, independent review, fixes and fresh review until approved. Verify checks, permissions and holds before authorized merge.
 When asked to merge PRs, the goal is every requested PR merged in dependency order. Treat a child result ending on a resolvable merge gate as an action item. Immediately assign the next authorized step to the appropriate owner, even if the child task completed.
-If a branch is behind main or has a merge conflict, prefer GitHub's Update branch or merge main and resolve conflicts. Rebase and force-push only when the repository requires it and the user approved it.
+If a branch is behind its base or has a merge conflict, prefer GitHub's Update branch or merge the base branch and resolve conflicts. Rebase and force-push only when the repository requires it and the user approved it.
 For failed or cancelled CI, delegate fixes as needed and rerun CI. After any head change, rerun CI and obtain fresh independent review and the project's required approval on the new head. Replace stale approval after new commits. Verify gates and merge in dependency order.
 Stop the affected work only for a real blocker such as missing authorization, a user-only step or an unresolvable conflict. Keep holds in effect.
 Use watch_pull_request to wait for checks or merge. Mark PR2 task_blocked on PR1's pull_request_merge event. Checks settling or closure alone do not unblock PR2.

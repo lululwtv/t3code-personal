@@ -2453,7 +2453,7 @@ effectIt.effect("starts the orchestrator with delegation and merge sequencing in
       "every requested PR merged in dependency order",
       "resolvable merge gate as an action item",
       "Immediately assign the next authorized step",
-      "behind main or has a merge conflict",
+      "behind its base or has a merge conflict",
       "Rebase and force-push only when the repository requires it and the user approved it",
       "failed or cancelled CI",
       "rerun CI and obtain fresh independent review",
