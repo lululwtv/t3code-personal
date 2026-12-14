@@ -2446,14 +2446,24 @@ effectIt.effect("starts the orchestrator with delegation and merge sequencing in
     });
     yield* harness.start;
     const start = harness.startRootRun.mock.calls[0]?.[0];
-    expect(start).toHaveProperty(
-      "ownerInstructions",
-      expect.stringContaining("watch_pull_request"),
-    );
-    expect(start).toHaveProperty(
-      "ownerInstructions",
-      expect.stringContaining("Never edit code yourself"),
-    );
+    for (const instruction of [
+      "Never edit code yourself",
+      "never on a polling timer",
+      "watch_pull_request",
+      "every requested PR merged in dependency order",
+      "resolvable merge gate as an action item",
+      "Immediately assign the next authorized step",
+      "behind its base or has a merge conflict",
+      "Rebase and force-push only when the repository requires it and the user approved it",
+      "failed or cancelled CI",
+      "rerun CI and obtain fresh independent review",
+      "required approval on the new head",
+      "stale approval after new commits",
+      "missing authorization, a user-only step or an unresolvable conflict",
+      "Respect owners, pauses, cancellations and approval boundaries",
+    ]) {
+      expect(start).toHaveProperty("ownerInstructions", expect.stringContaining(instruction));
+    }
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
