@@ -9,6 +9,7 @@ import {
   type OwnerQueueEntry,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { Atom } from "effect/reactivity";
 import { T, Var, useGT } from "gt-react";
 import { ListTodoIcon } from "lucide-react";
@@ -97,10 +98,11 @@ export function OwnerQueueDialog({
       else setAffected(result.value.affected);
       setClearIds(null);
       query.refresh();
-    } finally {
-      busy.current = false;
-      setPending(false);
+    } catch (error) {
+      setFailure(formatEnvironmentQueryError(Cause.fail(error)));
     }
+    busy.current = false;
+    setPending(false);
   };
 
   return (
@@ -130,7 +132,7 @@ export function OwnerQueueDialog({
             <T>Work for this chat.</T>
           </DialogDescription>
         </DialogHeader>
-        <DialogPanel className="space-y-3">
+        <DialogPanel>
           {query.error && (
             <p role="alert" className="text-sm text-destructive">
               {query.error}
