@@ -105,7 +105,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
 
 const TaskStatusTool = Tool.make("task_status", {
   description:
-    "Read your delegate after its completion wake. Live children mean unfinished work. workState tracks progress. Reading summary marks the final result delivered.",
+    "Don't poll before the completion wake. Live children mean unfinished work. workState tracks progress. Reading summary marks final delivery.",
   parameters: OrchestratorMcpTaskStatusInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
@@ -188,7 +188,7 @@ const ScheduleTaskTool = Tool.make("schedule_task", {
 const ListScheduledTasksTool = Tool.make("list_scheduled_tasks", {
   parameters: OrchestratorMcpListScheduledTasksInput,
   description:
-    "List tasks (default current project). Use scheduledTaskId to update or delete. In scheduled runs execute the prompt directly without looking up the task.",
+    "List tasks (default current project). Use scheduledTaskId to update or delete. Scheduled runs execute the prompt without task lookup.",
   success: OrchestratorMcpListScheduledTasksResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",

@@ -130,7 +130,7 @@ const question = Schema.Struct({
 const PendingRequestTool = Tool.make("t3_pending_request", {
   ...commandTool,
   description:
-    "List pending question ids, read or answer by requestId (default current thread). Excludes approvals.",
+    "List pending question ids. Read or answer by requestId (default current thread). Excludes approvals. Cannot approve permissions.",
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "read", "respond"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -224,7 +224,7 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
 const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
   ...commandTool,
   description:
-    "Start scheduled task now (full-access or default). Returns thread on start, else null.",
+    "Start scheduled task now (full-access or default). Returns thread or null. Success means started, not finished.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     taskId: ScheduledTaskId,
