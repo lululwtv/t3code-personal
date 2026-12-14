@@ -14,7 +14,7 @@ const shared = {
   ],
 };
 
-const ItemId = Schema.String.annotate({ description: "The work item's `id` from `t3_work_list`." });
+const ItemId = Schema.String;
 
 const WorkItemView = Schema.Struct({
   id: Schema.String,
@@ -42,7 +42,7 @@ const Dependency = Schema.Union([
 export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("t3_work_list", {
     ...shared,
-    description: "List this thread's open owner work items, their state and what each waits on.",
+    description: "List open work.",
     success: Schema.Struct({ open: Schema.Array(WorkItemView) }),
   })
     .annotate(Tool.Readonly, true)
@@ -52,15 +52,11 @@ export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("task_completed", {
     ...shared,
     description:
-      "Mark this thread's active work item done. `evidence` must quote output from this run's own tool, command or delegate results (merged PR head, passing check, fixture result). For read-only work with no such receipt, set `readOnly` and repeat the evidence verbatim in your final answer: the item completes only when that answer settles. The next ready item's held message is then delivered as its own turn after this one: `started` names it; finish this turn rather than starting it inline. Only the owning thread can call this.",
+      "Owner only. Quote this run's tool output. If read-only without receipts, set readOnly and repeat evidence verbatim in final answer. End turn for next item.",
     parameters: Schema.Struct({
       itemId: ItemId,
-      evidence: Schema.String.annotate({
-        description: "Text quoted from this run's receipts that proves the acceptance condition.",
-      }),
-      readOnly: Schema.optional(Schema.Boolean).annotate({
-        description: "Read-only work: complete when this run's final answer contains `evidence`.",
-      }),
+      evidence: Schema.String,
+      readOnly: Schema.optional(Schema.Boolean),
     }),
     success: Transition,
   })
@@ -70,7 +66,7 @@ export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("task_blocked", {
     ...shared,
     description:
-      "Save dependent work until the matching native event. Pass an existing itemId or a new task with a stable key, title and next step. Choose pull_request_merge for a watched PR that must merge, or pull_request for checks settling on its current head or the PR ending. Independent work can continue.",
+      "Pause itemId or task (stable key). Watched PRs: pull_request for checks/closure, pull_request_merge for merge. Other work can proceed.",
     parameters: Schema.Struct({
       itemId: Schema.optional(ItemId),
       task: Schema.optional(
