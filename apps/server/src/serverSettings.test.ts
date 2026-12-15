@@ -149,6 +149,28 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal((yield* service.updateSettings(change)).globalMainThreadId, "other");
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
+  it.effect("reopens complete role models and schedules when only one field changes", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const defaults = DEFAULT_SERVER_SETTINGS;
+      const patch = {
+        coderModel: { ...defaults.coderModel, options: [{ id: "reasoningEffort", value: "high" }] },
+        orchestratorModel: { ...defaults.orchestratorModel, model: "other" },
+        reviewerModel: { ...defaults.reviewerModel, model: "other" },
+        tracerModel: { ...defaults.tracerModel, model: "other" },
+        overnightSchedule: { ...defaults.overnightSchedule, minutes: 120 },
+      };
+      yield* service.updateSettings(yield* decodeServerSettingsPatch(patch));
+      const reopened = yield* decodeServerSettingsJson(
+        yield* fs.readFileString(config.settingsPath),
+      );
+      for (const key of Object.keys(patch) as Array<keyof typeof patch>) {
+        assert.deepEqual(reopened[key], patch[key]);
+      }
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
   it.effect("persists and broadcasts model preferences to other connected clients", () =>
     Effect.scoped(
       Effect.gen(function* () {
