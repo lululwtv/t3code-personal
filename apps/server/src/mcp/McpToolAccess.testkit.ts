@@ -42,6 +42,7 @@ export const liveThreadShell = (
     forkedFrom: null,
     latestRunId: null,
     activeRunId: modes.activeRunId === undefined ? RunId.make("run:mcp-test") : modes.activeRunId,
+    activeRunProviderInstanceId: modes.activeRunId === null ? null : providerInstanceId,
     status: "running",
     pendingRuntimeRequest: null,
     latestVisibleMessage: null,
