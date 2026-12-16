@@ -7980,12 +7980,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const projectId = ProjectId.make("project:projection-shell-interruptible");
       const runId = RunId.make("run:projection-shell-interruptible");
       const rootNodeId = NodeId.make("node:projection-shell-interruptible");
+      const scheduledProvider = ProviderInstanceId.make("claudeAgent");
       const run = {
         id: runId,
         threadId,
         ordinal: 1,
-        providerInstanceId,
-        modelSelection,
+        providerInstanceId: scheduledProvider,
+        modelSelection: { instanceId: scheduledProvider, model: "claude-sonnet-5-5" },
         providerThreadId: null,
         userMessageId: MessageId.make("message:projection-shell-interruptible"),
         rootNodeId,
@@ -8047,6 +8048,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       );
       assert.equal(shell?.status, "running");
       assert.equal(shell?.activeRunId, runId);
+      assert.equal(shell?.providerInstanceId, providerInstanceId);
+      assert.equal(shell?.activeRunProviderInstanceId, scheduledProvider);
       assert.equal(
         shell?.latestRunRequestedAt && DateTime.toEpochMillis(shell.latestRunRequestedAt),
         DateTime.toEpochMillis(now),
