@@ -1,6 +1,7 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
-import { OrchestratorToolkit } from "./tools.ts";
+import { compactThreadFields, OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -155,11 +156,13 @@ const handlers = {
       return yield* service.createThreads(scope, input);
     }),
   ),
-  t3_thread_list: McpToolAccess.readsHistory((input) =>
+  t3_thread_list: McpToolAccess.readsHistory(({ detail, ...input }) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.listThreads(scope, input);
+      const page = yield* service.listThreads(scope, input);
+      if (detail) return page;
+      return { ...page, threads: page.threads.map((row) => Struct.pick(row, compactThreadFields)) };
     }),
   ),
   t3_thread_read: McpToolAccess.readsHistory(({ full, ...input }) =>

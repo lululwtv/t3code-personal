@@ -29,6 +29,7 @@ import {
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadListInput,
+  OrchestratorMcpThreadListItem,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadInput,
   OrchestratorMcpThreadReadResult,
@@ -239,11 +240,19 @@ const CreateThreadsTool = Tool.make("create_threads", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+export const compactThreadFields = ["threadId", "title", "link", "status", "updatedAt"] as const;
+const CompactThread = OrchestratorMcpThreadListItem.mapFields(Struct.pick(compactThreadFields));
+
 const ThreadListTool = Tool.make("t3_thread_list", {
-  description:
-    "List threads newest first, in one project or with `allProjects`. Page with `cursor`.",
-  parameters: OrchestratorMcpThreadListInput,
-  success: OrchestratorMcpThreadListResult,
+  description: "Newest first. cursor=nextCursor. detail for full rows.",
+  parameters: Schema.Struct({
+    ...OrchestratorMcpThreadListInput.fields,
+    detail: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Struct({
+    ...OrchestratorMcpThreadListResult.fields,
+    threads: Schema.Array(Schema.Union([OrchestratorMcpThreadListItem, CompactThread])),
+  }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,

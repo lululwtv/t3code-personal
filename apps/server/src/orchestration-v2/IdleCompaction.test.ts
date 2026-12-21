@@ -8,6 +8,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
@@ -17,6 +18,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
@@ -25,6 +27,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as IdleCompactionService from "./IdleCompactionService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 
 import { idleCompactionWindow, type IdleCompactionRecords } from "./IdleCompaction.ts";
 
@@ -38,7 +41,11 @@ const providerThreadId = ProviderThreadId.make("provider-thread");
 const modelSelection = { instanceId, model: "claude-opus-5-5" };
 
 function records(
-  usage: { readonly usedTokens?: number; readonly cacheExpiresInMs?: number } = {},
+  usage: {
+    readonly usedTokens?: number;
+    readonly cacheExpiresInMs?: number;
+    readonly maxTokens?: number;
+  } = {},
 ): { -readonly [Key in keyof IdleCompactionRecords]: IdleCompactionRecords[Key] } {
   const messageId = MessageId.make("message-1");
   const nodeId = NodeId.make("root-node");
@@ -106,7 +113,7 @@ function records(
         id: providerThreadId,
         driver: ProviderDriverKind.make("claudeAgent"),
         providerInstanceId: instanceId,
-        providerSessionId: null,
+        providerSessionId: ProviderSessionId.make("session"),
         appThreadId: threadId,
         ownerNodeId: nodeId,
         nativeThreadRef: null,
@@ -134,6 +141,7 @@ function records(
         completedAt: at(),
         tokenUsage: {
           usedTokens: usage.usedTokens ?? 250_000,
+          maxTokens: usage.maxTokens,
           ...(usage.cacheExpiresInMs === undefined
             ? {}
             : { promptCacheExpiresAt: DateTime.formatIso(at(usage.cacheExpiresInMs)) }),
@@ -148,6 +156,26 @@ function records(
 }
 
 describe("idleCompactionWindow", () => {
+  it("uses only current root occupancy and prefers the native threshold to the window", () => {
+    const data = records({ usedTokens: 179_999, maxTokens: 200_000 });
+    expect(idleCompactionWindow(data, NOW_MS)).toBeNull();
+    const turn = data.providerTurns[0]!;
+    const tokenUsage = { ...turn.tokenUsage!, autoCompactThreshold: 179_999 };
+    data.providerTurns = [{ ...turn, tokenUsage }];
+    expect(idleCompactionWindow(data, NOW_MS)?.reason).toBe("contextSize");
+    const switched = { ...data.thread, modelSelection: { ...modelSelection, model: "other" } };
+    expect(idleCompactionWindow({ ...data, thread: switched }, NOW_MS)).toBeNull();
+    data.providerTurns = [{ ...turn, tokenUsage, nodeId: NodeId.make("old") }];
+    expect(idleCompactionWindow(data, NOW_MS)).toBeNull();
+    data.providerTurns = [{ ...turn, tokenUsage: undefined }];
+    data.providerThreads = [
+      { ...data.providerThreads[0]!, contextUsage: { usedTokens: 180_000, maxTokens: 200_000 } },
+    ];
+    expect(idleCompactionWindow(data, NOW_MS)?.reason).toBe("contextSize");
+    data.messages = [{ ...data.messages[0]!, text: "/compact" }];
+    expect(idleCompactionWindow(data, NOW_MS)).toBeNull();
+  });
+
   it("skips small contexts, unknown expiry, other providers, switched threads, compactions, and side chats", () => {
     const cache = { cacheExpiresInMs: 60 * MINUTE_MS };
     expect(idleCompactionWindow(records({ ...cache, usedTokens: 199_999 }), NOW_MS)).toBeNull();
@@ -194,14 +222,22 @@ describe("idleCompactionWindow", () => {
 
 describe("IdleCompactionService", () => {
   it.effect.each([
-    { mode: "onReturn", reads: 0 },
+    { mode: "onReturn", reads: 1, dispatches: 0 },
     { mode: "beforeCacheExpires", reads: 1 },
     { mode: "beforeCacheExpires", override: "off", reads: 0 },
     { mode: "beforeCacheExpires", projectDisabled: true, reads: 0 },
-    { mode: "beforeCacheExpires", driver: "codex", instance: "codex", reads: 0 },
+    {
+      mode: "onReturn",
+      driver: "codex",
+      instance: "codex",
+      pressure: true,
+      reads: 2,
+      dispatches: 1,
+    },
+    { mode: "onReturn", driver: "fx", instance: "fx", pressure: true, reads: 1, dispatches: 0 },
     { mode: "beforeCacheExpires", unconfigured: true, reads: 1 },
   ] as const)(
-    "loads history only for eligible idle compaction: $mode/$override/$enabled/$projectDisabled/$instance/$unconfigured",
+    "gates automatic compaction on settings and native support: $mode/$override/$projectDisabled/$instance",
     (scenario) => {
       const test = {
         override: "default",
@@ -215,7 +251,11 @@ describe("IdleCompactionService", () => {
           "instance" in test ? test.instance : "claudeAgent",
         );
         const driver = ProviderDriverKind.make("driver" in test ? test.driver : "claudeAgent");
-        const base = records({ cacheExpiresInMs: 2 * MINUTE_MS });
+        const base = records(
+          "pressure" in test
+            ? { usedTokens: 180_000, maxTokens: 200_000 }
+            : { cacheExpiresInMs: 2 * MINUTE_MS },
+        );
         const data: OrchestrationV2ThreadProjection = {
           ...base,
           thread: {
@@ -260,6 +300,14 @@ describe("IdleCompactionService", () => {
           },
         });
         const dependencies = Layer.mergeAll(
+          Layer.mock(ProviderSessionManagerV2)({
+            get: () =>
+              Effect.succeedSome({
+                instanceId: selectedInstance,
+                driver,
+                ...(driver === "fx" ? {} : { compactThread: () => Effect.void }),
+              } as unknown as ProviderAdapterV2SessionRuntime),
+          }),
           Layer.mock(Orchestrator.OrchestratorV2)({
             streamDomainEvents: Stream.make({
               id: EventId.make("idle-completed"),
@@ -269,8 +317,13 @@ describe("IdleCompactionService", () => {
               occurredAt: at(),
               payload: data.runs[0]!,
             }),
-            dispatch: () =>
+            dispatch: (command) =>
               Effect.sync(() => {
+                if ("pressure" in test)
+                  expect(command).toMatchObject({
+                    text: "/compact",
+                    idleCompaction: "contextSize",
+                  });
                 dispatches++;
                 return { sequence: 1, storedEvents: [] };
               }),
@@ -313,7 +366,7 @@ describe("IdleCompactionService", () => {
           yield* Deferred.await(done);
         }).pipe(Effect.provide(dependencies), Effect.withTracer(tracer));
         expect(historyReads).toBe(test.reads);
-        expect(dispatches).toBe(test.reads);
+        expect(dispatches).toBe("dispatches" in test ? test.dispatches : test.reads);
       });
     },
   );
@@ -369,6 +422,7 @@ describe("IdleCompactionService", () => {
       const dispatched: Array<string> = [];
       const streamDone = yield* Deferred.make<void>();
       const dependencies = Layer.mergeAll(
+        Layer.mock(ProviderSessionManagerV2)({}),
         Layer.mock(Orchestrator.OrchestratorV2)({
           // A delegated completion on the earlier run lands after the later run completed.
           streamDomainEvents: Stream.make(completed(laterRun), completed(earlierRun)).pipe(
