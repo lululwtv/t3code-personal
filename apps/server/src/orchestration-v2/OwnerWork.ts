@@ -140,7 +140,7 @@ export type WorkResult =
   | { readonly ok: false; readonly reason: Exclude<WorkRejection, "loop_open"> }
   | { readonly ok: false; readonly reason: "loop_open"; readonly requiredStep: string };
 
-export function loopCompletionBlocker(item: WorkItem): string | null {
+function loopCompletionBlocker(item: WorkItem): string | null {
   if (item.loopUnreadable)
     return "Delivery loop unreadable. Restore it before completing this item.";
   const loop = item.loop;
