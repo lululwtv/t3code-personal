@@ -32,5 +32,5 @@ export const namedTestFiles = cliTestFiles();
 
 // Vitest applies CLI and VITEST_MAX_WORKERS overrides after config defaults.
 export const focusedTestWorkers = namedTestFiles.then((files) =>
-  files && process.env.T3CODE_THREAD_ID?.trim() && !process.env.CI ? { maxWorkers: 1 } : {},
+  files && process.env.T3CODE_THREAD_ID?.trim() && !process.env.CI ? { maxWorkers: 2 } : {},
 );
