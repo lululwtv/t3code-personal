@@ -1,6 +1,8 @@
 import type { OwnerQueueAction } from "@t3tools/contracts";
 import {
   CommandId,
+  RuntimeRequestId,
+  type OrchestrationV2RuntimeRequest,
   MessageId,
   OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
@@ -25,6 +27,10 @@ import { terminalPullRequestHead } from "./pullRequestWatch.ts";
 import { attachmentIsPendingUpload } from "./AttachmentClaims.ts";
 import {
   blockTask,
+  continueReviewedWork,
+  rejectFollowUp,
+  dependencyResolved,
+  runEnded,
   currentItem,
   MIN_EVIDENCE_LENGTH,
   responseSettled,
@@ -51,6 +57,7 @@ import {
   type WorkResult,
   type WorkSource,
 } from "./OwnerWork.ts";
+import { latestRestartContinuation } from "./RestartBackgroundNote.ts";
 import { runFinalAnswer, runReceiptMatches } from "./GoalLoop.ts";
 import * as OwnerWorkStore from "./OwnerWorkStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -132,8 +139,15 @@ export class OwnerWorkLoop extends Context.Service<
     }) => Effect.Effect<Admission | null, OwnerWorkLoopError>;
     /** The admitting send was accepted; an initial start needs no other turn. */
     readonly admitted: (admission: Admission) => Effect.Effect<void>;
+    readonly continueAssignment: (input: {
+      readonly ownerThreadId: ThreadId;
+      readonly wakeRunId: string;
+      readonly source: WorkSource;
+    }) => Effect.Effect<Admission, OwnerWorkLoopError>;
     /** The admitting send failed; the item was never delivered. */
     readonly withdraw: (admission: Admission) => Effect.Effect<void>;
+    /** The admitting follow-up was interrupted; its command receipt decides whether it applied. */
+    readonly interrupted: (admission: Admission) => Effect.Effect<void>;
     /** A trusted user's pause, cancel or resume. `ref` is `#seq` or an item ID. */
     readonly control: (input: {
       readonly ownerThreadId: ThreadId;
@@ -219,12 +233,32 @@ const dependencyFromEvent = (event: OrchestrationV2DomainEvent): WorkDependency 
   }
 };
 
+const granted = (request: OrchestrationV2RuntimeRequest | undefined) =>
+  request?.kind === "permission" &&
+  request.status === "resolved" &&
+  (request.decision === "accept" ||
+    request.decision === "acceptForSession" ||
+    request.decision === "acceptAlways");
+
 const dispatchPrompt = (state: OwnerWorkState, dispatch: WorkDispatch) => {
   const item = state.items.find((entry) => entry.id === dispatch.itemId);
+  if (dispatch.kind === "review") {
+    return [
+      `Owner wake for ${dispatch.ownerThreadId}, item ${dispatch.itemId}. The assignment remains open.`,
+      `Read the owner's latest result with t3_thread_read and compare it with your assignment. Check partial effects, pending work, dependencies, holds and permissions.`,
+      `Use t3_thread_send once to that same thread with mode "queue" and ownerWakeRunId "${dispatch.endedRunId}". Name the missing authorized action and required proof. A diagnosis alone does not finish a requested fix.`,
+      "For finished investigation-only work request the completion receipt only. For a real blocker request task_blocked with the exact dependency. Never expand scope, interrupt live work or start another owner.",
+    ].join("\n");
+  }
   return [
     `Resume owner work item #${item?.seq ?? "?"}: ${item?.title ?? dispatch.itemId}`,
     `Item: ${dispatch.itemId}`,
     ...(item ? [`Next step: ${item.nextStep}`] : []),
+    ...(dispatch.endedRunId
+      ? [
+          "Check prior results and partial effects first. Finish only the missing authorized action. If investigation alone was requested, report its evidence without making changes. Preserve holds and approvals.",
+        ]
+      : []),
     "",
     "Act on it now rather than only describing a plan. Call `task_completed` with this item and verifiable evidence when it is done, or `task_blocked` with its exact dependency.",
   ].join("\n");
@@ -302,6 +336,7 @@ const make = Effect.gen(function* () {
     );
 
   const userReplay = yield* Effect.serviceOption(OwnerWorkUserReplay);
+  const engine = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
 
@@ -445,9 +480,17 @@ const make = Effect.gen(function* () {
     dispatch: WorkDispatch,
     state: OwnerWorkState,
     shell: { readonly projectId: Parameters<typeof threads.sendToThread>[0]["projectId"] },
+    ownerThreadId: ThreadId,
   ) {
-    const ownerThreadId = ThreadId.make(dispatch.ownerThreadId);
     const item = state.items.find((entry) => entry.id === dispatch.itemId);
+    if (dispatch.kind === "escalate") {
+      yield* threads.dispatch({
+        type: "thread.mark-unread",
+        threadId: ownerThreadId,
+        commandId: CommandId.make(`server:owner-work:${dispatch.id}`),
+      });
+      return;
+    }
     const source = item?.source;
     if (dispatch.kind === "source" && item && source) {
       // Replays the admitting send exactly: an applied command returns its receipt.
@@ -468,6 +511,10 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const isLive = <S extends { readonly archivedAt: unknown; readonly deletedAt: unknown }>(
+    shell: S | null,
+  ): shell is S => shell !== null && shell.archivedAt === null && shell.deletedAt === null;
+
   /**
    * Idempotent: the command and message IDs derive from the dispatch or its source, so a resend
    * after a crash between delivery and acknowledgement replays the same receipt instead of a new
@@ -475,16 +522,27 @@ const make = Effect.gen(function* () {
    */
   const deliver = Effect.fn("OwnerWorkLoop.deliver")(
     function* (dispatch: WorkDispatch) {
-      const ownerThreadId = ThreadId.make(dispatch.ownerThreadId);
-      const shell = yield* threads.getThreadShell(ownerThreadId);
-      if (shell === null || shell.archivedAt !== null || shell.deletedAt !== null) return false;
+      // Follow-ups require a live MCP caller. Only that authorized ingress can send them.
+      if (dispatch.followUp) return false;
+      let target = ThreadId.make(dispatch.reviewer ?? dispatch.ownerThreadId);
+      let shell = yield* threads.getThreadShell(target);
+      // An escalation must reach someone: a gone assigning thread falls back to flagging the owner.
+      if (dispatch.kind === "escalate" && dispatch.reviewer && !isLive(shell)) {
+        target = ThreadId.make(dispatch.ownerThreadId);
+        shell = yield* threads.getThreadShell(target);
+      }
+      if (!isLive(shell)) return false;
+      if (target !== dispatch.ownerThreadId) {
+        const owner = yield* threads.getThreadShell(ThreadId.make(dispatch.ownerThreadId));
+        if (!isLive(owner)) return false;
+      }
       // The claim commits in one transaction with the user's holds: a hold that committed first
       // refuses it, so the send never starts; the snapshot it returns is the one sent.
       const claimed = yield* store.apply(dispatch.ownerThreadId, (state) =>
         claimDispatch(state, dispatch.id),
       );
       if (!claimed.ok || claimed.next === null) return false;
-      yield* send(claimed.next, claimed.state, shell).pipe(
+      yield* send(claimed.next, claimed.state, shell, target).pipe(
         Effect.retry(DELIVERY_RETRY),
         Effect.tapError(() =>
           store
@@ -576,6 +634,17 @@ const make = Effect.gen(function* () {
         settled =
           task !== undefined &&
           ["completed", "failed", "cancelled", "interrupted"].includes(task.status);
+      } else if (dependency.kind === "access") {
+        const request = yield* projections.value.getRuntimeRequest(
+          owner,
+          RuntimeRequestId.make(dependency.ref),
+        );
+        if (granted(request)) {
+          yield* run(owner, (state) =>
+            dependencyResolved(state, { actor: { kind: "system" }, dependency }),
+          );
+        }
+        return;
       } else if (dependency.kind === "approval") {
         const request = yield* projections.value.getRuntimeRequest(
           owner,
@@ -620,6 +689,19 @@ const make = Effect.gen(function* () {
     owner: ThreadId,
     dependency: BlockDependency,
   ) {
+    if (dependency.kind === "access") {
+      const request = Option.isNone(projections)
+        ? undefined
+        : yield* projections.value
+            .getRuntimeRequest(owner, RuntimeRequestId.make(dependency.ref))
+            .pipe(Effect.mapError(toLoopError));
+      if (request?.kind !== "permission" || (request.status !== "pending" && !granted(request))) {
+        return yield* new OwnerWorkLoopError({
+          message: "Access requires this thread's pending permission request ID.",
+        });
+      }
+      return dependency;
+    }
     if (dependency.kind !== "pull_request" && dependency.kind !== "pull_request_merge")
       return dependency;
     const watched = yield* watchedPullRequest(owner, dependency.url, { activeOnly: true }).pipe(
@@ -639,7 +721,48 @@ const make = Effect.gen(function* () {
     } satisfies WorkDependency;
   });
 
+  const reconcileFollowUp = (dispatch: WorkDispatch, followUp: WorkSource) =>
+    threads
+      .hasReceipt(CommandId.make(followUp.commandId))
+      .pipe(
+        Effect.flatMap((applied) =>
+          store.apply(dispatch.ownerThreadId, (state) =>
+            applied ? dispatchSent(state, dispatch.id) : rejectFollowUp(state, dispatch.id),
+          ),
+        ),
+      );
+
   const service = OwnerWorkLoop.of({
+    continueAssignment: Effect.fn("OwnerWorkLoop.continueAssignment")(function* (input) {
+      const result = yield* store
+        .apply(input.ownerThreadId, (state) => {
+          const replay = state.dispatches.find(
+            (entry) =>
+              entry.followUp?.commandId === input.source.commandId &&
+              entry.followUp.envelope === input.source.envelope,
+          );
+          if (replay?.status === "sent") return { ok: true, state, duplicate: true, next: replay };
+          // Startup reconciles crashed claims first, so a held claim is a caller still sending.
+          if (replay?.status === "claimed") return { ok: false, reason: "held" } as const;
+          if (replay) return claimDispatch(state, replay.id);
+          const reserved = continueReviewedWork(state, input.wakeRunId, input.source);
+          return reserved.ok && reserved.next
+            ? claimDispatch(reserved.state, reserved.next.id)
+            : reserved;
+        })
+        .pipe(Effect.mapError(toLoopError));
+      if (!result.ok || result.next === null) {
+        return yield* new OwnerWorkLoopError({
+          message: "No matching open wake from this assigning thread. Do not repeat the send.",
+        });
+      }
+      return {
+        ownerThreadId: input.ownerThreadId,
+        itemId: result.next.itemId,
+        startDispatchId: result.next.id,
+        queued: false,
+      };
+    }),
     admit: Effect.fn("OwnerWorkLoop.admit")(function* (input) {
       const itemId = workItemId(input.ownerThreadId, input.messageId);
       // Pinned before the admission commits: a crash or failure between the commit and the
@@ -748,11 +871,29 @@ const make = Effect.gen(function* () {
     ),
     withdraw: Effect.fn("OwnerWorkLoop.withdraw")((admission) =>
       store
-        .apply(admission.ownerThreadId, (state) => withdrawRequest(state, admission.itemId))
+        .apply(admission.ownerThreadId, (state) =>
+          admission.startDispatchId &&
+          state.dispatches.some((entry) => entry.id === admission.startDispatchId && entry.followUp)
+            ? rejectFollowUp(state, admission.startDispatchId)
+            : withdrawRequest(state, admission.itemId),
+        )
         .pipe(
           Effect.andThen(retain(admission.ownerThreadId)),
           logged("Owner work withdrawal failed"),
         ),
+    ),
+    interrupted: Effect.fn("OwnerWorkLoop.interrupted")((admission) =>
+      store.load(admission.ownerThreadId).pipe(
+        Effect.flatMap((state) => {
+          const dispatch = state.dispatches.find((entry) => entry.id === admission.startDispatchId);
+          return dispatch?.followUp
+            ? reconcileFollowUp(dispatch, dispatch.followUp).pipe(
+                Effect.andThen(retain(admission.ownerThreadId)),
+              )
+            : Effect.void;
+        }),
+        logged("Owner work interrupted follow-up reconciliation failed"),
+      ),
     ),
     control: Effect.fn("OwnerWorkLoop.control")((input) =>
       run(input.ownerThreadId, (state) => {
@@ -833,17 +974,38 @@ const make = Effect.gen(function* () {
     ),
   });
 
+  // Snapshot before exposing the service, so startup never rolls back a live caller's claim.
+  const reconcileFollowUps = Effect.gen(function* () {
+    for (const dispatch of yield* store.pendingDispatches()) {
+      if (dispatch.followUp) yield* reconcileFollowUp(dispatch, dispatch.followUp);
+    }
+  }).pipe(logged("Owner work follow-up reconciliation failed"));
+
   const recoverPending = (ownerThreadId?: string) =>
     store.pendingDispatches().pipe(
       Effect.flatMap((pending) =>
         Effect.forEach(
-          pending.filter((d) => ownerThreadId === undefined || d.ownerThreadId === ownerThreadId),
+          pending.filter(
+            (d) =>
+              ownerThreadId === undefined ||
+              d.ownerThreadId === ownerThreadId ||
+              d.reviewer === ownerThreadId,
+          ),
           deliver,
           { discard: true },
         ),
       ),
       Effect.catchCause((cause) => Effect.logWarning("Owner work recovery failed", { cause })),
     );
+
+  // Read before the service is exposed: a reservation a live caller commits later waits for its
+  // run's end, so startup recovery never delivers it into the reporting run.
+  const snapshotStartupRecovery = store.pendingDispatches().pipe(
+    Effect.map((pending) => Effect.forEach(pending, deliver, { discard: true })),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Owner work recovery failed", { cause }).pipe(Effect.as(Effect.void)),
+    ),
+  );
 
   /**
    * Startup: a task or approval that settled while the server was down never emits its event
@@ -864,8 +1026,7 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  // A turn ending can settle a read-only claim. By itself it says nothing about child readiness.
-  const settleAfterTurn = (ownerThreadId: string, runId: string) =>
+  const settleClaim = (ownerThreadId: string, runId: string) =>
     finalAnswer(ThreadId.make(ownerThreadId), runId as RunId).pipe(
       Effect.flatMap((answer) =>
         run(ownerThreadId, (state) =>
@@ -890,7 +1051,9 @@ const make = Effect.gen(function* () {
           .getRun(ThreadId.make(ownerThreadId), runId as RunId)
           .pipe(
             Effect.flatMap((claimed) =>
-              claimed?.status === "completed" ? settleAfterTurn(ownerThreadId, runId) : Effect.void,
+              claimed && TERMINAL_RUN_STATUSES.has(claimed.status)
+                ? settleClaim(ownerThreadId, runId)
+                : Effect.void,
             ),
           ),
       { discard: true },
@@ -901,8 +1064,92 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  // Both startup and the live stream use the current projection, never the replayed payload.
+  const reconcileDeliveries = Effect.fn("OwnerWorkLoop.reconcileDeliveries")(
+    function* (target: string | undefined, expectedRunId: string | undefined) {
+      if (Option.isNone(projections)) return;
+      const projection = projections.value;
+      const deliveries = yield* store.activeDeliveries(target);
+      for (const delivery of deliveries) {
+        const threadId = ThreadId.make(delivery.target);
+        const { runs } = yield* projection.getThreadRecords(threadId, ["runs"], {
+          runForMessageId: MessageId.make(delivery.messageId),
+        });
+        const source = runs[0];
+        if (!source || source.userMessageId !== delivery.messageId) continue;
+        let ended = source;
+        if (
+          source.status === "interrupted" ||
+          source.status === "failed" ||
+          source.status === "cancelled"
+        ) {
+          if (Option.isSome(engine) && (yield* engine.value.restartContinuationPending(source))) {
+            yield* engine.value.awaitRestartContinuation(source);
+          }
+          const chain = yield* projection.getThreadRecords(threadId, ["runs"], {
+            runIds: [source.id],
+            includeRestartContinuations: true,
+          });
+          ended = latestRestartContinuation(chain.runs, source);
+        }
+        if (
+          !ended ||
+          ended.threadId !== threadId ||
+          (expectedRunId !== undefined && ended.id !== expectedRunId) ||
+          (ended.status !== "completed" &&
+            ended.status !== "failed" &&
+            ended.status !== "interrupted")
+        )
+          continue;
+        // Other runs may belong to independent assignments. The delivered message and
+        // revision, not the thread-wide latest run, fence duplicate and stale events.
+        const current = yield* projection.getThreadRecords(threadId, ["turnItems"], {
+          turnItemRunIds: [ended.id],
+          turnItemTypes: ["run_interrupt_request"],
+        });
+        if (
+          current.turnItems.some(
+            (entry) => entry.type === "run_interrupt_request" && entry.runId === ended.id,
+          )
+        )
+          continue;
+        yield* run(delivery.owner, (state) =>
+          runEnded(state, {
+            dispatchId: delivery.dispatchId,
+            runId: ended.id,
+            userMessageId: source.userMessageId,
+          }),
+        );
+      }
+    },
+    (effect) => logged("Owner work run-end reconciliation failed")(effect),
+  );
+
+  const settleAfterTurn = Effect.fn("OwnerWorkLoop.settleAfterTurn")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    status: string,
+  ) {
+    if (status === "completed") yield* settleClaim(threadId, runId);
+    if (status === "interrupted" || status === "failed") {
+      yield* run(threadId, (state) =>
+        responseSettled(state, {
+          actor: { kind: "system" },
+          runId,
+          finalAnswer: null,
+        }),
+      ).pipe(logged("Owner work claim release failed"));
+    }
+    yield* reconcileDeliveries(threadId, runId);
+    yield* recoverPending(threadId);
+  });
+
   return {
     service,
+    reconcileFollowUps,
+    snapshotStartupRecovery,
+    reconcileDependency,
+    reconcileDeliveries,
     resolve,
     recoverPending,
     reconcileDependencies,
@@ -934,32 +1181,43 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const {
       service,
+      reconcileFollowUps,
+      snapshotStartupRecovery,
+      reconcileDependency,
       resolve,
       recoverPending,
       reconcileDependencies,
       reconcileClaims,
+      reconcileDeliveries,
       settleAfterTurn,
     } = yield* make;
     const engine = yield* Orchestrator.OrchestratorV2;
+    yield* reconcileFollowUps;
+    const recoverStartup = yield* snapshotStartupRecovery;
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) => {
         if (event.type === "thread.unarchived") return recoverPending(event.threadId);
-        // Only a normally finished turn settles a response; failed or interrupted ones may have left
-        // ambiguous side effects and wait for the user.
         if (event.type === "run.updated") {
           const { status, threadId, id } = event.payload;
           if (!TERMINAL_RUN_STATUSES.has(status)) return Effect.void;
-          // A reservation committed mid-run (a completion) is delivered once the run has exited.
-          return (status === "completed" ? settleAfterTurn(threadId, id) : Effect.void).pipe(
-            Effect.andThen(recoverPending(threadId)),
-          );
+          return settleAfterTurn(threadId, id, status);
         }
         const dependency = dependencyFromEvent(event);
+        if (event.type === "runtime-request.updated" && granted(event.payload)) {
+          return reconcileDependency(event.threadId, {
+            kind: "access",
+            ref: event.payload.id,
+          }).pipe(Effect.andThen(dependency === null ? Effect.void : resolve(dependency)));
+        }
         return dependency === null ? Effect.void : resolve(dependency);
       }),
     );
     yield* forkParked(
-      reconcileDependencies.pipe(Effect.andThen(reconcileClaims), Effect.andThen(recoverPending())),
+      reconcileDependencies.pipe(
+        Effect.andThen(reconcileClaims),
+        Effect.andThen(recoverStartup),
+        Effect.andThen(reconcileDeliveries(undefined, undefined)),
+      ),
     );
     return service;
   }),
