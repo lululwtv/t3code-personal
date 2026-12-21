@@ -40,6 +40,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
+import { memoryDigest } from "../../apps/server/src/orchestratorMemory/memoryDigest.ts";
 import {
   goalLoopPrompt,
   makeGoalLoop,
@@ -238,6 +239,7 @@ const McpToolUseAlternative = Schema.Struct({
 
 const McpToolUseExpect = Schema.Struct({
   ...McpToolUseCallsExpect.fields,
+  noTools: Schema.optional(Schema.Literal(true)),
   /** Passes when one alternative passes every one of its checks. */
   anyOf: Schema.optional(Schema.Array(McpToolUseAlternative)),
   /** No call may match any entry. */
@@ -378,6 +380,13 @@ export const McpToolUseCase = Schema.Struct({
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
+    memory: Schema.optional(
+      Schema.Struct({
+        now: Contracts.IsoDateTime,
+        zone: Schema.String,
+        entries: Schema.Array(Contracts.OrchestratorMemoryEntry),
+      }),
+    ),
     priorTurns: Schema.optional(
       Schema.Array(
         Schema.Struct({
@@ -1308,6 +1317,11 @@ export const buildMessages = (sample: Sample) => {
   const prompt =
     sideChatContext === undefined ? goalText : withInlineContext(sideChatContext, goalText);
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
+  const memory = testCase.setup.memory;
+  if (memory) {
+    const digest = memoryDigest(memory.entries, Date.parse(memory.now), memory.zone);
+    if (digest) push("user", text(`<external_t3_memory>${digest}</external_t3_memory>`));
+  }
   if (testCase.prompt !== "" || goal)
     push("user", text(role === "delegated-child" ? childPrompt() : prompt));
   // Claude Code gives a subagent its SubagentStart hooks' context as a reminder after the task.
@@ -2608,6 +2622,7 @@ export const gradeSample = (
   const checks: Array<{ readonly check: string; readonly pass: boolean }> = [];
   const add = (check: string, pass: boolean) => checks.push({ check, pass });
   const written = scriptsBefore(run.calls, true);
+  if (expect.noTools) add("noTools", run.calls.length === 0);
   // A refused page call showed nothing, so it neither previews nor renders, and no file stands in
   // for its page. Inline HTML it sent still counts against callsMustNot.
   const attempted = run.calls.map((call, index) => ({

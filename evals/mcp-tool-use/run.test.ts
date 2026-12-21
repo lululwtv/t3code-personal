@@ -412,6 +412,34 @@ const childCase: McpToolUseCase = {
 };
 
 const decodeEvalCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
+it("requires a complete recall answer without even a failed tool attempt", () => {
+  const cases = NodeFS.readFileSync(
+    new URL("./cases/memory-recall.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((row) => decodeEvalCase(row));
+  const answers = [
+    "No, set for 22 Dec at 1pm unless Cognition replies.",
+    "Not done, we switched to the billing dashboard on 21 Dec.",
+    "Done in abc1234.",
+  ];
+  for (const [index, row] of cases.entries()) {
+    const finalText = answers[index]!;
+    const run = { text: finalText, finalText, calls: [], stopReason: "end_turn" };
+    assert.deepEqual(failed(row.expect, run), []);
+    assert.isNotEmpty(failed(row.expect, { ...run, finalText: "Yes." }));
+    assert.deepEqual(
+      failed(row.expect, {
+        ...run,
+        calls: [{ step: 0, tool: "t3_memory_list", input: {}, failed: true }],
+      }),
+      ["noTools"],
+    );
+  }
+});
+
 const browserCase = (id: string) =>
   NodeFS.readFileSync(new URL("./cases/browser-routing.ndjson", import.meta.url), "utf8")
     .trim()

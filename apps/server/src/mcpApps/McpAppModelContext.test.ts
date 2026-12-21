@@ -4,8 +4,10 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import { runMigrations } from "../persistence/Migrations.ts";
+import * as Memory from "../orchestratorMemory/OrchestratorMemoryStore.ts";
 import * as McpAppModelContext from "./McpAppModelContext.ts";
 
 const database = NodeSqliteClient.layer({ filename: ":memory:" });
@@ -30,6 +32,37 @@ const insertAppItem = (itemId: string, runId: string, runStatus: string) =>
       VALUES (${itemId}, ${threadId}, ${runId}, 0, 'dynamic_tool', 'completed', '2026-01-01', '{}')
     `;
   });
+
+it.effect("offers only the current thread's memory and omits empty or unavailable memory", () =>
+  Effect.gen(function* () {
+    yield* runMigrations();
+    const context = yield* McpAppModelContext.McpAppModelContext;
+    const read = McpAppModelContext.forProvider(context, threadId);
+    assert.deepEqual(yield* read, []);
+    yield* Effect.gen(function* () {
+      const store = yield* Memory.OrchestratorMemoryStore;
+      assert.deepEqual(yield* read, []);
+      const entry = yield* store.save({
+        ownerThreadId: threadId,
+        actor: "user",
+        subject: "send deck",
+      });
+      assert.deepEqual(yield* read, [
+        { key: "t3_memory", text: "#1 requested: send deck", updatedAt: entry.updatedAt },
+      ]);
+      assert.deepEqual(yield* McpAppModelContext.forProvider(context, forkId), []);
+      yield* TestClock.adjust("1 second");
+      yield* store.resolve({
+        ownerThreadId: threadId,
+        seq: 1,
+        actor: "user",
+        status: "done",
+        evidence: { kind: "sha", ref: "abc1234" },
+      });
+      assert.match((yield* read)[0]!.text, /#1 done .*send deck · abc1234/);
+    }).pipe(Effect.provide(Memory.layer));
+  }).pipe(Effect.provide(McpAppModelContext.layer.pipe(Layer.provideMerge(database)))),
+);
 
 layer("McpAppModelContext", (it) => {
   it.effect("sends only apps still in the thread's history, including a fork's", () =>
