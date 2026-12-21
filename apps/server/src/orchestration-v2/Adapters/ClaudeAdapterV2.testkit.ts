@@ -1027,6 +1027,48 @@ const writeReplayTaskOutputFiles = Effect.fn("ClaudeReplay.writeTaskOutputFiles"
   return tmpRoot;
 });
 
+const CLAUDE_REPLAY_SESSION_KEYS = new Set(["session_id", "sessionId", "resume"]);
+
+function collectReplaySessionIds(value: unknown, into: Set<string>): Set<string> {
+  if (Array.isArray(value)) {
+    for (const item of value) collectReplaySessionIds(item, into);
+  } else if (typeof value === "object" && value !== null) {
+    for (const [key, item] of Object.entries(value)) {
+      if (CLAUDE_REPLAY_SESSION_KEYS.has(key) && typeof item === "string") into.add(item);
+      else collectReplaySessionIds(item, into);
+    }
+  }
+  return into;
+}
+
+/** Replays get a scenario-owned Claude home whose origin holds a transcript for every recorded session, as Claude would have saved it. */
+const makeReplayRuntimeHome = Effect.fn("ClaudeReplay.makeRuntimeHome")(function* (
+  transcript: ClaudeAgentSdkReplayTranscript,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "claude-replay-home-" });
+  const originHome = path.join(root, "origin");
+  const homePath = path.join(root, "runtime");
+  const projects = path.join(originHome, "projects", "replay-project");
+  yield* fileSystem.makeDirectory(projects, { recursive: true });
+  yield* fileSystem.makeDirectory(homePath, { recursive: true });
+  for (const sessionId of collectReplaySessionIds(transcript.entries, new Set())) {
+    // No uuid, so live-process transcript checks find nothing to compare with the replayed messages.
+    yield* fileSystem.writeFileString(
+      path.join(projects, `${sessionId}.jsonl`),
+      '{"type":"user","message":{"role":"user","content":"replay"}}\n',
+    );
+  }
+  const runtimeHome: NonNullable<ClaudeAdapterV2.ClaudeAdapterV2Options["runtimeHome"]> = {
+    homePath,
+    originHome,
+    continuationGroupKey: "replay",
+    refresh: Effect.succeed("replay"),
+  };
+  return runtimeHome;
+});
+
 function layerClaudeProviderAdapterRegistryReplay(
   transcript: ClaudeAgentSdkReplayTranscript,
   options: {
@@ -1039,9 +1081,9 @@ function layerClaudeProviderAdapterRegistryReplay(
     makeReplayServerConfig(transcript.scenario).pipe(Effect.orDie),
   ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
   return Layer.unwrap(
-    writeReplayTaskOutputFiles(transcript).pipe(
+    Effect.all([writeReplayTaskOutputFiles(transcript), makeReplayRuntimeHome(transcript)]).pipe(
       Effect.orDie,
-      Effect.map((tmpRoot) =>
+      Effect.map(([tmpRoot, runtimeHome]) =>
         ProviderAdapterRegistry.layerFromAdaptersEffect(
           ClaudeAdapterV2.createClaudeAdapterV2(
             {
@@ -1051,7 +1093,7 @@ function layerClaudeProviderAdapterRegistryReplay(
               enabled: true,
               config: DEFAULT_CLAUDE_SETTINGS,
             },
-            {},
+            { runtimeHome },
           ).pipe(Effect.map((adapter) => [adapter])),
         ),
       ),
