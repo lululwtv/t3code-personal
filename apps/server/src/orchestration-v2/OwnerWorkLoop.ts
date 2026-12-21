@@ -25,7 +25,12 @@ import { forkParked } from "../serverActivation.ts";
 import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
 import { terminalPullRequestHead } from "./pullRequestWatch.ts";
 import { attachmentIsPendingUpload } from "./AttachmentClaims.ts";
-import { reduceDeliveryLoop, type DeliveryEvent, type DeliveryResult } from "./DeliveryLoop.ts";
+import {
+  reduceDeliveryLoop,
+  type DeliveryEvent,
+  type DeliveryReport,
+  type DeliveryResult,
+} from "./DeliveryLoop.ts";
 import {
   blockTask,
   continueReviewedWork,
@@ -188,7 +193,7 @@ export class OwnerWorkLoop extends Context.Service<
     readonly reportLoop: (input: {
       readonly callerThreadId: ThreadId;
       readonly itemId: string;
-      readonly event: Exclude<DeliveryEvent, { type: "start" }>;
+      readonly event: DeliveryReport;
     }) => Effect.Effect<DeliveryResult, OwnerWorkLoopError>;
     /**
      * The pull request watch observed this exact head reach a terminal state (checks settled,
@@ -771,11 +776,20 @@ const make = Effect.gen(function* () {
 
   const service = OwnerWorkLoop.of({
     startLoop: Effect.fn("OwnerWorkLoop.startLoop")(({ callerThreadId, itemId, ...options }) =>
-      advanceLoop(callerThreadId, itemId, { type: "start", ...options }),
+      advanceLoop(callerThreadId, itemId, { ...options, type: "start" }),
     ),
-    reportLoop: Effect.fn("OwnerWorkLoop.reportLoop")(({ callerThreadId, itemId, event }) =>
-      advanceLoop(callerThreadId, itemId, event),
-    ),
+    reportLoop: Effect.fn("OwnerWorkLoop.reportLoop")(({ callerThreadId, itemId, event }) => {
+      // Only trusted user controls may cancel a loop or release an escalation.
+      switch (event.type) {
+        case "code_ready":
+        case "review":
+        case "published":
+        case "ci":
+          return advanceLoop(callerThreadId, itemId, event);
+        default:
+          return Effect.succeed({ ok: false, reason: "unauthorized" } as const);
+      }
+    }),
     continueAssignment: Effect.fn("OwnerWorkLoop.continueAssignment")(function* (input) {
       const result = yield* store
         .apply(input.ownerThreadId, (state) => {

@@ -41,7 +41,10 @@ describe("delivery loop", () => {
     assert.include(reviewing, { stage: "reviewing", round: 1, headSha: "a" });
   });
   it("keeps only bounded actionable findings on a changes request", () => {
-    const loop = advance(reviewing, { ...changes, findings: Array(21).fill("x".repeat(281)) });
+    const loop = advance(reviewing, {
+      ...changes,
+      findings: [" ", ...Array<string>(21).fill("x".repeat(281))],
+    });
     assert.include(loop, { stage: "fixing", fixRounds: 1, verdict: "changes_requested" });
     assert.deepEqual(loop.findings, Array(20).fill("x".repeat(280)));
   });
@@ -117,7 +120,7 @@ describe("delivery loop", () => {
     [null, ready, "not_started"],
     [null, { ...start, maxRounds: -1 }, "invalid_max_rounds"],
     [null, { ...start, maxRounds: 0.5 }, "invalid_max_rounds"],
-    [coding, { ...start, maxRounds: 4 }, "wrong_stage"],
+    [coding, { ...start, maxRounds: 4 }, "invalid_max_rounds"],
     [coding, { ...ready, sha: " " }, "missing_sha"],
     [reviewing, { ...ready, sha: "b" }, "wrong_stage"],
     [reviewing, { ...approved, sha: "old" }, "stale_sha"],

@@ -143,10 +143,7 @@ export class OwnerWorkStore extends Context.Service<
     readonly load: (
       ownerThreadId: string,
     ) => Effect.Effect<OwnerWorkState, PersistenceSqlError | PersistenceDecodeError>;
-    readonly listRoadmap: () => Effect.Effect<
-      ReadonlyArray<RoadmapItem>,
-      PersistenceSqlError | PersistenceDecodeError
-    >;
+    readonly listRoadmap: () => Effect.Effect<ReadonlyArray<RoadmapItem>, PersistenceSqlError>;
     /** Load, transition and persist one owner's work in a single transaction. */
     readonly apply: <R extends StoreResult>(
       ownerThreadId: string,
@@ -327,7 +324,9 @@ const make = Effect.gen(function* () {
         }
       >`
         SELECT w.item_id AS id, w.title, w.status, w.dependency_key AS "waitsOn",
-          json_set(l.loop_json, '$.findings', json_array_length(l.loop_json, '$.findings')) AS "loopJson",
+          CASE WHEN json_valid(l.loop_json)
+            THEN json_set(l.loop_json, '$.findings', json_array_length(l.loop_json, '$.findings'))
+            ELSE l.loop_json END AS "loopJson",
           t.thread_id AS "threadId", (t.archived_at IS NOT NULL) AS "ownerArchived",
           t.project_id AS "projectId", p.title AS "projectTitle",
           COALESCE(w.created_at, m.created_at) AS "createdAt", w.updated_at AS "updatedAt",
@@ -351,14 +350,23 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             return {
               ...row,
-              loop: loopJson === null ? null : yield* decodeView(loopJson),
+              loop:
+                loopJson === null
+                  ? null
+                  : yield* decodeView(loopJson).pipe(
+                      Effect.catch(() =>
+                        Effect.logWarning("Unreadable delivery loop omitted from roadmap").pipe(
+                          Effect.as(null),
+                        ),
+                      ),
+                    ),
               ownerArchived: row.ownerArchived === 1,
               project:
                 projectId === null ? null : { id: projectId, title: projectTitle ?? projectId },
               ticket: ticketKey === null ? null : { key: ticketKey, url: ticketUrl },
             };
           }),
-      ).pipe(Effect.mapError(sqlError("listRoadmap")));
+      );
     }),
     load: Effect.fn("OwnerWorkStore.load")(function* (ownerThreadId) {
       return yield* loadRaw(ownerThreadId).pipe(Effect.mapError(sqlError("loadOwnerWork")));

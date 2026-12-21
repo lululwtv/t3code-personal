@@ -814,7 +814,7 @@ describe("OwnerWorkStore", () => {
             Stream.runCollect,
             Effect.forkChild({ startImmediately: true }),
           );
-          const started = yield* service.startLoop(input);
+          const started = yield* service.startLoop({ ...input, maxRounds: 0 });
           if (!started.ok) throw new Error(started.reason);
           assert.equal(started.loop.stage, "coding");
           assert.deepEqual(yield* service.reportLoop({ ...other, event }), {
@@ -831,6 +831,15 @@ describe("OwnerWorkStore", () => {
           } as const;
           const result = yield* service.reportLoop({ ...input, event: review });
           if (!result.ok) throw new Error(result.reason);
+          assert.equal(result.loop.stage, "escalated");
+          assert.deepEqual(
+            yield* service.reportLoop({
+              ...input,
+              // @ts-expect-error -- an untyped caller must not be able to release an escalation.
+              event: { type: "resume" },
+            }),
+            { ok: false, reason: "unauthorized" },
+          );
           assert.deepEqual(yield* service.reportLoop({ ...input, event: review }), {
             ...result,
             duplicate: true,
@@ -863,6 +872,8 @@ describe("OwnerWorkStore", () => {
             ok: false,
             reason: "not_active",
           });
+          yield* sql`INSERT INTO owner_work_loops (item_id, owner_thread_id, loop_json)
+            VALUES (${closed.itemId}, ${peer.threadId}, 'malformed')`;
           return result.loop;
         }).pipe(
           Effect.provide(
@@ -882,9 +893,11 @@ describe("OwnerWorkStore", () => {
             const [item] = (yield* store.load(OWNER)).items;
             assert.equal(item?.status, "active");
             assert.deepEqual(item?.loop, expected);
-            const row = (yield* store.listRoadmap()).find((entry) => entry.id === id("a"));
+            const rows = yield* store.listRoadmap();
+            const row = rows.find((entry) => entry.id === id("a"));
+            assert.isNull(rows.find((entry) => entry.id !== id("a"))?.loop);
             const { heldStage, ...view } = expected;
-            assert.isNull(heldStage);
+            assert.equal(heldStage, "fixing");
             assert.deepEqual(row?.loop, { ...view, findings: 1 });
           }),
         );

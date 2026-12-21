@@ -27,6 +27,8 @@ export type DeliveryEvent =
     }
   | { readonly type: "cancel" | "resume" };
 
+export type DeliveryReport = Extract<DeliveryEvent, { readonly sha: string }>;
+
 const steps = {
   coding: "Report the code SHA for review.",
   reviewing: "Get an independent review of the current head.",
@@ -50,6 +52,7 @@ export type DeliveryResult =
   | {
       readonly ok: false;
       readonly reason:
+        | "unauthorized"
         | "unknown_item"
         | "not_active"
         | "not_started"
@@ -96,7 +99,7 @@ export function reduceDeliveryLoop(
     if (loop)
       return event.maxRounds === undefined || loop.maxRounds === maxRounds
         ? accepted(loop, true)
-        : wrongStage;
+        : { ok: false, reason: "invalid_max_rounds" };
     return accepted({
       stage: "coding",
       heldStage: null,
@@ -137,10 +140,12 @@ export function reduceDeliveryLoop(
       });
     case "review": {
       if (event.sha !== headSha) return { ok: false, reason: "stale_sha" };
-      const findings = event.findings
-        .slice(0, 20)
-        .map((text) => text.trim().slice(0, 280))
-        .filter(Boolean);
+      const findings: string[] = [];
+      for (const text of event.findings) {
+        const finding = text.trim().slice(0, 280);
+        if (finding) findings.push(finding);
+        if (findings.length === 20) break;
+      }
       if (stage !== "reviewing") {
         return loop.verdict === event.verdict &&
           loop.findings.length === findings.length &&
