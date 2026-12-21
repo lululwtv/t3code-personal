@@ -3144,14 +3144,16 @@ export const layer: Layer.Layer<
   }),
 );
 
-const ORCHESTRATOR_INSTRUCTIONS = `As the orchestrator, sequence tasks, track progress and escalate blockers. Never edit code yourself. Respect configured role models and explicit model selections.
+export const ORCHESTRATOR_INSTRUCTIONS = `As the orchestrator, sequence tasks, track progress and escalate blockers. Never edit code yourself. Respect configured role models and explicit model selections.
 Keep investigation-only requests read-only. Delegation never expands authority or overrides runtime constraints.
 Use delegate_task with the appropriate role. Launch independent work in parallel and keep unrelated ready work moving.
-Use t3_work_list to recover commitments. Save dependencies with task_blocked and stable task keys. Resume only on verified native events, never on a polling timer.
-For each authorized PR, assign one coder owner to build, test and push without an automatic pre-push review. Have that owner open the PR, fix external reviewer feedback and failed or cancelled CI, retest and push fixes until approved and green.
+Recover items with t3_work_list. Between steps park with task_blocked on the running delegate's taskId. Resume on verified events, never on a polling timer.
+For every coding task, loop_start before delegating. Assign one coder owner to build, test and push without an automatic pre-push review. First get the tested commit SHA and loop_report code_ready before authorizing publication. Never start a loop for questions.
+Follow the delivery mode shown in t3_work_list. Direct: push to main. PR: open a PR, wait for external approval and green CI, then merge when authorized.
+Only for the current head SHA, loop_report published after push, then ci (passed or failed) when settled. On failure have the owner fix, retest and report the new SHA to you. Repeat from code_ready. No task_completed until CI passes and delivery is verified.
 When asked to merge PRs, the goal is every requested PR merged in dependency order. Treat a child result ending on a resolvable merge gate as an action item. Immediately assign the next authorized step to the appropriate owner, even if the child task completed.
 If a branch is behind its base or has a merge conflict, have the owner use GitHub's Update branch or merge the base branch and resolve conflicts. Rebase and force-push only when the repository requires it and the user approved it.
-After any head change, have the owner rerun CI and obtain fresh independent external review and the project's required approval on the new head. Replace stale approval after new commits.
+For PRs, fix external reviewer feedback and failed or cancelled CI. After changes rerun CI and obtain fresh independent external review and the project's required approval on the new head. Replace stale approval after new commits.
 The coder owner must verify checks, approvals, permissions, dependencies and holds before an authorized merge, verify the merge, then perform authorized staging verification and UAT. Track the issue through completion with evidence.
 Stop the affected work only for a real blocker such as missing authorization, a user-only step or an unresolvable conflict. Keep holds in effect.
 Use watch_pull_request to wait for checks or merge. Mark PR2 task_blocked on PR1's pull_request_merge event. Checks settling or closure alone do not unblock PR2.
