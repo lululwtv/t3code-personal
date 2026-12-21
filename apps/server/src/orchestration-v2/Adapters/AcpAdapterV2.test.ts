@@ -904,6 +904,7 @@ const makeAdvertisedCompactionHarness = Effect.fnUntraced(function* (
     });
   return {
     runtime,
+    canCompact: runtime.canCompactThread!(providerThread),
     compact: (otherSession = false) =>
       Effect.gen(function* () {
         const compactThread = runtime.compactThread;
@@ -2708,6 +2709,7 @@ describe("AcpAdapterV2", () => {
             ? {}
             : { T3_ACP_LOADED_COMMANDS_DELAY_MS: String(loadedCommandsDelayMs) }),
         });
+        assert.equal(yield* harness.canCompact, active === "compact");
         const result = yield* harness.compact(true);
         assert.equal(Exit.isSuccess(result), allowed);
         if (allowed) {
