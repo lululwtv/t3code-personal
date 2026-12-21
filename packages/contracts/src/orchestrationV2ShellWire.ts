@@ -82,6 +82,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
   latestRunStopRequested: { default: false },
   latestRunBackgroundWake: { default: false },
   activeRunId: "null",
+  activeRunProviderInstanceId: "keep",
   activityRunStartedAt: "null",
   activityRunStatus: "null",
   blockedOnThreadWait: { default: false },
@@ -351,6 +352,7 @@ const THREAD_INTERN_KEYS: ReadonlyArray<StringFieldKey<ThreadShellEncoded>> = [
   "activeProviderThreadId",
   "latestRunId",
   "activeRunId",
+  "activeRunProviderInstanceId",
 ];
 
 function collectStrings(container: JsonObject, counts: Map<string, number>): void {
