@@ -5946,7 +5946,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       }),
   );
 
-  it.effect("wakes owner work only on the head the watch observed terminal", () =>
+  it.effect("keeps owner work waiting across pending heads and reports closure once", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const threadId = ThreadId.make("runtime-pull-request-watch-owner-work");
@@ -5984,10 +5984,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         link: { url, source: "agent" },
       });
       let state: PullRequestDetail["state"] = "open";
+      let headSha = "abc1234def";
       const observed: Array<{
         readonly url: string;
         readonly headSha: string;
         readonly merged?: boolean;
+        readonly closed?: boolean;
       }> = [];
       const host = Layer.mergeAll(
         NodeServices.layer,
@@ -6003,6 +6005,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                 number: 17,
                 at: "2026-10-02T12:00:00.000Z",
               }),
+              headSha,
               state,
               checks: [{ name: "lint", status: "pending" as const, description: null, url: null }],
             })),
@@ -6021,10 +6024,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* reactor.sweep;
       assert.deepEqual(observed, []);
 
+      headSha = "bbbbbbbbbb";
+      yield* TestClock.adjust("10 minutes");
+      yield* reactor.sweep;
+      assert.deepEqual(observed, []);
+
       state = "closed";
       yield* TestClock.adjust("10 minutes");
       yield* reactor.sweep;
-      assert.deepEqual(observed, [{ url, headSha: "abc1234def", merged: false }]);
+      assert.deepEqual(observed, [{ url, headSha, merged: false, closed: true }]);
 
       // The watch ended with that wake; later sweeps never report the head again.
       yield* TestClock.adjust("10 minutes");
