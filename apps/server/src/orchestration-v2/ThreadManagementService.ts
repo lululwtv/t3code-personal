@@ -75,7 +75,6 @@ import { projectTurnItemForDetail } from "./WireProjection.ts";
 import { cancelledBeforeStart, latestRestartContinuation } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
-import { globalCoordinatorSelection } from "../coordinatorBindings.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
@@ -646,7 +645,6 @@ const make = Effect.gen(function* () {
 
   const assertProviderInstanceEnabled = (
     input: Parameters<ThreadManagementServiceShape["assertProviderInstanceEnabled"]>[0],
-    messageThreadId?: ThreadId,
   ) =>
     receipts.getByCommandId(input.commandId).pipe(
       Effect.orElseSucceed(() => Option.none()),
@@ -656,11 +654,7 @@ const make = Effect.gen(function* () {
           : serverSettings.getSettings.pipe(
               Effect.orDie,
               Effect.flatMap((current) => {
-                const instanceId =
-                  (messageThreadId === undefined
-                    ? undefined
-                    : globalCoordinatorSelection(current, messageThreadId)?.instanceId) ??
-                  input.instanceId;
+                const instanceId = input.instanceId;
                 return resolveProjectProviderInstanceEnabled(current, input.projectId, instanceId)
                   ? Effect.void
                   : new ThreadManagementProviderInstanceDisabledError({
@@ -797,29 +791,21 @@ const make = Effect.gen(function* () {
           ? Effect.void
           : orchestrator.getThreadRecords(command.threadId, []).pipe(
               Effect.flatMap((projection) =>
-                assertProviderInstanceEnabled(
-                  {
-                    projectId: projection.thread.projectId,
-                    commandId: command.commandId,
-                    instanceId: projection.thread.modelSelection.instanceId,
-                  },
-                  command.threadId,
-                ),
+                assertProviderInstanceEnabled({
+                  projectId: projection.thread.projectId,
+                  commandId: command.commandId,
+                  instanceId: projection.thread.modelSelection.instanceId,
+                }),
               ),
             );
       case "message.dispatch":
         return orchestrator.getThreadRecords(command.threadId, []).pipe(
           Effect.flatMap((projection) =>
-            assertProviderInstanceEnabled(
-              {
-                projectId: projection.thread.projectId,
-                commandId: command.commandId,
-                instanceId: (command.modelSelection ?? projection.thread.modelSelection).instanceId,
-              },
-              command.scheduledTaskId !== undefined && command.modelSelection !== undefined
-                ? undefined
-                : command.threadId,
-            ),
+            assertProviderInstanceEnabled({
+              projectId: projection.thread.projectId,
+              commandId: command.commandId,
+              instanceId: (command.modelSelection ?? projection.thread.modelSelection).instanceId,
+            }),
           ),
         );
       case "delegated_task.request":

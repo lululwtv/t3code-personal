@@ -86,7 +86,7 @@ const makeTestLayer = (
 const layerTest = makeTestLayer();
 
 it.effect(
-  "preserves manual models on existing project mains and ordinary chats for immediate and queued turns",
+  "preserves manual models on global and project mains and ordinary chats for immediate and queued turns",
   () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -106,6 +106,19 @@ it.effect(
           createdBy: "user",
           creationSource: "web",
         });
+        const picked = {
+          ...modelSelection,
+          model: "picked-model",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        };
+        yield* orchestrator.dispatch({
+          type: "thread.model-selection.set",
+          threadId,
+          commandId: CommandId.make(name + "-pick"),
+          modelSelection: picked,
+        });
+        const persisted = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(persisted.thread.modelSelection, picked);
         for (const explicit of [false, true]) {
           const id = name + String(explicit);
           yield* orchestrator.dispatch({
@@ -125,16 +138,7 @@ it.effect(
         assert.equal(runs.length, 2);
         assert.deepEqual(
           runs.map((run) => run.modelSelection),
-          name === "coordinator"
-            ? Array.from({ length: 2 }, () => ({
-                instanceId,
-                model: "gpt-6.3-astra",
-                options: [
-                  { id: "reasoningEffort", value: "low" },
-                  { id: "serviceTier", value: "default" },
-                ],
-              }))
-            : [modelSelection, { ...modelSelection, model: "another-model" }],
+          [picked, { ...modelSelection, model: "another-model" }],
         );
       }
     }).pipe(

@@ -489,7 +489,6 @@ export interface ChatComposerProps {
   providerCatalogKnown: boolean;
   activeProjectDefaultModelSelection: ModelSelection | null | undefined;
   activeThreadModelSelection: ModelSelection | null | undefined;
-  coordinatorSelection?: ModelSelection | undefined;
   reportedModelSelection?: ModelSelection | null;
   activeProjectId: ProjectId | null;
   projectName?: string | undefined;
@@ -655,7 +654,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     providerCatalogKnown,
     activeProjectDefaultModelSelection,
     activeThreadModelSelection,
-    coordinatorSelection,
     reportedModelSelection,
     activeProjectId,
     projectName,
@@ -1071,7 +1069,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     composerProviderState,
   } = useComposerProviderModel({
-    requiredInstanceId: coordinatorSelection?.instanceId,
     providerStatuses,
     settings,
     activeProjectId,
@@ -1087,9 +1084,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ],
     lockedProvider,
     lockedInstanceId:
-      coordinatorSelection?.instanceId ??
-      activeThread?.runtime?.providerInstanceId ??
-      activeThreadModelSelection?.instanceId,
+      activeThread?.runtime?.providerInstanceId ?? activeThreadModelSelection?.instanceId,
   });
   const noProviderAvailable =
     selectedProviderEntry === undefined && multipleModelSelections === null;
@@ -1141,9 +1136,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const sendDisabledReason =
     externalSendDisabledReason ??
-    (coordinatorSelection && !selectedProviderEntry && !activePendingProgress
-      ? gt`Codex is unavailable for the global coordinator.`
-      : null) ??
     (multipleModelSelections?.length === 0 ? gt`Select at least one model.` : null) ??
     (activePendingProgress
       ? attachmentBlockReason
@@ -1167,9 +1159,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const selectedPromptEffort = composerProviderState.promptEffort;
   const selectedModelOptionsForDispatch = composerProviderState.modelOptionsForDispatch;
-  const selectedModelSelection: ModelSelection =
-    coordinatorSelection ??
-    createModelSelection(selectedInstanceId, selectedModel, selectedModelOptionsForDispatch);
+  const selectedModelSelection: ModelSelection = createModelSelection(
+    selectedInstanceId,
+    selectedModel,
+    selectedModelOptionsForDispatch,
+  );
   const selectedModelForPicker = selectedModel;
   const modelOptionsByInstance = new Map<ProviderInstanceId, ReadonlyArray<AppModelOption>>();
   for (const entry of providerInstanceEntries) {
@@ -1220,9 +1214,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [isComposerFooterCompact, setIsComposerFooterCompact] = useState(false);
   const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const isComposerModelPickerOpen = !coordinatorSelection && modelPickerOpen;
-  const setIsComposerModelPickerOpen = (open: boolean) =>
-    setModelPickerOpen(!coordinatorSelection && open);
+  const isComposerModelPickerOpen = modelPickerOpen;
+  const setIsComposerModelPickerOpen = (open: boolean) => setModelPickerOpen(open);
   const isMobileViewport = useMediaQuery("max-sm");
   const isSoftwareKeyboardOpen = useSoftwareKeyboardOpen();
   const [isComposerFocused, setIsComposerFocused] = useState(false);
@@ -2910,7 +2903,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
       <ComposerControlsBar
-        coordinatorSelection={coordinatorSelection}
         environmentId={environmentId}
         workspaceCwd={gitCwd}
         routeKind={typeof composerDraftTarget === "string" ? "draft" : routeKind}
@@ -3865,7 +3857,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           return;
         }
         const change = getComposerReasoningStep({
-          effortLocked: coordinatorSelection !== undefined,
+          effortLocked: false,
           provider: selectedProvider,
           instanceId: selectedInstanceId,
           model: selectedModel,
@@ -4102,7 +4094,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       selectedInstanceId,
       reportedModelSelection,
       selectedModelSelection,
-      coordinatorSelection,
       multipleModelSelections,
       setMultipleModelSelections,
       routeKind,

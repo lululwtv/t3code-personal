@@ -41,7 +41,6 @@ import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
 const MODEL_TRIGGER_STATES = "data-popup-open:bg-accent data-popup-open:text-foreground";
 
 export function ComposerControlsBar(props: {
-  coordinatorSelection?: ModelSelection | undefined;
   environmentId: EnvironmentId;
   workspaceCwd: string | null;
   routeKind: ChatComposerProps["routeKind"];
@@ -249,19 +248,8 @@ export function ComposerControlsBar(props: {
       onOpenProviderSetup={onOpenProviderSetup}
     />
   );
-  const fixedModel = props.coordinatorSelection && (
-    <span className="shrink-0 text-xs text-muted-foreground">
-      {[
-        props.coordinatorSelection.model,
-        props.coordinatorSelection.options?.find(({ id }) => id === "reasoningEffort")?.value,
-      ]
-        .filter(Boolean)
-        .join(" · ")}
-    </span>
-  );
   return showProviderUnavailable ? (
     <>
-      {fixedModel}
       <ComposerControl
         type="button"
         disabled={!providerSetupInstanceId}
@@ -279,7 +267,7 @@ export function ComposerControlsBar(props: {
     </>
   ) : (
     <>
-      {fixedModel ?? composerModelPicker}
+      {composerModelPicker}
 
       <>
         {restingBlockDefs.map((def, index) => {

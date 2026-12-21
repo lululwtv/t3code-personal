@@ -14,7 +14,7 @@ import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import { resolveServerBackgroundActivitySettings } from "./backgroundActivitySettings.ts";
-import { createModelSelection, globalCoordinatorSelection, isOrchestratorThread } from "./model.ts";
+import { createModelSelection, isOrchestratorThread } from "./model.ts";
 import { resolveProjectScripts } from "./projectScripts.ts";
 import {
   applyServerSettingsPatch,
@@ -779,8 +779,6 @@ it("uses current role settings for mains and marked chats and respects opt-out",
   const chat = ThreadId.make("chat");
   const initial = decodeServerSettings({ projectMainThreadIds: { project: main } });
   expect(isOrchestratorThread(initial, main)).toBe(true);
-  expect(globalCoordinatorSelection(initial, main)).toBeUndefined();
-  expect(globalCoordinatorSelection(initial, chat)).toBeUndefined();
   const next = applyServerSettingsPatch(
     initial,
     decodeServerSettingsPatch({
@@ -788,8 +786,6 @@ it("uses current role settings for mains and marked chats and respects opt-out",
       orchestratorModel: initial.reviewerModel,
     }),
   );
-  expect(globalCoordinatorSelection(next, main)).toBeUndefined();
   expect(isOrchestratorThread(next, main)).toBe(false);
   expect(isOrchestratorThread(next, chat)).toBe(true);
-  expect(globalCoordinatorSelection(next, chat)).toBeUndefined();
 });

@@ -40,20 +40,6 @@ export const isOrchestratorThread = (
   return enabled;
 };
 
-// Only the global coordinator has a fixed model. Project mains get their default at creation.
-export const globalCoordinatorSelection = (
-  settings: Pick<
-    ServerSettings,
-    "globalMainThreadId" | "orchestratorOverrides" | "orchestratorModel"
-  >,
-  threadId: ThreadId,
-) => {
-  return settings.globalMainThreadId === threadId &&
-    settings.orchestratorOverrides?.[threadId] !== false
-    ? settings.orchestratorModel
-    : undefined;
-};
-
 export function modelSelectionCommandType(
   currentInstanceId: ProviderInstanceId,
   selection: ModelSelection,

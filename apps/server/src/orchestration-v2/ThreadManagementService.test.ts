@@ -177,7 +177,7 @@ it.effect(
 );
 
 it.effect.each([true, false])(
-  "validates the paired main's effective Codex provider (enabled=%s)",
+  "validates the paired main's selected provider (enabled=%s)",
   (enabled) => {
     const threadId = ThreadId.make("thread:thread-management:chokepoint");
     const projectId = ProjectId.make("project:thread-management:chokepoint");
@@ -190,8 +190,8 @@ it.effect.each([true, false])(
         projectSettingsOverrides: {
           [projectId]: {
             providerInstances: {
-              [codex]: { enabled },
-              [previous]: { enabled: false },
+              [codex]: { enabled: !enabled },
+              [previous]: { enabled },
             },
           },
         },
@@ -214,7 +214,7 @@ it.effect.each([true, false])(
           ...(explicit ? { modelSelection: { instanceId: previous, model: "stale" } } : {}),
         });
         if (enabled) yield* send;
-        else expect(yield* Effect.flip(send)).toMatchObject({ projectId, instanceId: codex });
+        else expect(yield* Effect.flip(send)).toMatchObject({ projectId, instanceId: previous });
       }
       expect(dispatched.length).toBe(enabled ? 2 : 0);
     }).pipe(Effect.provide(layer));

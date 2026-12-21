@@ -92,7 +92,6 @@ import {
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
-import { globalCoordinatorSelection } from "../coordinatorBindings.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
@@ -1956,11 +1955,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const nativeImportLocks = yield* KeyedLock.make<ProviderThreadId>();
   // Read once: the policy is fixed for the server's life, and dispatch takes it as an input.
   const { managedPolicy } = serverSettings;
-  const coordinatorSelection = (threadId: ThreadId) =>
-    serverSettings.getSettings.pipe(
-      Effect.map((settings) => globalCoordinatorSelection(settings, threadId)),
-      Effect.orDie,
-    );
   const runtimeModeCeiling: RuntimeModeCeiling | undefined =
     managedPolicy?.limits?.maxRuntimeMode === undefined
       ? undefined
@@ -2975,10 +2969,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
-      const modelSelection =
-        (queuedMessage?.scheduledTaskId === undefined
-          ? globalCoordinatorSelection(settings, threadId)
-          : undefined) ?? queuedRunModelSelection(projection, storedQueuedRun);
+      const modelSelection = queuedRunModelSelection(projection, storedQueuedRun);
       const queuedRun = {
         ...storedQueuedRun,
         modelSelection,
@@ -8037,12 +8028,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
-    const coordinatorModel = yield* coordinatorSelection(command.threadId);
-    if (
-      coordinatorModel &&
-      (command.scheduledTaskId === undefined || command.modelSelection === undefined)
-    )
-      command = { ...command, modelSelection: coordinatorModel };
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
       command.manualContinuationOfRunId,
@@ -12940,8 +12925,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           !resolveProjectProviderInstanceEnabled(
             settings,
             thread.projectId,
-            globalCoordinatorSelection(settings, thread.id)?.instanceId ??
-              thread.providerInstanceId,
+            thread.providerInstanceId,
           )
         ) {
           return yield* new OrchestratorDispatchError({
@@ -13408,9 +13392,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     // A scheduled delivery steers on the thread's current pick, so /goal must suit that provider.
-    const modelSelection =
-      (yield* coordinatorSelection(command.threadId)) ??
-      queuedRunModelSelection(projection, queuedRun);
+    const modelSelection = queuedRunModelSelection(projection, queuedRun);
     const parsedGoalCommand = parseGoalCommand(queuedMessage);
     const goalCommand =
       parsedGoalCommand === null ||
@@ -13928,10 +13910,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "A guest's message cannot be edited. Cancel it instead.",
       });
     }
-    const modelSelection =
-      (yield* coordinatorSelection(command.threadId)) ??
-      command.modelSelection ??
-      queuedRunModelSelection(projection, queuedRun);
+    const modelSelection = command.modelSelection ?? queuedRunModelSelection(projection, queuedRun);
     yield* ensureGoalCommandSupported(
       command,
       { text: command.text, attachments: command.attachments ?? queuedMessage.attachments },
@@ -18266,12 +18245,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "thread.model-selection.set":
       case "provider.switch": {
-        const coordinatorModel = yield* coordinatorSelection(command.threadId);
-        yield* dispatchThreadMutation(
-          coordinatorModel ? { ...command, modelSelection: coordinatorModel } : command,
-          events,
-          effects,
-        );
+        yield* dispatchThreadMutation(command, events, effects);
         break;
       }
       case "thread.metadata.update": {
@@ -18449,13 +18423,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const nextRun = selectedRun ?? queuedRunsInDeliveryOrder(projection)[0];
         const queueSettings = yield* serverSettings.getSettings.pipe(Effect.orDie);
         const nextInstanceId =
-          (projection.messages.find((message) => message.id === nextRun?.userMessageId)
-            ?.scheduledTaskId === undefined
-            ? globalCoordinatorSelection(queueSettings, command.threadId)?.instanceId
-            : undefined) ??
-          (nextRun === undefined
+          nextRun === undefined
             ? projection.thread.providerInstanceId
-            : queuedRunModelSelection(projection, nextRun).instanceId);
+            : queuedRunModelSelection(projection, nextRun).instanceId;
         // A manual start only honors a usage limit on the latest executed run.
         const latest = latestExecutedRun(runs);
         if (latest?.status === "failed" && latest.providerInstanceId === nextInstanceId) {

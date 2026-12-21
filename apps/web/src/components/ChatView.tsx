@@ -93,7 +93,6 @@ import {
   type ModelSelection,
   type PreviewAnnotationPayload,
   ProviderInstanceId,
-  ProviderDriverKind,
   type ServerProvider,
   type OrchestrationV2ProjectedTurnItem,
   type ScopedThreadRef,
@@ -142,11 +141,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import {
-  formatModelSlugName,
-  globalCoordinatorSelection,
-  resolveSelectableModel,
-} from "@t3tools/shared/model";
+import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
 import { projectScriptCwd, resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -740,8 +735,6 @@ export default function ChatView(props: ChatViewProps) {
     return ids;
   })();
   const settings = useEnvironmentSettings(environmentId);
-  const coordinatorSelection =
-    routeKind === "server" ? globalCoordinatorSelection(settings, threadId) : undefined;
   const clientSettingsHydrated = useClientSettingsHydrated();
   const timestampFormat = settings.timestampFormat;
   const navigate = useNavigate();
@@ -914,7 +907,7 @@ export default function ChatView(props: ChatViewProps) {
   const fanoutSelectionsAtom = draftFanoutSelectionsAtom(routeThreadKey);
   const { sendInFlight: sendInFlightRef } = draftSendState(routeThreadKey);
   const draftFanoutSelections = useAtomValue(fanoutSelectionsAtom);
-  const multipleModelSelections = coordinatorSelection ? null : draftFanoutSelections;
+  const multipleModelSelections = draftFanoutSelections;
   const setMultipleModelSelections = (
     selections: SetStateAction<ReadonlyArray<ModelSelection> | null>,
   ) => {
@@ -1510,26 +1503,21 @@ export default function ChatView(props: ChatViewProps) {
       : providersByEnvironment.get(providerEnvironmentId)) ?? EMPTY_PROVIDERS,
     gitCwd,
   );
-  const effectiveThreadModel = coordinatorSelection ?? activeThread?.modelSelection;
-  const composerModelSelectionApplies =
-    !coordinatorSelection &&
-    draftModelSelectionApplies(
-      { modelSelectionExplicit: composerModelSelectionExplicit },
-      threadHasStarted(activeThread),
-    );
+  const effectiveThreadModel = activeThread?.modelSelection;
+  const composerModelSelectionApplies = draftModelSelectionApplies(
+    { modelSelectionExplicit: composerModelSelectionExplicit },
+    threadHasStarted(activeThread),
+  );
   const selectedProviderByThreadId = composerModelSelectionApplies ? composerActiveProvider : null;
   const threadProvider =
     effectiveThreadModel?.instanceId ?? activeProjectDefaultModelSelection?.instanceId ?? null;
-  const lockedProvider = coordinatorSelection
-    ? ProviderDriverKind.make("codex")
-    : deriveLockedProvider({
-        thread: activeThread,
-        selectedProvider: selectedProviderByThreadId,
-        threadProvider,
-        providers: providerStatuses,
-      });
-  const modelPickerLockedProvider =
-    !coordinatorSelection && supportsProviderSwitchingViaHandoff ? null : lockedProvider;
+  const lockedProvider = deriveLockedProvider({
+    thread: activeThread,
+    selectedProvider: selectedProviderByThreadId,
+    threadProvider,
+    providers: providerStatuses,
+  });
+  const modelPickerLockedProvider = supportsProviderSwitchingViaHandoff ? null : lockedProvider;
   const pullRequestsCapabilityKnown = serverConfig !== null;
   const supportsPullRequests = serverConfig !== null;
   const attachmentEnvironmentConfig = environmentById.get(environmentId)?.serverConfig ?? null;
@@ -1593,7 +1581,6 @@ export default function ChatView(props: ChatViewProps) {
   );
   const activeThreadModelInstanceId = effectiveThreadModel?.instanceId;
   const { selectedProviderEntry, requestedDriverKind } = resolveComposerProviderSelection({
-    requiredInstanceId: coordinatorSelection?.instanceId,
     entries: providerInstanceEntries,
     candidateInstanceIds: [
       selectedProviderByThreadId,
@@ -1602,10 +1589,7 @@ export default function ChatView(props: ChatViewProps) {
       activeProjectDefaultModelSelection?.instanceId,
     ],
     lockedProvider,
-    lockedInstanceId:
-      coordinatorSelection?.instanceId ??
-      activeRuntime?.providerInstanceId ??
-      activeThreadModelInstanceId,
+    lockedInstanceId: activeRuntime?.providerInstanceId ?? activeThreadModelInstanceId,
   });
   const selectedProvider = selectedProviderEntry?.driverKind ?? requestedDriverKind;
   const activeProviderInstanceId = selectedProviderEntry?.instanceId ?? null;
@@ -2974,7 +2958,6 @@ export default function ChatView(props: ChatViewProps) {
         draftThread?.projectId ?? null,
       );
     const fallback =
-      !coordinatorSelection &&
       !isServerThread &&
       multipleModelSelections === null &&
       !composerModelSelectionExplicit &&
@@ -4296,7 +4279,6 @@ export default function ChatView(props: ChatViewProps) {
                                   activeProjectDefaultModelSelection
                                 }
                                 activeThreadModelSelection={effectiveThreadModel}
-                                coordinatorSelection={coordinatorSelection}
                                 activeProjectId={activeProject?.id ?? null}
                                 projectName={activeProject?.title}
                                 compactThreadUnavailable={compactThreadUnavailable}
