@@ -24,8 +24,10 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -86,6 +88,7 @@ const scopeOf = (threadId: ThreadId): Invocation.McpInvocationScope => ({
   client: undefined,
   thread: {
     threadId,
+    subagent: threadId === CHILD,
     providerSessionId: `${threadId}-session`,
     providerInstanceId: liveThreadShell(threadId).providerInstanceId,
   },
@@ -597,6 +600,172 @@ const stalledAssignment = (initial: OwnerWorkState): WorkResult => {
   }
   return endRun("r3");
 };
+
+describe("delivery loops through owner MCP tools", () => {
+  const itemId = item("a");
+  const start = (maxRounds?: number) =>
+    call(OWNER, "loop_start", maxRounds === undefined ? { itemId } : { itemId, maxRounds });
+  const report = (event: Record<string, unknown>) => call(OWNER, "loop_report", { itemId, event });
+  const decodeLoop = Schema.decodeUnknownSync(OwnerWorkToolkit.tools.loop_report.successSchema);
+  const decodeList = Schema.decodeUnknownSync(OwnerWorkToolkit.tools.t3_work_list.successSchema);
+  const ready = { type: "code_ready", sha: "abc" };
+
+  it.effect("only accepts the owning thread and excludes user controls from reports", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          yield* send("a", "Task A");
+          for (const name of ["loop_start", "loop_report"]) {
+            const args = name === "loop_start" ? { itemId } : { itemId, event: ready };
+            assert.include(errorText(yield* call(PEER, name, args)), "No such work item");
+            assert.include(errorText(yield* call(CHILD, name, args)), "reports through its parent");
+          }
+          const accepts = Schema.is(OwnerWorkToolkit.tools.loop_report.parametersSchema);
+          assert.isTrue(accepts({ itemId, event: ready }));
+          for (const type of ["resume", "cancel", "start"]) {
+            assert.isFalse(accepts({ itemId, event: { type, sha: "abc" } }));
+          }
+          const listed = decodeList((yield* call(OWNER, "t3_work_list")).structuredContent);
+          assert.notProperty(listed.open[0], "loop");
+          assert.include(errorText(yield* report(ready)), "loop_start");
+          yield* (yield* OwnerWorkLoop.OwnerWorkLoop).control({
+            ownerThreadId: OWNER,
+            ref: itemId,
+            action: "cancel",
+          });
+          assert.include(errorText(yield* start()), "active item");
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+      }),
+    ),
+  );
+
+  it.effect("replays delivery reports and lists only the compact next step", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          yield* send("a", "Task A");
+          const initial = decodeLoop((yield* start()).structuredContent);
+          assert.deepStrictEqual(initial, {
+            stage: "coding",
+            round: 0,
+            fixRounds: 0,
+            maxRounds: 3,
+            headSha: null,
+            requiredStep: initial.requiredStep,
+          });
+          assert.deepStrictEqual((yield* start(3)).structuredContent, initial);
+          const result = decodeLoop((yield* report(ready)).structuredContent);
+          assert.strictEqual(result.round, 1);
+          assert.strictEqual(result.headSha, ready.sha);
+          assert.deepStrictEqual((yield* report(ready)).structuredContent, result);
+          const listed = decodeList((yield* call(OWNER, "t3_work_list")).structuredContent);
+          assert.deepStrictEqual(listed.open[0]?.loop, {
+            stage: result.stage,
+            round: 1,
+            headSha: ready.sha,
+            requiredStep: result.requiredStep,
+          });
+          const compact = yield* call(OWNER, "t3_work_list", { compact: true });
+          assert.deepStrictEqual(
+            decodeList(compact.structuredContent).open[0]?.loop,
+            listed.open[0]?.loop,
+          );
+
+          const service = yield* OwnerWorkLoop.OwnerWorkLoop;
+          const current = (yield* service.list(OWNER)).items[0]!.loop!;
+          for (const [event, stage] of [
+            [{ type: "published", sha: "abc" }, "ci"],
+            [{ type: "ci", sha: "abc", status: "passed" }, "done"],
+            [{ type: "ci", sha: "abc", status: "failed", url: "https://ci.test/1" }, "coding"],
+          ] as const) {
+            const response = yield* report(event).pipe(
+              Effect.provideService(OwnerWorkLoop.OwnerWorkLoop, {
+                ...service,
+                reportLoop: (input) => {
+                  assert.deepStrictEqual(input, { callerThreadId: OWNER, itemId, event });
+                  return Effect.succeed({
+                    ok: true,
+                    duplicate: false,
+                    loop: { ...current, stage },
+                    requiredStep: "Next action",
+                  });
+                },
+              }),
+            );
+            const decoded = decodeLoop(response.structuredContent);
+            assert.strictEqual(decoded.stage, stage);
+            assert.strictEqual(decoded.requiredStep, "Next action");
+          }
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+      }),
+    ),
+  );
+
+  it.effect("explains rejected reports and preserves an unreadable loop", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          yield* send("a", "Task A");
+          for (const limit of [-1, 1.5]) {
+            assert.include(errorText(yield* start(limit)), "non-negative safe integer");
+          }
+          assert.strictEqual(decodeLoop((yield* start(0)).structuredContent).maxRounds, 0);
+          assert.include(errorText(yield* start(1)), "Omit maxRounds");
+          assert.include(errorText(yield* report({ ...ready, sha: " " })), "nonblank commit SHA");
+          yield* report(ready);
+          for (const [event, message] of [
+            [{ type: "ci", sha: "abc", status: "passed" }, "required step"],
+            [{ type: "ci", sha: "def", status: "passed" }, "current head SHA"],
+          ] as const) {
+            assert.include(errorText(yield* report(event)), message);
+          }
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE owner_work_loops SET loop_json = '{}' WHERE item_id = ${itemId}`;
+          assert.include(errorText(yield* start()), "recover it");
+          assert.include(errorText(yield* report(ready)), "recover it");
+          const listed = decodeList((yield* call(OWNER, "t3_work_list")).structuredContent);
+          assert.deepStrictEqual(listed.open[0]?.loop, { unreadable: true });
+        }).pipe(
+          Effect.provide(
+            Layer.merge(
+              serverLayer(fixture, dbPath, "service"),
+              SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+            ),
+          ),
+        );
+      }),
+    ),
+  );
+
+  it.effect("shows the required step when an open loop prevents completion", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+          const blocked = {
+            ok: false,
+            reason: "loop_open",
+            requiredStep: "Publish the current SHA.",
+          };
+          const result = yield* call(OWNER, "task_completed", { itemId, evidence: "done" }).pipe(
+            Effect.provideService(OwnerWorkLoop.OwnerWorkLoop, {
+              ...loop,
+              complete: () => Effect.succeed(blocked as unknown as WorkResult),
+            }),
+          );
+          assert.include(
+            errorText(result),
+            "Delivery loop is not done. Next: Publish the current SHA.",
+          );
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+      }),
+    ),
+  );
+});
 
 describe("owner work through MCP ingress and dispatch", () => {
   it.live(
