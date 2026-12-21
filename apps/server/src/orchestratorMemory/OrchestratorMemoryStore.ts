@@ -208,6 +208,7 @@ const make = Effect.gen(function* () {
         woken_at = CASE WHEN ${Number(reset)} THEN NULL ELSE woken_at END`;
       if (
         entry.status === "dismissed" ||
+        entry.status === "cancelled" ||
         (entry.status === "done" && entry.evidence?.kind === "response")
       ) {
         const steered = yield* read(sql`owner_thread_id = ${owner}

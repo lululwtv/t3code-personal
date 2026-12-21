@@ -162,6 +162,73 @@ it.effect("dismissal clears automatic steers and preserves manually edited reaso
   }).pipe(Effect.provide(testLayer)),
 );
 
+it.effect(
+  "cancelling a question through the user control clears the original request's steer",
+  () =>
+    Effect.gen(function* () {
+      const memory = yield* Memory.OrchestratorMemoryStore;
+      yield* submit("deck", { text: "Send the deck to Aki" });
+      yield* submit("question", { text: "have we sent out the stuff to aki" });
+      const [deck, question] = yield* memory.list(ownerThreadId);
+      assert.equal(deck?.steeredToSeq, 2);
+      assert.isDefined(question);
+      const cancelled = yield* memory.control({
+        threadId: ownerThreadId,
+        id: question.id,
+        expectedUpdatedAt: question.updatedAt,
+        action: { type: "cancel" },
+      });
+      assert.include(cancelled, { status: "cancelled", statusReason: "cancelled by user" });
+      assert.include((yield* memory.list(ownerThreadId))[0], {
+        status: "requested",
+        steeredToSeq: null,
+        steeredAt: null,
+        statusReason: null,
+      });
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("agent cancellation clears automatic steers but retains manual reasons", () =>
+  Effect.gen(function* () {
+    const memory = yield* Memory.OrchestratorMemoryStore;
+    const base = { ownerThreadId, actor: "agent" } as const;
+    yield* submit("first");
+    yield* memory.save({ ...base, subject: "second" });
+    yield* submit("question");
+    const edited = yield* memory.save({ ...base, seq: 1, statusReason: "waiting for Aki" });
+    const citedUserMessageId = MessageId.make("cancel");
+    yield* memory.save({
+      ...base,
+      seq: 3,
+      status: "cancelled",
+      citedUserMessageId,
+      evidence: { kind: "receipt", ref: citedUserMessageId },
+    });
+    const entries = yield* memory.list(ownerThreadId);
+    assert.deepEqual(entries[0], edited);
+    assert.include(entries[1], { steeredToSeq: null, steeredAt: null, statusReason: null });
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("superseding a request preserves the steer to it", () =>
+  Effect.gen(function* () {
+    const memory = yield* Memory.OrchestratorMemoryStore;
+    yield* submit("original");
+    yield* submit("new-work");
+    yield* submit("replacement");
+    const [steered] = yield* memory.list(ownerThreadId);
+    assert.equal(steered?.steeredToSeq, 2);
+    yield* memory.resolve({
+      ownerThreadId,
+      actor: "agent",
+      seq: 2,
+      status: "superseded",
+      links: { supersededBySeq: 3 },
+    });
+    assert.deepEqual((yield* memory.list(ownerThreadId))[0], steered);
+  }).pipe(Effect.provide(testLayer)),
+);
+
 it.effect("keeps steers to real requests while open and after completion with a receipt", () =>
   Effect.gen(function* () {
     const memory = yield* Memory.OrchestratorMemoryStore;
