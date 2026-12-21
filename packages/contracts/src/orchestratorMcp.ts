@@ -145,6 +145,7 @@ export type OrchestratorMcpInteractionMode = typeof OrchestratorMcpInteractionMo
 export const OrchestratorMcpTaskRole = Schema.Literals([
   "implementation",
   "research",
+  "message-writing",
   "review",
   "design",
   "test",

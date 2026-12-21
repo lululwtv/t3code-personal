@@ -1486,6 +1486,18 @@ export const ServerSettings = Schema.Struct({
     ),
   ),
   tracerModel: ModelSelection.pipe(Schema.withDecodingDefault(Effect.succeed(astraRole("medium")))),
+  messageWriterModel: ModelSelection.pipe(
+    Schema.withDecodingDefault(
+      Effect.succeed({
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-sonnet-5-5",
+        options: [
+          { id: "effort", value: "low" },
+          { id: "fastMode", value: false },
+        ],
+      }),
+    ),
+  ),
   overnightSchedule: OvernightSchedule.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_OVERNIGHT_SCHEDULE)),
   ),
@@ -2222,6 +2234,7 @@ export const ServerSettingsPatch = Schema.Struct({
   coderModel: Schema.optionalKey(ModelSelection),
   reviewerModel: Schema.optionalKey(ModelSelection),
   tracerModel: Schema.optionalKey(ModelSelection),
+  messageWriterModel: Schema.optionalKey(ModelSelection),
   overnightSchedule: Schema.optionalKey(OvernightSchedule),
   retireCoordinatorThread: Schema.optionalKey(ThreadId),
   discoverProjectMain: Schema.optionalKey(

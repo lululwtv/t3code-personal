@@ -542,6 +542,7 @@ export function applyServerSettingsPatch(
     coderModel: patch.coderModel ?? current.coderModel,
     reviewerModel: patch.reviewerModel ?? current.reviewerModel,
     tracerModel: patch.tracerModel ?? current.tracerModel,
+    messageWriterModel: patch.messageWriterModel ?? current.messageWriterModel,
     clearedProjectMains,
     ...(retireCoordinatorThread === current.globalMainThreadId && !current.telegramMainPinned
       ? { globalMainThreadId: null }
