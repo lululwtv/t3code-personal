@@ -114,7 +114,7 @@ it.effect("answering a question clears all its automatic steers in the same tran
       subject: "other work",
       status: "in_progress",
     });
-    yield* submit("question", { text: "have we sent out the stuff to aki" });
+    yield* submit("question", { text: "Please answer the status question" });
     const before = yield* memory.list(ownerThreadId);
     assert.deepEqual(
       before.map((entry) => entry.steeredToSeq),
@@ -168,7 +168,7 @@ it.effect(
     Effect.gen(function* () {
       const memory = yield* Memory.OrchestratorMemoryStore;
       yield* submit("deck", { text: "Send the deck to Aki" });
-      yield* submit("question", { text: "have we sent out the stuff to aki" });
+      yield* submit("question", { text: "Please answer the status question" });
       const [deck, question] = yield* memory.list(ownerThreadId);
       assert.equal(deck?.steeredToSeq, 2);
       assert.isDefined(question);
@@ -337,5 +337,36 @@ it.effect("records only the first steer until a save and never changes a status"
     assert.equal(after[0]?.steeredToSeq, 6);
     assert.equal(after[0]?.status, "in_progress");
     assert.deepEqual(after[3], entries[3]);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("status questions never create or steer requests, while polite requests do", () =>
+  Effect.gen(function* () {
+    const memory = yield* Memory.OrchestratorMemoryStore;
+    yield* submit("work", { text: "Send the deck to Aki" });
+    const before = yield* memory.list(ownerThreadId);
+    for (const [index, text] of [
+      "did we send the deck?",
+      "have we sent out the stuff to aki",
+      "What's the status?",
+      "Is it done?",
+      "Is the deployment ready?",
+      "Can we deploy yet?",
+      "thanks!",
+      "",
+      "   ",
+    ].entries())
+      yield* submit(`question:${index}`, { text });
+    assert.deepEqual(yield* memory.list(ownerThreadId), before);
+    for (const [index, text] of [
+      "Can you send the deck?",
+      "Could you fix the issue?",
+      "Would you deploy it?",
+      "Do not deploy until tests pass",
+      "Have Alex send the deck",
+      "Did we send it? If not, send it now.",
+    ].entries())
+      yield* submit(`request:${index}`, { text });
+    assert.equal((yield* memory.list(ownerThreadId)).length, 7);
   }).pipe(Effect.provide(testLayer)),
 );

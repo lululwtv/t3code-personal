@@ -8,6 +8,7 @@ import * as Option from "effect/Option";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Memory from "./OrchestratorMemoryStore.ts";
+import { isNonRequest } from "./requestIntent.ts";
 
 function isUserSubmission(message: OrchestrationV2ConversationMessage) {
   return (
@@ -39,7 +40,7 @@ const make = Effect.gen(function* () {
   ) {
     const ownerThreadId = message.threadId;
     const text = message.text.trim();
-    if (/^(?:\/|!work(?:\s|$))/iu.test(text)) return;
+    if (/^(?:\/|!work(?:\s|$))/iu.test(text) || isNonRequest(text)) return;
     if (!isOrchestratorThread(yield* settings.getSettings, ownerThreadId)) return;
 
     const older = yield* memory.list(ownerThreadId, { statuses: ["requested", "in_progress"] });

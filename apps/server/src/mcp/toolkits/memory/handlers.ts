@@ -1,11 +1,14 @@
 import {
   MessageId,
+  type OrchestrationV2Run,
+  type RunId,
   OrchestratorMcpFailure,
   type OrchestratorMemoryError,
 } from "@t3tools/contracts";
 import { isOrchestratorThread } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 import { OrchestratorMemoryStore } from "../../../orchestratorMemory/OrchestratorMemoryStore.ts";
+import { isNonRequest } from "../../../orchestratorMemory/requestIntent.ts";
 import type { PersistenceSqlError } from "../../../persistence/Errors.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as Invocation from "../../McpInvocationContext.ts";
@@ -47,21 +50,48 @@ export const layer = Access.toLayer(MemoryToolkit, {
     Effect.fn("Memory.save")(function* (input) {
       const { threadId, runId, threads, store } = yield* owner();
       if (!runId) return yield* unavailable();
-      const { runs, turnItems } = yield* threads
-        .getThreadRecords(threadId, ["runs", "turnItems"], {
-          runIds: [runId],
-          turnItemRunIds: [runId],
-          turnItemTypes: ["user_message"],
-        })
-        .pipe(Effect.mapError(unavailable));
-      const steer = turnItems.findLast(
-        (item) => item.type === "user_message" && item.steerDelivered,
-      );
-      const sourceMessageId =
-        steer?.type === "user_message"
-          ? steer.messageId
-          : runs.find((run) => run.id === runId)?.userMessageId;
+      let sourceRunId: RunId | undefined = runId;
+      let sourceMessageId: MessageId | undefined;
+      const visited = new Set<RunId>();
+      while (sourceRunId && !visited.has(sourceRunId)) {
+        visited.add(sourceRunId);
+        const records: Pick<
+          Effect.Success<ReturnType<typeof threads.getThreadRecords>>,
+          "runs" | "turnItems"
+        > = yield* threads
+          .getThreadRecords(threadId, ["runs", "turnItems"], {
+            runIds: [sourceRunId],
+            turnItemRunIds: [sourceRunId],
+            turnItemTypes: ["user_message"],
+          })
+          .pipe(Effect.mapError(unavailable));
+        const { runs, turnItems } = records;
+        const steer = turnItems.findLast(
+          (item) => item.type === "user_message" && item.steerDelivered,
+        );
+        if (steer?.type === "user_message") {
+          sourceMessageId = steer.messageId;
+          break;
+        }
+        const run: OrchestrationV2Run | undefined = runs.find((run) => run.id === sourceRunId);
+        sourceRunId =
+          run?.manualContinuationOfRunId ??
+          run?.restartContinuationOfRunId ??
+          run?.usageLimitContinuationOfRunId;
+        if (!sourceRunId) sourceMessageId = run?.userMessageId;
+      }
       if (!sourceMessageId) return yield* unavailable();
+      if (input.seq === undefined && (input.kind === undefined || input.kind === "request")) {
+        const source = (yield* threads
+          .getMessagesById(threadId, [sourceMessageId])
+          .pipe(Effect.mapError(unavailable))).get(sourceMessageId);
+        if (source && isNonRequest(source.text)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Questions and acknowledgments are not requested work.",
+          });
+        }
+      }
       let citedUserMessageId: MessageId | undefined;
       if (input.status === "cancelled" && input.evidence) {
         const id = MessageId.make(input.evidence.ref);
