@@ -546,6 +546,9 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   runCount: NonNegativeInt,
   itemCount: NonNegativeInt,
   pendingRequestCount: NonNegativeInt,
+  pendingQuestions: Schema.optional(
+    Schema.Array(Schema.Struct({ requestId: RuntimeRequestId, preview: Schema.String })),
+  ),
   archived: Schema.Boolean,
   settled: Schema.Boolean,
   settledAt: Schema.NullOr(IsoDateTime),

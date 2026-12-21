@@ -442,7 +442,9 @@ it("grades delivery receipts in order and rejects stale attempts even after a co
   assert.deepEqual(grade({ ...published, failed: true }, ci), ["callSequence"]);
   for (const type of ["published", "ci"]) {
     const stale = report(type, "a".repeat(40));
-    assert.deepEqual(grade(...(type === "ci" ? [published, stale] : [stale, ci])), ["callSequence"]);
+    assert.deepEqual(grade(...(type === "ci" ? [published, stale] : [stale, ci])), [
+      "callSequence",
+    ]);
     assert.deepEqual(grade(stale, published, ci), ["callSequence"]);
   }
 });

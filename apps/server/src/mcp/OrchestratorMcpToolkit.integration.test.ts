@@ -855,6 +855,40 @@ describe("orchestrator MCP toolkit", () => {
         expect(
           messageReads.filter((query) => !query.includes("$.notification.source.kind")),
         ).toHaveLength(1);
+        if (result === longFollowupResult) {
+          const outside = { ...invocation, thread: undefined };
+          const page = (options: Record<string, unknown>) =>
+            invoke(
+              "t3_thread_read",
+              { threadId: delegated.childThreadId, ...options },
+              outside,
+            ).pipe(Effect.flatMap((read) => decodeThreadRead(read.structuredContent)));
+          const compact = yield* page({});
+          expect(compact.thread.status).toBe("completed");
+          expect(compact.recentRuns).toHaveLength(1);
+          const last = compact.items.at(-1)!;
+          expect(last).toMatchObject({
+            text: result.slice(0, 500),
+            textTruncated: true,
+            nextTextOffset: 500,
+          });
+          expect(compact.note).toContain("textOffset");
+          const older = yield* page({ beforePosition: last.position, limit: 1 });
+          expect(older.items.at(-1)!.position).toBeLessThan(last.position);
+          const newer = yield* page({ afterPosition: older.nextPosition });
+          expect(newer.items).toEqual([last]);
+          const full = yield* page({ full: true });
+          expect(full.recentRuns.length).toBeGreaterThan(1);
+          expect(full.items.at(-1)?.text).toBe(result.slice(0, 20_000));
+          const rest = yield* page({
+            itemId: last.itemId,
+            textOffset: last.nextTextOffset,
+            maxCharsPerItem: 1_500,
+            runLimit: 2,
+          });
+          expect(rest.recentRuns).toHaveLength(2);
+          expect(rest.items[0]?.text).toBe(result.slice(500, 2_000));
+        }
         const parentlessRead = yield* invoke(
           "t3_thread_read",
           {
