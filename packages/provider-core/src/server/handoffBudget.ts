@@ -236,13 +236,43 @@ export function historyCost(
 
 const CONVERSATION_KINDS = new Set(["user_message", "assistant_message", "proposed_plan", "error"]);
 
+// Runless imports have only user messages to mark turn boundaries. Do this before
+// budgeting, including when delivery combines several previously prepared handoffs.
+function trimOldCommands(messages: ReadonlyArray<OrchestrationV2HistoricalMessage>) {
+  let remaining = 2;
+  const recent = new Set<OrchestrationV2HistoricalMessage["runId"]>();
+  let start = messages.length;
+  while (start > 0) {
+    const message = messages[start - 1]!;
+    if (message.runId !== null && !recent.has(message.runId)) {
+      if (remaining === 0) break;
+      recent.add(message.runId);
+      remaining--;
+    } else if (message.runId === null && remaining === 0) {
+      break;
+    }
+    start--;
+    if (message.runId === null && message.kind === "user_message") remaining--;
+  }
+  if (start === 0) return messages;
+  return messages.map((message, index) => {
+    if (index >= start || message.kind !== "command_execution") return message;
+    const line = message.text
+      .slice(0, 240)
+      .replace(/[\uD800-\uDBFF]$/u, "")
+      .replace(/\s+/gu, " ")
+      .trim();
+    return { ...message, text: message.text.length > 240 ? `${line}…` : line };
+  });
+}
+
 export function selectHistory(input: {
   readonly messages: ReadonlyArray<OrchestrationV2HistoricalMessage>;
   readonly coverage: string;
   readonly omittedItems?: number;
   readonly budget: number;
 }) {
-  const messages = input.messages;
+  const messages = trimOldCommands(input.messages);
   const selected = new Set<number>();
   const maxOmitted = (input.omittedItems ?? 0) + messages.length;
   const noun = (count: number, wide: boolean) => (count === 1 && !wide ? "item" : "items");
