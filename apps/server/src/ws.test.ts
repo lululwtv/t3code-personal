@@ -6055,18 +6055,20 @@ it.effect(
     ),
 );
 
-it.effect("roadmap streams changed owners to orchestration readers and skips dispatch-only commits", () =>
-  Effect.gen(function* () {
-    const scopes = [AuthOrchestrationReadScope];
-    const sql = yield* SqlClient.SqlClient;
-    const store = yield* OwnerWorkStore.OwnerWorkStore;
-    const now = "2026-11-05T00:00:00.000Z";
-    yield* sql`
+it.effect(
+  "roadmap streams changed owners to orchestration readers and skips dispatch-only commits",
+  () =>
+    Effect.gen(function* () {
+      const scopes = [AuthOrchestrationReadScope];
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* OwnerWorkStore.OwnerWorkStore;
+      const now = "2026-11-05T00:00:00.000Z";
+      yield* sql`
       INSERT INTO projection_projects
         (project_id, title, workspace_root, scripts_json, created_at, updated_at)
       VALUES ('roadmap-project', 'Roadmap project', '/repo', '[]', ${now}, ${now})
     `;
-    yield* sql`
+      yield* sql`
       INSERT INTO orchestration_v2_projection_threads
         (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
          created_at, updated_at, payload_json, archived_at, deleted_at)
@@ -6075,7 +6077,7 @@ it.effect("roadmap streams changed owners to orchestration readers and skips dis
              ('roadmap-thread-deleted', 'roadmap-project', 'Deleted', 'codex', 'full-access',
               'default', ${now}, ${now}, '{}', NULL, ${now})
     `;
-    yield* sql`
+      yield* sql`
       INSERT INTO owner_work_items
         (item_id, owner_thread_id, source_id, seq, title, next_step, status, dependency_key,
          revision, created_at, updated_at)
@@ -6083,117 +6085,117 @@ it.effect("roadmap streams changed owners to orchestration readers and skips dis
              ('b', 'roadmap-thread-b', 'source-b', 1, 'Queue', '', 'ready', NULL, 0, NULL, NULL),
              ('deleted', 'roadmap-thread-deleted', 'source-deleted', 1, 'Deleted', '', 'ready', NULL, 0, NULL, NULL)
     `;
-    yield* sql`
+      yield* sql`
       INSERT INTO task_tickets (task_id, record_json)
       VALUES ('["roadmap-project","a"]', '{"key":"123","displayKey":"#123","url":"https://example.com/issues/123"}')
     `;
-    const rpc = WsRpcGroup.omit(
-      ...[...WsRpcGroup.requests.keys()].filter(
-        (
-          tag,
-        ): tag is Exclude<
-          keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
-          typeof WS_METHODS.roadmapList | typeof WS_METHODS.roadmapSubscribe
-        > => tag !== WS_METHODS.roadmapList && tag !== WS_METHODS.roadmapSubscribe,
-      ),
-    );
-    const client = yield* RpcTest.makeClient(rpc).pipe(
-      Effect.provide(
-        layerWsRpc(
-          {
-            sessionId: AuthSessionId.make("roadmap-test"),
-            subject: "roadmap-test",
-            method: "browser-session-cookie",
-            scopes,
-          },
-          {},
-          yield* ServerBrowser.ServerBrowser,
-          () => Effect.void,
-          { secretReferences: true },
-        ).pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              layerUnusedConfigRpcServices,
-              Layer.mock(ExternalLauncher.ExternalLauncher)({}),
-              Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-              Layer.mock(UsageLimitSources.UsageLimitSources)({}),
-              Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
-              Layer.mock(DirectEndpoints.DirectEndpoints)({}),
-              Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-                namedProjectsRoot: "/unused",
-              }),
-              Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
-              Layer.mock(ServerEnvironment.ServerEnvironment)({}),
-              Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
-              Layer.mock(ThreadManagement.ThreadManagementService)({}),
-            ),
-          ),
-          Layer.merge(RpcAuthorization.layer(scopes)),
+      const rpc = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (
+            tag,
+          ): tag is Exclude<
+            keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+            typeof WS_METHODS.roadmapList | typeof WS_METHODS.roadmapSubscribe
+          > => tag !== WS_METHODS.roadmapList && tag !== WS_METHODS.roadmapSubscribe,
         ),
-      ),
-    );
-    yield* sql`
+      );
+      const client = yield* RpcTest.makeClient(rpc).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("roadmap-test"),
+              subject: "roadmap-test",
+              method: "browser-session-cookie",
+              scopes,
+            },
+            {},
+            yield* ServerBrowser.ServerBrowser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                layerUnusedConfigRpcServices,
+                Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+                Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+                Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+                Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+                Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+                Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                  namedProjectsRoot: "/unused",
+                }),
+                Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+                Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+                Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+                Layer.mock(ThreadManagement.ThreadManagementService)({}),
+              ),
+            ),
+            Layer.merge(RpcAuthorization.layer(scopes)),
+          ),
+        ),
+      );
+      yield* sql`
       INSERT INTO owner_work_dispatches
         (dispatch_id, owner_thread_id, item_id, revision, kind, status)
       VALUES ('dispatch-b', 'roadmap-thread-b', 'b', 0, 'source', 'pending')
     `;
-    const items = yield* client[WS_METHODS.roadmapList]({});
-    const events = yield* client[WS_METHODS.roadmapSubscribe]({}).pipe(
-      Stream.take(2),
-      Stream.tap((event) =>
-        Effect.gen(function* () {
-          if (event.type !== "snapshot") return;
-          const sent = yield* store.apply("roadmap-thread-b", (state) =>
-            dispatchSent(state, "dispatch-b"),
-          );
-          assert.ok(sent.ok && !sent.duplicate);
-          yield* store.apply("roadmap-thread-a", (state) =>
-            holdTask(state, { actor: { kind: "user" }, itemId: "a", action: "pause" }),
-          );
-        }),
-      ),
-      Stream.runCollect,
-    );
-    assert.deepEqual(events[0], { type: "snapshot", items });
-    const updated = (yield* store.listRoadmap()).filter((item) => item.id === "a");
-    assert.equal(updated[0]?.status, "paused");
-    assert.deepEqual(events[1], {
-      type: "upsert",
-      ownerThreadId: ThreadId.make("roadmap-thread-a"),
-      items: updated,
-    });
-    assert.deepEqual(items, [
-      {
-        id: "b",
-        loop: null,
-        threadId: null,
-        ownerArchived: false,
-        title: "Queue",
-        status: "ready",
-        project: null,
-        waitsOn: null,
-        createdAt: null,
-        updatedAt: null,
-        ticket: null,
-      },
-      {
-        id: "a",
-        threadId: ThreadId.make("roadmap-thread-a"),
-        loop: null,
-        ownerArchived: true,
-        title: "Wait",
-        status: "blocked",
-        project: { id: ProjectId.make("roadmap-project"), title: "Roadmap project" },
-        waitsOn: "task:t1",
-        createdAt: now,
-        updatedAt: now,
-        ticket: { key: "#123", url: "https://example.com/issues/123" },
-      },
-    ]);
-  }).pipe(
-    Effect.provide(OwnerWorkStore.layer.pipe(Layer.provideMerge(layerWorkflowRpcTest))),
-    Effect.scoped,
-  ),
+      const items = yield* client[WS_METHODS.roadmapList]({});
+      const events = yield* client[WS_METHODS.roadmapSubscribe]({}).pipe(
+        Stream.take(2),
+        Stream.tap((event) =>
+          Effect.gen(function* () {
+            if (event.type !== "snapshot") return;
+            const sent = yield* store.apply("roadmap-thread-b", (state) =>
+              dispatchSent(state, "dispatch-b"),
+            );
+            assert.ok(sent.ok && !sent.duplicate);
+            yield* store.apply("roadmap-thread-a", (state) =>
+              holdTask(state, { actor: { kind: "user" }, itemId: "a", action: "pause" }),
+            );
+          }),
+        ),
+        Stream.runCollect,
+      );
+      assert.deepEqual(events[0], { type: "snapshot", items });
+      const updated = (yield* store.listRoadmap()).filter((item) => item.id === "a");
+      assert.equal(updated[0]?.status, "paused");
+      assert.deepEqual(events[1], {
+        type: "upsert",
+        ownerThreadId: ThreadId.make("roadmap-thread-a"),
+        items: updated,
+      });
+      assert.deepEqual(items, [
+        {
+          id: "b",
+          loop: null,
+          threadId: null,
+          ownerArchived: false,
+          title: "Queue",
+          status: "ready",
+          project: null,
+          waitsOn: null,
+          createdAt: null,
+          updatedAt: null,
+          ticket: null,
+        },
+        {
+          id: "a",
+          threadId: ThreadId.make("roadmap-thread-a"),
+          loop: null,
+          ownerArchived: true,
+          title: "Wait",
+          status: "blocked",
+          project: { id: ProjectId.make("roadmap-project"), title: "Roadmap project" },
+          waitsOn: "task:t1",
+          createdAt: now,
+          updatedAt: now,
+          ticket: { key: "#123", url: "https://example.com/issues/123" },
+        },
+      ]);
+    }).pipe(
+      Effect.provide(OwnerWorkStore.layer.pipe(Layer.provideMerge(layerWorkflowRpcTest))),
+      Effect.scoped,
+    ),
 );
 
 const makeMemoryClient = Effect.fn("test.makeMemoryClient")(function* (

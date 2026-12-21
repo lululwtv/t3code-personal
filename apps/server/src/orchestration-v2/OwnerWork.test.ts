@@ -44,6 +44,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { ThreadId } from "@t3tools/contracts";
 import * as OwnerWorkStore from "./OwnerWorkStore.ts";
+import { ownerWorkNotice } from "./OwnerWorkNotice.ts";
 
 const OWNER = "thread:fixture-owner";
 const user = { kind: "user" } as const;
@@ -130,6 +131,31 @@ describe("owner delivery loops", () => {
     }
   });
 
+  it("notifies on escalation and access waits, never retries, resumes or cancellation", () => {
+    const notice = (before: OwnerWorkState, after: OwnerWorkState) =>
+      ownerWorkNotice(before.items[0], after.items[0]!, after.dispatches)?.text;
+    const task = { ...request("a"), title: "**Fix** [login](https://example.org/task) | now" };
+    let state = delivered(ok(recordRequest(empty, task)).state);
+    state = advance(state, { type: "start", maxRounds: 1 });
+    for (const head of ["deadbee", sha]) {
+      state = advance(state, { type: "code_ready", sha: head });
+      const ci = advance(state, { type: "published", sha: head });
+      state = advance(ci, { type: "ci", sha: head, status: "failed" });
+      assert.equal(
+        notice(ci, state),
+        head === sha ? "stuck on Fix login now after 2 tries, need you" : "CI failed, fixing",
+      );
+    }
+    const resumed = ok(holdTask(state, { ...input, actor: user, action: "resume" })).state;
+    assert.isUndefined(notice(state, resumed));
+    const cancelled = ok(holdTask(resumed, { ...input, actor: user, action: "cancel" })).state;
+    assert.isUndefined(notice(resumed, cancelled));
+    const blocked = ok(
+      blockTask(opened, { ...input, dependency: { kind: "access", ref: "secret" } }),
+    );
+    assert.equal(notice(opened, blocked.state), "blocked: need access from you");
+  });
+
   it("resets on progress and escalates after two consecutive idle owner runs", () => {
     let state = coding;
     const end = (revision: number, kind: "prompt" | "escalate") => {
@@ -142,6 +168,10 @@ describe("owner delivery loops", () => {
         }),
       );
       assert.equal(result.next?.kind, kind);
+      assert.equal(
+        ownerWorkNotice(state.items[0], result.state.items[0]!, result.state.dispatches)?.text,
+        kind === "escalate" ? "stuck on Task a after 2 tries, need you" : undefined,
+      );
       state = delivered(result.state);
       return OwnerWorkLoop.dispatchPrompt(result.state, result.next!);
     };
@@ -164,6 +194,9 @@ describe("owner delivery loops", () => {
     const fixing = advance(ci, { type: "ci", sha, status: "failed" });
     const dependency = { kind: "task", taskId: "coder" } as const;
     const blocked = ok(blockTask(fixing, { ...input, dependency }));
+    assert.isUndefined(
+      ownerWorkNotice(fixing.items[0], blocked.state.items[0]!, blocked.state.dispatches),
+    );
     const resolved = { actor: system, dependency };
     const wake = ok(dependencyResolved(blocked.state, resolved));
     const text = OwnerWorkLoop.dispatchPrompt(wake.state, wake.next!);
@@ -910,6 +943,94 @@ describe("OwnerWorkStore", () => {
         ),
       ),
     );
+
+  it.effect(
+    "records only meaningful owner notices and exposes the latest per item atomically",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* OwnerWorkStore.OwnerWorkStore;
+        const project = (thread: string, payload: object) => sql`
+        INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+           created_at, updated_at, payload_json)
+        VALUES (${thread}, 'p', 'task', 'replay', 'default', 'default', 'now', 'now', ${JSON.stringify(payload)})
+      `;
+        const admit = (thread: string) =>
+          store.apply(thread, (s) => recordRequest(s, { ...request("a"), ownerThreadId: thread }));
+        const block = (thread: string) =>
+          store.apply(thread, (s) =>
+            blockTask(s, {
+              actor: owner,
+              itemId: workItemId(thread, "a"),
+              dependency: { kind: "approval", requestId: "private-id" },
+            }),
+          );
+        for (const [thread, payload] of [
+          ["child", { lineage: { relationshipToParent: "subagent" } }],
+          ["remote", { delegatedFrom: {} }],
+          ["thread:delegated-task:example", {}],
+        ] as const) {
+          yield* project(thread, payload);
+          ok(yield* admit(thread));
+          ok(yield* block(thread));
+        }
+        yield* project(OWNER, {});
+        const admitted = ok(yield* admit(OWNER));
+        ok(yield* store.apply(OWNER, (s) => dispatchSent(s, admitted.next!.id)));
+        const advance = (event: DeliveryEvent) =>
+          store.apply(OWNER, (s) => {
+            const item = s.items[0]!;
+            const result = reduceDeliveryLoop(item.loop ?? null, event, "now");
+            if (!result.ok) throw Error(result.reason);
+            return applyLoopTransition(s, item, result.loop);
+          });
+        const latest = sql`SELECT text FROM latest_owner_work_notices WHERE channel = 'telegram' ORDER BY id`;
+        const sha = "abc123456789";
+        yield* advance({ type: "start" });
+        yield* advance({ type: "code_ready", sha });
+        assert.deepEqual(yield* sql`SELECT * FROM owner_work_notices`, []);
+        yield* sql`CREATE TRIGGER fail_notice BEFORE INSERT ON owner_work_notices
+                 BEGIN SELECT RAISE(ABORT, 'rollback'); END`;
+        yield* Effect.flip(advance({ type: "published", sha }));
+        assert.equal((yield* store.load(OWNER)).items[0]?.loop?.stage, "publishing");
+        yield* sql`DROP TRIGGER fail_notice`;
+        yield* advance({ type: "published", sha });
+        assert.deepEqual(yield* latest, [{ text: "pushed abc1234, CI running" }]);
+        yield* advance({ type: "ci", sha, status: "failed" });
+        assert.deepEqual(yield* latest, [{ text: "CI failed, fixing" }]);
+        for (const head of ["def4567", sha]) {
+          yield* advance({ type: "code_ready", sha: head });
+          yield* advance({ type: "published", sha: head });
+          yield* advance({ type: "ci", sha: head, status: head === sha ? "passed" : "failed" });
+        }
+        assert.deepEqual(yield* latest, [{ text: "CI green, done" }]);
+        assert.lengthOf(yield* sql`SELECT * FROM owner_work_notices`, 5);
+        ok(
+          yield* store.apply(OWNER, (s) =>
+            taskCompleted(s, {
+              actor: owner,
+              itemId: id("a"),
+              evidence: "verified build",
+              ...viaRun(prompt("a")),
+            }),
+          ),
+        );
+        yield* project(peer.threadId, {});
+        ok(yield* admit(peer.threadId));
+        ok(yield* block(peer.threadId));
+        assert.deepEqual(yield* latest, [
+          { text: "completed" },
+          { text: "blocked: need approval from you" },
+        ]);
+        yield* store.resolveDependency({ kind: "approval", requestId: "private-id" }, system);
+        assert.deepEqual(yield* latest, [{ text: "completed" }]);
+      }).pipe(
+        Effect.provide(
+          OwnerWorkStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+        ),
+      ),
+  );
 
   it.effect("commits the delivery loop with its item and recovers it after restart", () =>
     Effect.gen(function* () {

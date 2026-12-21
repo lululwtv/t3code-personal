@@ -1,9 +1,18 @@
-import type { DeliveryLoopView, EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthDiagnosticsReadScope,
+  AuthOrchestrationReadScope,
+  type DeliveryLoopView,
+  type EnvironmentId,
+  type ThreadUsageTotals,
+} from "@t3tools/contracts";
 import { parseUrl } from "@t3tools/shared/url";
+import { formatTokens } from "@t3tools/shared/usageFormat";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { T, useGT, useLocale } from "gt-react";
 import { ExternalLinkIcon } from "lucide-react";
+import { useState } from "react";
 
+import { Button } from "../components/ui/button";
 import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { SidebarInset } from "../components/ui/sidebar";
 import { orchestrationEnvironment } from "../state/orchestration";
@@ -13,9 +22,12 @@ import {
   groupRoadmap,
   roadmapOutcome,
   roadmapOwnerLink,
+  roadmapOwners,
+  threadTokenSummary,
 } from "../state/roadmap";
 import { useEnvironments } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
+import { useEnvironmentScope } from "../state/session";
 
 export const Route = createFileRoute("/_chat/roadmap")({ component: RoadmapPage });
 
@@ -55,6 +67,18 @@ function EnvironmentRoadmap({
   const { data, error } = useEnvironmentQuery(
     orchestrationEnvironment.roadmap({ environmentId, input: {} }),
   );
+  const groups = groupRoadmap(data ?? []);
+  const { firstItem, batches } = roadmapOwners(groups);
+  const [showUsage, setShowUsage] = useState(false);
+  const diagnostics = useEnvironmentScope(environmentId, AuthDiagnosticsReadScope);
+  const orchestration = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
+  const canShow = diagnostics && orchestration && batches.length > 0;
+  const usage = useEnvironmentQuery(
+    canShow && showUsage
+      ? orchestrationEnvironment.roadmapUsage({ environmentId, input: batches })
+      : null,
+  );
+  const totals = new Map(usage.data?.map((row) => [row.threadId, row]));
   const columns = [gt`Scoped / Queued`, gt`In progress`, gt`Blocked`, gt`Paused`, gt`Done`];
   return (
     <div className="mb-6 space-y-4">
@@ -74,7 +98,35 @@ function EnvironmentRoadmap({
           <T>No work items yet.</T>
         </p>
       )}
-      {groupRoadmap(data ?? []).map(({ project, items }) => (
+      {canShow && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="compact"
+            aria-pressed={showUsage}
+            onClick={() => setShowUsage(!showUsage)}
+          >
+            {gt`Thread tokens`}
+          </Button>
+          {showUsage && (
+            <Button
+              variant="ghost-muted"
+              size="compact"
+              disabled={usage.isPending}
+              onClick={usage.refresh}
+            >
+              {usage.isPending ? gt`Loading…` : gt`Refresh`}
+            </Button>
+          )}
+          {usage.error && (
+            <span
+              role="status"
+              className="text-xs text-muted-foreground"
+            >{gt`Thread usage unavailable`}</span>
+          )}
+        </div>
+      )}
+      {groups.map(({ project, items }) => (
         <section key={project?.id ?? ""} className="space-y-2">
           <h3 className="font-medium">{project?.title ?? gt`No project`}</h3>
           <div className="grid auto-cols-[minmax(11rem,1fr)] grid-flow-col gap-2 overflow-x-auto pb-2">
@@ -117,6 +169,11 @@ function EnvironmentRoadmap({
                         {item.ticket && (
                           <p className="mt-1 text-xs text-muted-foreground">{item.ticket.key}</p>
                         )}
+                        {usage.isSuccess &&
+                          item.threadId &&
+                          firstItem.get(item.threadId) === item.id && (
+                            <ThreadTokens row={totals.get(item.threadId)} />
+                          )}
                       </li>
                     );
                   })}
@@ -127,6 +184,55 @@ function EnvironmentRoadmap({
         </section>
       ))}
     </div>
+  );
+}
+
+function ThreadTokens({ row }: { row: ThreadUsageTotals | undefined }) {
+  const gt = useGT();
+  const locale = useLocale();
+  if (!row || row.completedTurns === 0) {
+    return (
+      <p className="mt-1 text-xs text-muted-foreground">
+        {row ? <T>No completed turns yet.</T> : gt`Thread usage unavailable`}
+      </p>
+    );
+  }
+  const { reported, missing } = threadTokenSummary(row);
+  const fields = [
+    [gt`Input`, row.inputTokens, row.inputTurns],
+    [gt`Cached input`, row.cachedInputTokens, row.cachedInputTurns],
+    [gt({ context: "output tokens" })`Output`, row.outputTokens, row.outputTurns],
+  ] as const;
+  return (
+    <details className="mt-2 text-xs text-muted-foreground tabular-nums">
+      <summary className="cursor-pointer hover:text-foreground">
+        {gt`Thread tokens`} <strong>{reported === null ? "—" : formatTokens(reported)}</strong>
+        {row.partialTurns > 0 && (
+          <span className="block">
+            {gt`Partial turns`} {row.partialTurns}
+          </span>
+        )}
+        {missing > 0 && (
+          <span className="block">
+            {gt`Missing turns`} {missing}
+          </span>
+        )}
+      </summary>
+      <p className="mt-1">
+        {gt`Complete turns`} {row.completeTurns}/{row.completedTurns}
+      </p>
+      <dl>
+        {fields.map(([label, value, turns]) => (
+          <div key={label} className="flex flex-wrap justify-between gap-x-1">
+            <dt>{label}</dt>
+            <dd>
+              {value?.toLocaleString(locale) ?? "—"}{" "}
+              {turns < row.completedTurns && `(${turns}/${row.completedTurns})`}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </details>
   );
 }
 

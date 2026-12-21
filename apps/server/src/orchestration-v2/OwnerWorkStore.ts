@@ -1,4 +1,5 @@
 import { ThreadId, type RoadmapEvent, type ProjectId, type RoadmapItem } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -11,6 +12,7 @@ import * as Stream from "effect/Stream";
 
 import { PersistenceDecodeError, PersistenceSqlError } from "../persistence/Errors.ts";
 import { DeliveryLoop, requiredStep, type DeliveryResult } from "./DeliveryLoop.ts";
+import { ownerWorkNotice } from "./OwnerWorkNotice.ts";
 import {
   dependencyKey,
   dependencyResolved,
@@ -291,6 +293,18 @@ const make = Effect.gen(function* () {
           INSERT INTO owner_work_loops (item_id, loop_json)
           VALUES (${item.id}, ${json})
           ON CONFLICT (item_id) DO UPDATE SET loop_json = excluded.loop_json
+        `;
+      }
+      const notice = ownerWorkNotice(prior, item, state.dispatches);
+      if (notice && !IdAllocator.isDelegatedTaskThread(ThreadId.make(item.ownerThreadId))) {
+        yield* sql`
+          INSERT INTO owner_work_notices (channel, item_id, transition, sha, text, created_at)
+          SELECT 'telegram', ${item.id}, ${notice.transition}, ${notice.sha}, ${notice.text}, ${now}
+          FROM orchestration_v2_projection_threads
+          WHERE thread_id = ${item.ownerThreadId} AND deleted_at IS NULL
+            AND json_extract(payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+            AND json_type(payload_json, '$.delegatedFrom') IS NOT 'object'
+          ON CONFLICT (channel, item_id, transition, sha) DO NOTHING
         `;
       }
     }

@@ -8281,7 +8281,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // The service checked idleness before this command; a run or a delegated result that landed
     // since makes the thread busy, and that turn refreshes the cache anyway.
     if (
-      command.idleCompaction === "beforeCacheExpires" &&
+      (command.idleCompaction === "beforeCacheExpires" ||
+        command.idleCompaction === "contextSize") &&
       projection.runs.some(
         (run) =>
           run.status === "queued" ||

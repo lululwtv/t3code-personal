@@ -60,6 +60,8 @@ const encode = Schema.encodeEffect(Schema.fromJsonString(Entry));
 const readSave = Schema.decodeUnknownEffect(OrchestratorMemorySave);
 const closed = (status: OrchestratorMemoryStatus) =>
   status !== "requested" && status !== "in_progress" && status !== "deferred";
+const nextRevision = (now: number, old?: Entry) =>
+  DateTime.formatIso(DateTime.makeUnsafe(Math.max(now, old ? Date.parse(old.updatedAt) + 1 : now)));
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -92,9 +94,7 @@ const make = Effect.gen(function* () {
         return yield* invalid("Memory entry changed. Reload it.");
 
       const now = yield* Clock.currentTimeMillis;
-      const stamp = DateTime.formatIso(
-        DateTime.makeUnsafe(Math.max(now, old ? Date.parse(old.updatedAt) + 1 : now)),
-      );
+      const stamp = nextRevision(now, old);
       const actor = "actor" in op.input ? op.input.actor : "system";
       const patch = yield* readSave(op.input).pipe(
         Effect.mapError(() => invalid("Invalid memory fields.")),
@@ -206,6 +206,28 @@ const make = Effect.gen(function* () {
         due_at = excluded.due_at, auto_captured = excluded.auto_captured,
         wake_status = CASE WHEN ${Number(reset)} THEN excluded.wake_status ELSE wake_status END,
         woken_at = CASE WHEN ${Number(reset)} THEN NULL ELSE woken_at END`;
+      if (
+        entry.status === "dismissed" ||
+        (entry.status === "done" && entry.evidence?.kind === "response")
+      ) {
+        const steered = yield* read(sql`owner_thread_id = ${owner}
+          AND json_extract(payload_json, '$.steeredToSeq') = ${entry.seq}`);
+        for (const prior of steered) {
+          if (
+            !prior.steeredAt ||
+            prior.statusReason !== `steered to #${entry.seq} on ${prior.steeredAt.slice(0, 10)}`
+          )
+            continue;
+          const cleared = yield* encode({
+            ...prior,
+            steeredToSeq: null,
+            steeredAt: null,
+            statusReason: null,
+            updatedAt: nextRevision(now, prior),
+          });
+          yield* sql`UPDATE orchestrator_memory SET payload_json = ${cleared} WHERE id = ${prior.id}`;
+        }
+      }
       yield* sql.afterCommit(
         dueHint.invalidate.pipe(Effect.andThen(PubSub.publish(changes, owner)), Effect.asVoid),
       );

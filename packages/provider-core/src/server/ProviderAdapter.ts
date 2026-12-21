@@ -872,6 +872,8 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly resumeTurn?: (
     input: ProviderAdapterV2ResumeTurnInput,
   ) => Effect.Effect<void, ProviderAdapterV2Error>;
+  /** For sessions that negotiate compaction support per native conversation. */
+  readonly canCompactThread?: (thread: OrchestrationV2ProviderThread) => Effect.Effect<boolean>;
   readonly compactThread?: (
     input: ProviderAdapterV2TurnInput,
   ) => Effect.Effect<void, ProviderAdapterV2Error>;

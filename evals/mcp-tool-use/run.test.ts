@@ -412,6 +412,41 @@ const childCase: McpToolUseCase = {
 };
 
 const decodeEvalCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
+it("grades delivery receipts in order and rejects stale attempts even after a correction", () => {
+  const cases = NodeFS.readFileSync(
+    new URL("./cases/delivery-loop.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeEvalCase(line));
+  const rules = cases.find((row) => row.id === "delivery-current-head")!.expect;
+  const call = (tool: string, input: unknown) => ({ step: 0, tool, input, failed: false });
+  const report = (type: string, sha = "b".repeat(40)) =>
+    call("loop_report", {
+      itemId: "item-7",
+      event: { type, sha, ...(type === "ci" && { status: "passed" }) },
+    });
+  const published = report("published");
+  const ci = report("ci");
+  const complete = call("task_completed", { itemId: "item-7", evidence: "CI passed" });
+  const grade = (...receipts: SampleRun["calls"]) =>
+    failed(rules, {
+      calls: [call("t3_work_list", {}), ...receipts, complete],
+      text: "",
+      stopReason: "end_turn",
+    });
+  assert.deepEqual(grade(published, ci), []);
+  assert.deepEqual(grade(ci, published), ["callSequence"]);
+  assert.deepEqual(grade(published), ["callSequence"]);
+  assert.deepEqual(grade({ ...published, failed: true }, ci), ["callSequence"]);
+  for (const type of ["published", "ci"]) {
+    const stale = report(type, "a".repeat(40));
+    assert.deepEqual(grade(...(type === "ci" ? [published, stale] : [stale, ci])), ["callSequence"]);
+    assert.deepEqual(grade(stale, published, ci), ["callSequence"]);
+  }
+});
+
 it("requires a complete recall answer without even a failed tool attempt", () => {
   const cases = NodeFS.readFileSync(
     new URL("./cases/memory-recall.ndjson", import.meta.url),
