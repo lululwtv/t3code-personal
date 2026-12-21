@@ -1,11 +1,13 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { type OrchestratorMemoryEntry, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { memoryDigest } from "../orchestratorMemory/memoryDigest.ts";
 import { McpProviderSessions } from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as HandoffTestkit from "../peer/handoff/ThreadHandoff.testkit.ts";
@@ -121,6 +123,113 @@ const toolHandlerServices = Layer.mergeAll(
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
+
+const stamp = "2026-12-21T16:30:00.000Z";
+const now = Date.parse(stamp);
+const memory = (
+  seq: number,
+  fields: Partial<OrchestratorMemoryEntry> = {},
+): OrchestratorMemoryEntry => ({
+  id: String(seq),
+  ownerThreadId: ThreadId.make("owner"),
+  seq,
+  subject: "send deck",
+  kind: "request",
+  action: "",
+  recipient: null,
+  project: null,
+  dueAt: null,
+  condition: null,
+  status: "requested",
+  statusReason: null,
+  evidence: null,
+  links: {},
+  steeredAt: null,
+  steeredToSeq: null,
+  sourceMessageId: null,
+  createdBy: "user",
+  createdAt: stamp,
+  updatedAt: stamp,
+  resolvedAt: null,
+  ...fields,
+});
+
+it("orders deadlines before newest requests and keeps reasons, conditions and local dates", () => {
+  const entries = [
+    memory(1, { status: "deferred", statusReason: "pending\napproval" }),
+    memory(3, {
+      kind: "intent",
+      dueAt: "2026-12-22T05:00:00Z",
+      recipient: "Aki",
+      condition: "unless Cognition replies",
+    }),
+    memory(4, {
+      subject: "change atlantis to do XX",
+      statusReason: "not started; steered to #7 on 21 Dec",
+    }),
+    memory(2, { status: "in_progress", dueAt: "2026-12-22T01:00:00+10:00" }),
+    memory(5, { status: "done", resolvedAt: stamp, evidence: { kind: "sha", ref: "abc1234" } }),
+    memory(6, { kind: "decision", subject: "keep the pilot" }),
+  ];
+  expect(memoryDigest(entries, now, "Asia/Singapore").split("\n")).toEqual([
+    "#2 in_progress: send deck · due Mon 21 Dec 23:00 +08:00",
+    "#3 requested: send deck → Aki · due Tue 22 Dec 13:00 +08:00 · unless Cognition replies",
+    "#4 requested (not started; steered to #7 on 21 Dec): change atlantis to do XX",
+    "#1 deferred (pending approval): send deck",
+    "#5 done 22 Dec: send deck · abc1234",
+    "#6 requested decision: keep the pilot",
+  ]);
+});
+
+it("limits each group and excludes dismissed, future and older resolutions", () => {
+  const cutoff = now - 72 * 3600_000;
+  const closed = (seq: number, time: number) =>
+    memory(seq, {
+      status: "cancelled",
+      resolvedAt: DateTime.formatIso(DateTime.makeUnsafe(time)),
+    });
+  expect(memoryDigest([], now)).toBe("");
+  expect(
+    memoryDigest(
+      [
+        memory(1, { status: "dismissed", resolvedAt: stamp }),
+        closed(2, cutoff - 1),
+        closed(3, now + 1),
+      ],
+      now,
+    ),
+  ).toBe("");
+  expect(memoryDigest([closed(1, cutoff)], now)).toContain("#1 cancelled");
+  const entries = [
+    ...Array.from({ length: 14 }, (_, i) => memory(i + 1)),
+    ...Array.from({ length: 5 }, (_, i) => closed(i + 15, now - i)),
+    ...Array.from({ length: 4 }, (_, i) => memory(i + 20, { kind: i % 2 ? "fact" : "decision" })),
+  ];
+  const lines = memoryDigest(entries, now).split("\n");
+  expect(lines[12]).toBe("+2 more open (t3_memory_list)");
+  expect(lines.slice(13).map((line) => line.split(" ")[0])).toEqual([
+    "#15",
+    "#16",
+    "#17",
+    "#18",
+    "#23",
+    "#22",
+    "#21",
+  ]);
+});
+
+it("fits 100 long memories into 2,000 UTF-8 bytes without splitting emoji or losing the overflow count", () => {
+  const entries = Array.from({ length: 100 }, (_, i) =>
+    memory(i + 1, { subject: "🧭".repeat(80) }),
+  );
+  const digest = memoryDigest(entries, now);
+  const lines = digest.split("\n");
+  expect(utf8Bytes(digest)).toBeLessThanOrEqual(2000);
+  expect(digest).toContain("🧭…");
+  expect(digest.isWellFormed()).toBe(true);
+  expect(lines.every((line) => line.length <= 150)).toBe(true);
+  expect(lines.at(-1)).toBe(`+${101 - lines.length} more open (t3_memory_list)`);
+});
 
 const claudeSystemAppend = () => {
   const { systemPrompt } = makeClaudeQueryOptions({
