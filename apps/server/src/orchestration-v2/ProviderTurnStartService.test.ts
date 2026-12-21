@@ -2448,13 +2448,14 @@ effectIt.effect("starts the orchestrator with delegation and merge sequencing in
     const start = harness.startRootRun.mock.calls[0]?.[0];
     expect(start).not.toHaveProperty(
       "ownerInstructions",
-      expect.stringMatching(/delegate (implementation, )?independent review/i),
+      expect.stringMatching(/Claude|GPT|delegate (implementation, )?independent review/i),
     );
     for (const instruction of [
       "Never edit code yourself",
       "track progress and escalate blockers",
-      "GPT owner to build, test and push",
-      "without an automatic Claude review before push",
+      "Respect configured role models and explicit model selections",
+      "coder owner to build, test and push",
+      "without an automatic pre-push review",
       "fix external reviewer feedback",
       "verify the merge",
       "staging verification and UAT",
@@ -2470,7 +2471,7 @@ effectIt.effect("starts the orchestrator with delegation and merge sequencing in
       "rerun CI and obtain fresh independent external review",
       "required approval on the new head",
       "stale approval after new commits",
-      "Once you verify PR1 merged, launch PR2's GPT owner",
+      "Once you verify PR1 merged, launch PR2's coder owner",
       "missing authorization, a user-only step or an unresolvable conflict",
       "Respect owners, pauses, cancellations and approval boundaries",
     ]) {
