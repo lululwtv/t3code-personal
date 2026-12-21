@@ -35,13 +35,15 @@ export function ownerWorkNotice(
 ) {
   const loop = item.loop;
   const sha = loop?.headSha ?? "";
+  // A phone sees only the latest notice per item, so each one names its task.
+  const named = (text: string) => `${taskName(item.title)}: ${text}`;
   if (item.status === "completed" && prior?.status !== "completed") {
-    return { transition: "completed", sha, text: "completed" };
+    return { transition: "completed", sha, text: named("completed") };
   }
   if (item.status === "blocked" && prior?.status !== "blocked" && prior?.status !== "paused") {
     const kind = item.dependency?.kind;
     if (kind === "approval" || kind === "access") {
-      return { transition: "blocked", sha, text: `blocked: need ${kind} from you` };
+      return { transition: "blocked", sha, text: named(`blocked, need ${kind} from you`) };
     }
   }
   if (item.status === "stalled" && prior?.status !== "stalled") {
@@ -61,11 +63,12 @@ export function ownerWorkNotice(
   }
   if (prior?.loop?.stage === "publishing" && loop?.stage === "ci") {
     const short = /^[a-f\d]+$/iu.test(sha) ? sha.slice(0, 7) : "changes";
-    return { transition: "published", sha, text: `pushed ${short}, CI running` };
+    return { transition: "published", sha, text: named(`pushed ${short}, CI running`) };
   }
   if (prior?.loop?.stage !== "ci") return;
-  if (loop?.stage === "done") return { transition: "ci_passed", sha, text: "CI green, done" };
+  if (loop?.stage === "done")
+    return { transition: "ci_passed", sha, text: named("CI green, done") };
   if (loop?.stage === "coding" && loop.ci?.status === "failed") {
-    return { transition: "ci_failed", sha, text: "CI failed, fixing" };
+    return { transition: "ci_failed", sha, text: named("CI failed, fixing") };
   }
 }

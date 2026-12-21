@@ -145,7 +145,9 @@ describe("owner delivery loops", () => {
       state = advance(ci, { type: "ci", sha: head, status: "failed" });
       assert.equal(
         notice(ci, state),
-        head === sha ? "stuck on Fix login now after 2 tries, need you" : "CI failed, fixing",
+        head === sha
+          ? "stuck on Fix login now after 2 tries, need you"
+          : "Fix login now: CI failed, fixing",
       );
     }
     const resumed = ok(holdTask(state, { ...input, actor: user, action: "resume" })).state;
@@ -155,7 +157,7 @@ describe("owner delivery loops", () => {
     const blocked = ok(
       blockTask(opened, { ...input, dependency: { kind: "access", ref: "secret" } }),
     );
-    assert.equal(notice(opened, blocked.state), "blocked: need access from you");
+    assert.equal(notice(opened, blocked.state), "Task a: blocked, need access from you");
   });
 
   it("resets on progress and escalates after two consecutive idle owner runs", () => {
@@ -999,15 +1001,15 @@ describe("OwnerWorkStore", () => {
         assert.equal((yield* store.load(OWNER)).items[0]?.loop?.stage, "publishing");
         yield* sql`DROP TRIGGER fail_notice`;
         yield* advance({ type: "published", sha });
-        assert.deepEqual(yield* latest, [{ text: "pushed abc1234, CI running" }]);
+        assert.deepEqual(yield* latest, [{ text: "Task a: pushed abc1234, CI running" }]);
         yield* advance({ type: "ci", sha, status: "failed" });
-        assert.deepEqual(yield* latest, [{ text: "CI failed, fixing" }]);
+        assert.deepEqual(yield* latest, [{ text: "Task a: CI failed, fixing" }]);
         for (const head of ["def4567", sha]) {
           yield* advance({ type: "code_ready", sha: head });
           yield* advance({ type: "published", sha: head });
           yield* advance({ type: "ci", sha: head, status: head === sha ? "passed" : "failed" });
         }
-        assert.deepEqual(yield* latest, [{ text: "CI green, done" }]);
+        assert.deepEqual(yield* latest, [{ text: "Task a: CI green, done" }]);
         assert.lengthOf(yield* sql`SELECT * FROM owner_work_notices`, 5);
         ok(
           yield* store.apply(OWNER, (s) =>
@@ -1023,11 +1025,11 @@ describe("OwnerWorkStore", () => {
         ok(yield* admit(peer.threadId));
         ok(yield* block(peer.threadId));
         assert.deepEqual(yield* latest, [
-          { text: "completed" },
-          { text: "blocked: need approval from you" },
+          { text: "Task a: completed" },
+          { text: "Task a: blocked, need approval from you" },
         ]);
         yield* store.resolveDependency({ kind: "approval", requestId: "private-id" }, system);
-        assert.deepEqual(yield* latest, [{ text: "completed" }]);
+        assert.deepEqual(yield* latest, [{ text: "Task a: completed" }]);
       }).pipe(
         Effect.provide(
           OwnerWorkStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
