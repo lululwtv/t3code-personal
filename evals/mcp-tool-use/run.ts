@@ -933,9 +933,7 @@ const buildCodexBase = (
     ...Object.entries({
       ...context,
       ...(options.orchestrator && buildCodexOwnerContext(ORCHESTRATOR_INSTRUCTIONS)),
-    }).map(([key, entry]) =>
-      message(`<${key}>${forArm(entry.value, options.arm)}</${key}>`),
-    ),
+    }).map(([key, entry]) => message(`<${key}>${forArm(entry.value, options.arm)}</${key}>`)),
   );
   const nativeTools = input
     .flatMap((item) =>
