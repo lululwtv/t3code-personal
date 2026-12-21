@@ -4,6 +4,7 @@ import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
+  AutoInvokedSkillTracker,
   autoInvokedSkillsContext,
   boundedSkillLookup,
   currentRequestText,
@@ -14,6 +15,35 @@ import {
 
 const user = (path: string) => ({ path, scope: "user" });
 const names = (selected: ReadonlyArray<{ readonly name: string }>) => selected.map((s) => s.name);
+
+describe("auto-invoked skill delivery", () => {
+  it("tracks accepted contents per thread and session and forgets dropped or reset offers", () => {
+    const tracker = new AutoInvokedSkillTracker();
+    const select = (session = tracker, thread = "a", body = "v1") =>
+      session.prepare(thread, [{ name: "swe", body }], (entry) => entry.body, "prompt");
+    const first = select();
+    assert.lengthOf(first.skills, 1);
+    assert.lengthOf(select().skills, 1);
+    first.commit();
+    tracker.discardMessage("a", "unrelated");
+    assert.isEmpty(select().skills);
+    assert.lengthOf(select(tracker, "b").skills, 1);
+    assert.lengthOf(select(new AutoInvokedSkillTracker()).skills, 1);
+    tracker.discardMessage("a", "prompt");
+    assert.lengthOf(select().skills, 1);
+    select().commit();
+    const edited = select(tracker, "a", "v2");
+    assert.lengthOf(edited.skills, 1);
+    edited.commit();
+    first.discard();
+    assert.isEmpty(select(tracker, "a", "v2").skills);
+    edited.discard();
+    const late = select();
+    tracker.reset("a");
+    late.commit();
+    assert.lengthOf(select().skills, 1);
+  });
+});
 
 describe("selectAutoInvokedSkills", () => {
   it("picks both installed user skills for a plain request", () => {
