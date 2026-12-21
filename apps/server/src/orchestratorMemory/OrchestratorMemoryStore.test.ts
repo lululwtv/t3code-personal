@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Memory from "./OrchestratorMemoryStore.ts";
 
@@ -56,6 +57,27 @@ it.effect("orchestrator memory snapshots retain open entries and only the newest
       entries: [first, active, deferred, ...closed.slice(1)],
     });
     assert.equal(events[1]?.type === "upsert" && events[1].entry.status, "dismissed");
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("a stale sweep or receipt cannot claim or consume a replacement deadline", () =>
+  Effect.gen(function* () {
+    const store = yield* Memory.OrchestratorMemoryStore;
+    const first = yield* store.save({ ...target, subject: "Wake", dueAt: "1970-01-01T00:00:05Z" });
+    assert.isUndefined(yield* store.claimWake(first));
+    yield* TestClock.adjust("5 seconds");
+    const revision = yield* store.claimWake(first);
+    assert.equal(revision, first.updatedAt);
+    const edited = yield* store.save({ ...target, subject: "Edited" });
+    assert.equal(yield* store.claimWake(edited), revision);
+    const next = yield* store.save({ ...target, dueAt: "1970-01-01T00:00:10Z" });
+    yield* TestClock.adjust("5 seconds");
+    assert.isUndefined(yield* store.claimWake(edited));
+    assert.equal(yield* store.claimWake(next), next.updatedAt);
+    yield* store.finishWake(first.id, first.updatedAt, "sent");
+    assert.deepEqual(yield* store.openDue(next.dueAt!), [next]);
+    yield* store.resolve({ ...target, actor: "user", status: "cancelled" });
+    assert.isUndefined(yield* store.claimWake(next));
   }).pipe(Effect.provide(testLayer)),
 );
 
