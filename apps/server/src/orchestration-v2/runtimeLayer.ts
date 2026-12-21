@@ -92,9 +92,7 @@ const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
   Layer.provide(ProjectStore.layer),
 );
 
-const layerEventStoreProvided = RequestCapture.layer.pipe(
-  Layer.provide(layerEventInfrastructure),
-);
+const layerEventStoreProvided = RequestCapture.layer.pipe(Layer.provide(layerEventInfrastructure));
 const layerCommandReceiptStoreProvided = CommandReceiptStore.layerFromApplicationReceipts.pipe(
   Layer.provide(layerEventInfrastructure),
 );
@@ -460,7 +458,9 @@ export const layer = Layer.mergeAll(
 
 export const layerProduction = Layer.mergeAll(
   OrchestratorMemoryResolver.layer.pipe(
-    Layer.provide(Layer.mergeAll(layerEventSink, OrchestratorMemoryStore.layer, OwnerWorkStore.layer)),
+    Layer.provide(
+      Layer.mergeAll(layerEventSink, OrchestratorMemoryStore.layer, OwnerWorkStore.layer),
+    ),
   ),
   OrchestratorMemoryStore.layer,
   OrchestratorMemoryWaker.layer.pipe(Layer.provide(layerThreadManagementProvided)),
