@@ -17,6 +17,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
 import { PersistenceSqlError } from "../persistence/Errors.ts";
+import * as DueHint from "../scheduling/DueHint.ts";
 
 interface Target {
   readonly ownerThreadId: ThreadId;
@@ -60,6 +61,9 @@ const closed = (status: OrchestratorMemoryStatus) =>
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const changes = yield* PubSub.unbounded<ThreadId>();
+  const dueHint = DueHint.make();
+  const pending = sql`status IN ('requested', 'in_progress', 'deferred')
+    AND due_at IS NOT NULL AND wake_status IN ('armed', 'claimed')`;
   const write = Effect.fn("OrchestratorMemoryStore.write")(
     function* (op: Mutation) {
       const { ownerThreadId: owner } = op.input;
@@ -199,7 +203,9 @@ const make = Effect.gen(function* () {
         due_at = excluded.due_at, auto_captured = excluded.auto_captured,
         wake_status = CASE WHEN ${Number(reset)} THEN excluded.wake_status ELSE wake_status END,
         woken_at = CASE WHEN ${Number(reset)} THEN NULL ELSE woken_at END`;
-      yield* sql.afterCommit(PubSub.publish(changes, owner).pipe(Effect.asVoid));
+      yield* sql.afterCommit(
+        dueHint.invalidate.pipe(Effect.andThen(PubSub.publish(changes, owner)), Effect.asVoid),
+      );
       return entry;
     },
     sql.withTransaction,
@@ -252,8 +258,46 @@ const make = Effect.gen(function* () {
           );
     }),
     openDue: (now: string) =>
-      read(sql`status IN ('requested', 'in_progress', 'deferred')
-      AND due_at <= ${DateTime.formatIso(DateTime.makeUnsafe(now))} AND wake_status IN ('armed','claimed') ORDER BY due_at, id`),
+      read(
+        sql`${pending} AND due_at <= ${DateTime.formatIso(DateTime.makeUnsafe(now))} ORDER BY due_at, id`,
+      ),
+    dueHint,
+    nextWakeAt: Effect.fn("OrchestratorMemoryStore.nextWakeAt")(
+      function* () {
+        const [row] = yield* sql<{ due_at: string }>`
+          SELECT due_at FROM orchestrator_memory WHERE ${pending} ORDER BY due_at LIMIT 1`;
+        return row ? Date.parse(row.due_at) : Infinity;
+      },
+      Effect.mapError((cause) => new PersistenceSqlError({ operation: "nextMemoryWake", cause })),
+    ),
+    claimWake: Effect.fn("OrchestratorMemoryStore.claimWake")(
+      function* (entry: Entry) {
+        const now = DateTime.formatIso(yield* DateTime.now);
+        // While claimed, pin the original revision across edits and receipt replays.
+        const [claim] = yield* sql<{ woken_at: string }>`
+          UPDATE orchestrator_memory SET wake_status = 'claimed',
+            woken_at = coalesce(woken_at, ${entry.updatedAt})
+          WHERE id = ${entry.id} AND ${pending} AND due_at <= ${now}
+            AND json_extract(payload_json, '$.updatedAt') = ${entry.updatedAt}
+          RETURNING woken_at`;
+        if (claim) yield* sql.afterCommit(dueHint.invalidate);
+        return claim?.woken_at;
+      },
+      Effect.mapError((cause) => new PersistenceSqlError({ operation: "claimMemoryWake", cause })),
+    ),
+    finishWake: Effect.fn("OrchestratorMemoryStore.finishWake")(
+      function* (
+        id: string,
+        revision: string,
+        result: "sent" | "error:missing" | "error:archived",
+      ) {
+        const sentAt = result === "sent" ? DateTime.formatIso(yield* DateTime.now) : null;
+        yield* sql`UPDATE orchestrator_memory SET wake_status = ${result}, woken_at = ${sentAt}
+          WHERE id = ${id} AND wake_status = 'claimed' AND woken_at = ${revision}`;
+        yield* sql.afterCommit(dueHint.invalidate);
+      },
+      Effect.mapError((cause) => new PersistenceSqlError({ operation: "finishMemoryWake", cause })),
+    ),
   };
 });
 

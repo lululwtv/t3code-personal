@@ -5,6 +5,7 @@ import * as GoalLoopWorker from "./GoalLoopWorker.ts";
 import * as OwnerWorkLoop from "./OwnerWorkLoop.ts";
 import * as OwnerWorkIngress from "./OwnerWorkIngress.ts";
 import * as OrchestratorMemoryStore from "../orchestratorMemory/OrchestratorMemoryStore.ts";
+import * as OrchestratorMemoryWaker from "../orchestratorMemory/OrchestratorMemoryWaker.ts";
 import * as OwnerWorkStore from "./OwnerWorkStore.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as Layer from "effect/Layer";
@@ -458,6 +459,7 @@ export const layer = Layer.mergeAll(
 
 export const layerProduction = Layer.mergeAll(
   OrchestratorMemoryStore.layer,
+  OrchestratorMemoryWaker.layer.pipe(Layer.provide(layerThreadManagementProvided)),
   OwnerWorkStore.layer,
   WorktreeBranchSync.layer.pipe(
     Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectionStore.layer)),
