@@ -1115,7 +1115,7 @@ describe("orchestration v2 provider switching", () => {
               : scenario === "large-current-input" || priorImages || exhaustedTarget
                 ? {
                     getModelContextWindow: () =>
-                      scenario.includes("target-tight") ? 18_241 : 32_000,
+                      scenario.includes("target-tight") ? 17_600 : 32_000,
                   }
                 : {}),
           ...(scenario.endsWith("-native") || scenario === "large-current-input"
@@ -1724,6 +1724,7 @@ describe("orchestration v2 provider switching", () => {
                 (item) => item.type === "user_message" && item.text === "x".repeat(7_000),
               )!;
               const delivery = retried.contextHandoffs.at(-1)!.delivery!;
+              assert.notInclude(delta, missedRequest.id);
               assert.include(delivery.omittedItemIds ?? [], missedRequest.id);
               assert.notInclude(delivery.itemIds, missedRequest.id);
             } else assert.include(delta, "First target request");
