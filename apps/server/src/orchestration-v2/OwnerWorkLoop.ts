@@ -6,6 +6,7 @@ import {
   MessageId,
   OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
+  RUN_STOPPED_BY_USER_REASON,
   type RunId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -169,7 +170,7 @@ export class OwnerWorkLoop extends Context.Service<
     /**
      * The owning run reports success. It must be a live run in the owning thread at or after the item's
      * delivered revision, and the evidence must appear in that run's trusted receipts; a
-     * `readOnly` claim instead waits for the run's settled final answer to carry it.
+     * `readOnly` claim instead closes the item once that run completes with a settled answer.
      */
     readonly complete: (input: {
       readonly callerThreadId: ThreadId;
@@ -500,10 +501,11 @@ const make = Effect.gen(function* () {
   ) {
     const item = state.items.find((entry) => entry.id === dispatch.itemId);
     if (dispatch.kind === "escalate") {
+      // Keyed by target too: older servers recorded a rejection under the bare dispatch ID.
       yield* threads.dispatch({
         type: "thread.mark-unread",
         threadId: ownerThreadId,
-        commandId: CommandId.make(`server:owner-work:${dispatch.id}`),
+        commandId: CommandId.make(`server:owner-work:${dispatch.id}@unread:${ownerThreadId}`),
       });
       return;
     }
@@ -542,8 +544,23 @@ const make = Effect.gen(function* () {
       if (dispatch.followUp) return false;
       let target = ThreadId.make(dispatch.reviewer ?? dispatch.ownerThreadId);
       let shell = yield* threads.getThreadShell(target);
-      // An escalation must reach someone: a gone assigning thread falls back to flagging the owner.
-      if (dispatch.kind === "escalate" && dispatch.reviewer && !isLive(shell)) {
+      // Only a thread with a completed run can be marked unread: an assigning thread still in its
+      // first run is flagged when that run ends (its run end recovers pending dispatches).
+      if (
+        dispatch.kind === "escalate" &&
+        dispatch.reviewer &&
+        isLive(shell) &&
+        !shell.latestRunCompletedAt &&
+        shell.activeRunId !== null
+      )
+        return false;
+      // An escalation must reach someone: a gone or never-run assigning thread falls back to
+      // flagging the owner.
+      if (
+        dispatch.kind === "escalate" &&
+        dispatch.reviewer &&
+        (!isLive(shell) || !shell.latestRunCompletedAt)
+      ) {
         target = ThreadId.make(dispatch.ownerThreadId);
         shell = yield* threads.getThreadShell(target);
       }
@@ -1183,6 +1200,57 @@ const make = Effect.gen(function* () {
     (effect) => logged("Owner work run-end reconciliation failed")(effect),
   );
 
+  /**
+   * A completion sends its assigner nothing, since the assigner normally waits on the owner. An
+   * assigner whose turn an agent interrupted meanwhile is woken once to verify the result; a
+   * user's Stop is left alone.
+   */
+  const wakeInterruptedAssigners = Effect.fn("OwnerWorkLoop.wakeInterruptedAssigners")(
+    function* (ownerThreadId: ThreadId, runId: RunId) {
+      if (Option.isNone(projections)) return;
+      const state = yield* store.load(ownerThreadId);
+      for (const item of state.items) {
+        const sender = item.source?.sender;
+        if (item.status !== "completed" || item.completedRunId !== runId) continue;
+        if (sender === undefined || sender === "user") continue;
+        const assigner = ThreadId.make(sender.threadId);
+        const shell = yield* threads.getThreadShell(assigner);
+        if (
+          !isLive(shell) ||
+          shell.status !== "interrupted" ||
+          shell.activeRunId !== null ||
+          shell.latestRunId === null
+        )
+          continue;
+        const { turnItems } = yield* projections.value.getThreadRecords(assigner, ["turnItems"], {
+          turnItemRunIds: [shell.latestRunId],
+          turnItemTypes: ["run_interrupt_request"],
+        });
+        const userStop = turnItems.some(
+          (entry) =>
+            entry.type === "run_interrupt_request" && entry.message === RUN_STOPPED_BY_USER_REASON,
+        );
+        if (userStop) continue;
+        const key = `${item.id}#${item.revision}@completed`;
+        yield* threads.sendToThread({
+          projectId: shell.projectId,
+          commandId: CommandId.make(`server:owner-work:${key}`),
+          threadId: assigner,
+          messageId: MessageId.make(`owner-work-message:${key}`),
+          text: [
+            `Owner ${ownerThreadId} completed item ${item.id} after your turn was interrupted.`,
+            "Read its result with t3_thread_read, verify it against your assignment, then continue the interrupted work.",
+          ].join("\n"),
+          attachments: [],
+          mode: "queue",
+          createdBy: "system",
+          creationSource: "server",
+        });
+      }
+    },
+    (effect) => logged("Owner work assigner wake failed")(effect),
+  );
+
   const settleAfterTurn = Effect.fn("OwnerWorkLoop.settleAfterTurn")(function* (
     threadId: ThreadId,
     runId: RunId,
@@ -1200,6 +1268,7 @@ const make = Effect.gen(function* () {
     }
     yield* reconcileDeliveries(threadId, runId);
     yield* recoverPending(threadId);
+    if (status === "completed") yield* wakeInterruptedAssigners(threadId, runId);
   });
 
   return {
