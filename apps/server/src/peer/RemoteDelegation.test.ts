@@ -1078,7 +1078,7 @@ const taskResult = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, ta
       ),
     );
 
-const captureThreadReads = (nativeFetch: typeof globalThis.fetch) => {
+const captureThreadReads = (nativeFetch: typeof globalThis.fetch, cappedPeer: boolean) => {
   const reads: Array<OrchestratorMcpThreadReadInput> = [];
   const fetch: typeof globalThis.fetch = (input, init) => {
     const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
@@ -1093,11 +1093,17 @@ const captureThreadReads = (nativeFetch: typeof globalThis.fetch) => {
         rpc.params.arguments !== undefined
       ) {
         reads.push(rpc.params.arguments);
+        if (cappedPeer) {
+          // Simulate a peer that predates the internal delegation header.
+          const headers = new Headers(init?.headers);
+          headers.delete(McpInvocationContext.DELEGATION_READ_HEADER);
+          return nativeFetch(input, { ...init, headers });
+        }
       }
     }
     return nativeFetch(input, init);
   };
-  return { reads, fetch };
+  return { reads, fetch, chunk: cappedPeer ? threadReadLimits.maxCharsPerItem : 20_000 };
 };
 
 it.effect("rejects a rendered remote prompt over the wire limit before delivery", () =>
@@ -1819,123 +1825,26 @@ it.effect.each(["Working before the provider failed."])(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-const expectedRefills = (result: string, firstOffset: number) => {
+const expectedRefills = (result: string, firstOffset: number, chunk: number) => {
   const refills: Array<{ itemId: string; textOffset: number }> = [];
-  for (
-    let textOffset = firstOffset;
-    textOffset < result.length;
-    textOffset += threadReadLimits.maxCharsPerItem
-  ) {
+  for (let textOffset = firstOffset; textOffset < result.length; textOffset += chunk) {
     refills.push({ itemId: "selected", textOffset });
   }
   return refills;
 };
 
-it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"] as const)(
-  "reads a failed task through full activity pages (%s)",
-  (scenario) =>
-    Effect.gen(function* () {
-      const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch);
-      return yield* Effect.scoped(
-        Effect.gen(function* () {
-          const thread = yield* makeBoxThread;
-          const b = yield* serveBox(thread);
-          const offers = yield* SubscriptionRef.make<
-            ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
-          >([]);
-          const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-          const a = yield* makeLaptop(database, offers);
-          yield* linkTo(a.links, b, "full-access");
-          yield* seedParent(a);
-          const delegated = yield* delegateToBox(a);
-          const result = `Provider details: ${"detail ".repeat(8_000)}end.`;
-          const middle = scenario !== "tail-error";
-          const ownType = scenario === "reply-fallback" ? "assistant_message" : "error";
-          const history = (count: number, runId: RunId, prefix: string): Array<TimelineEntry> =>
-            Array.from({ length: count }, (_, index) => ({
-              id: TurnItemId.make(`${prefix}:${index}`),
-              runId,
-              text: "discarded history ".repeat(120),
-              type: "assistant_message",
-            }));
-          const timeline: Array<TimelineEntry> = [
-            ...history(middle ? 150 : 300, boxRunId, "before"),
-            { id: TurnItemId.make("selected"), runId: boxRunId, text: result, type: ownType },
-            ...(middle ? history(200, boxLaterRunId, "later") : []),
-            {
-              id: TurnItemId.make("other-error"),
-              runId: boxLaterRunId,
-              text: "Wrong run",
-              type: "error",
-            },
-          ];
-          yield* Ref.set(thread.timeline, timeline);
-          yield* Ref.set(thread.pageSize, 100);
-          yield* Ref.set(thread.status, "failed");
-          if (scenario === "cancel-refill") yield* Ref.set(thread.holdRefill, true);
-          yield* Deferred.succeed(thread.finished, undefined);
-          if (scenario === "cancel-refill") {
-            yield* Deferred.await(thread.readStarted);
-            yield* a.threads.stopDelegatedTasks({
-              threadId: parentThreadId,
-              commandId: CommandId.make("command:stop:mid-refill"),
-            });
-            yield* Deferred.succeed(thread.releaseRead, undefined);
-            expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ status: "interrupted" });
-            yield* Deferred.await(thread.interruptedOnce);
-            expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
-          } else {
-            expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
-              status: "failed",
-              result,
-            });
-          }
-          const pages = reads.filter((read) => read.itemId === undefined && read.limit === 100);
-          // A page moves on by however many items the response budget left it.
-          const remaining = (read: OrchestratorMcpThreadReadInput) =>
-            timeline.length - (read.afterPosition ?? 0);
-          expect(pages[0]).toMatchObject({
-            view: "activity",
-            limit: 100,
-            maxCharsPerItem: 20_000,
-          });
-          expect(pages.slice(1).some((read) => remaining(read) > 100)).toBe(true);
-          for (const read of pages.slice(1))
-            expect(read.maxCharsPerItem).toBe(remaining(read) > 100 ? 1 : 20_000);
-          const forwards = pages.slice(1).map((read) => read.afterPosition ?? -1);
-          expect(forwards).toEqual([...forwards].sort((left, right) => left - right));
-          expect(new Set(forwards).size).toBe(forwards.length);
-          const refills = reads.filter((read) => read.itemId !== undefined);
-          const firstOffset = middle ? 1 : threadReadLimits.maxCharsPerItem;
-          if (scenario === "cancel-refill") {
-            expect(refills[0]).toMatchObject({ itemId: "selected", textOffset: firstOffset });
-          } else {
-            expect(refills.map(({ itemId, textOffset }) => ({ itemId, textOffset }))).toEqual(
-              expectedRefills(result, firstOffset),
-            );
-          }
-        }),
-      ).pipe(
-        Effect.provide(NodeHttpServer.layerTest),
-        Effect.provideService(FetchHttpClient.Fetch, fetch),
-      );
-    }),
-);
-
 it.effect.each([
-  "terminal",
-  "long",
-  "later-run",
-  "sparse",
-  "growing",
-  "shrinking",
-  "cancel",
-  "no-run",
-  "cancelled",
-  "interrupted",
-] as const)("reads a successful task with an aligned tail probe (%s)", (scenario) =>
+  "tail-error",
+  "middle-error",
+  "middle-error-capped",
+  "reply-fallback",
+  "cancel-refill",
+] as const)("reads a failed task through full activity pages (%s)", (scenario) =>
   Effect.gen(function* () {
-    const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch);
+    const { reads, fetch, chunk } = captureThreadReads(
+      yield* FetchHttpClient.Fetch,
+      scenario === "middle-error-capped",
+    );
     return yield* Effect.scoped(
       Effect.gen(function* () {
         const thread = yield* makeBoxThread;
@@ -1947,10 +1856,112 @@ it.effect.each([
         const a = yield* makeLaptop(database, offers);
         yield* linkTo(a.links, b, "full-access");
         yield* seedParent(a);
-        const result =
-          scenario === "long"
-            ? `Complete ${"detail ".repeat(12_000)}end.`
-            : "Authoritative result.";
+        const delegated = yield* delegateToBox(a);
+        const result = `Provider details: ${"detail ".repeat(8_000)}end.`;
+        const middle = scenario !== "tail-error";
+        const ownType = scenario === "reply-fallback" ? "assistant_message" : "error";
+        const history = (count: number, runId: RunId, prefix: string): Array<TimelineEntry> =>
+          Array.from({ length: count }, (_, index) => ({
+            id: TurnItemId.make(`${prefix}:${index}`),
+            runId,
+            text: "discarded history ".repeat(120),
+            type: "assistant_message",
+          }));
+        const timeline: Array<TimelineEntry> = [
+          ...history(middle ? 150 : 300, boxRunId, "before"),
+          { id: TurnItemId.make("selected"), runId: boxRunId, text: result, type: ownType },
+          ...(middle ? history(200, boxLaterRunId, "later") : []),
+          {
+            id: TurnItemId.make("other-error"),
+            runId: boxLaterRunId,
+            text: "Wrong run",
+            type: "error",
+          },
+        ];
+        yield* Ref.set(thread.timeline, timeline);
+        yield* Ref.set(thread.pageSize, 100);
+        yield* Ref.set(thread.status, "failed");
+        if (scenario === "cancel-refill") yield* Ref.set(thread.holdRefill, true);
+        yield* Deferred.succeed(thread.finished, undefined);
+        if (scenario === "cancel-refill") {
+          yield* Deferred.await(thread.readStarted);
+          yield* a.threads.stopDelegatedTasks({
+            threadId: parentThreadId,
+            commandId: CommandId.make("command:stop:mid-refill"),
+          });
+          yield* Deferred.succeed(thread.releaseRead, undefined);
+          expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ status: "interrupted" });
+          yield* Deferred.await(thread.interruptedOnce);
+          expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
+        } else {
+          expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+            status: "failed",
+            result,
+          });
+        }
+        const pages = reads.filter((read) => read.itemId === undefined && read.limit === 100);
+        // A page moves on by however many items the response budget left it.
+        const remaining = (read: OrchestratorMcpThreadReadInput) =>
+          timeline.length - (read.afterPosition ?? 0);
+        expect(pages[0]).toMatchObject({
+          view: "activity",
+          limit: 100,
+          maxCharsPerItem: 20_000,
+        });
+        expect(pages.slice(1).some((read) => remaining(read) > 100)).toBe(true);
+        for (const read of pages.slice(1))
+          expect(read.maxCharsPerItem).toBe(remaining(read) > 100 ? 1 : 20_000);
+        const forwards = pages.slice(1).map((read) => read.afterPosition ?? -1);
+        expect(forwards).toEqual([...forwards].sort((left, right) => left - right));
+        expect(new Set(forwards).size).toBe(forwards.length);
+        const refills = reads.filter((read) => read.itemId !== undefined);
+        const firstOffset = middle ? 1 : chunk;
+        if (scenario === "cancel-refill") {
+          expect(refills[0]).toMatchObject({ itemId: "selected", textOffset: firstOffset });
+        } else {
+          expect(refills.map(({ itemId, textOffset }) => ({ itemId, textOffset }))).toEqual(
+            expectedRefills(result, firstOffset, chunk),
+          );
+        }
+      }),
+    ).pipe(
+      Effect.provide(NodeHttpServer.layerTest),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+  }),
+);
+
+it.effect.each([
+  "terminal",
+  "long",
+  "long-capped",
+  "later-run",
+  "sparse",
+  "growing",
+  "shrinking",
+  "cancel",
+  "no-run",
+  "cancelled",
+  "interrupted",
+] as const)("reads a successful task with an aligned tail probe (%s)", (scenario) =>
+  Effect.gen(function* () {
+    const { reads, fetch, chunk } = captureThreadReads(
+      yield* FetchHttpClient.Fetch,
+      scenario === "long-capped",
+    );
+    const long = scenario === "long" || scenario === "long-capped";
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        const result = long ? `Complete ${"detail ".repeat(12_000)}end.` : "Authoritative result.";
         const middle = scenario === "later-run" || scenario === "shrinking";
         const history = (count: number, runId: RunId, prefix: string): Array<TimelineEntry> =>
           Array.from({ length: count }, (_, index) => ({
@@ -1993,7 +2004,7 @@ it.effect.each([
         const delegated = yield* delegateToBox(a);
         const status =
           scenario === "cancelled" || scenario === "interrupted" ? scenario : "completed";
-        const modelNote = scenario === "terminal" || scenario === "long";
+        const modelNote = scenario === "terminal" || long;
         if (modelNote) yield* Ref.set(thread.executedModel, "gpt-5.4-mini");
         yield* Ref.set(thread.status, status);
         yield* Deferred.succeed(thread.finished, undefined);
@@ -2048,7 +2059,7 @@ it.effect.each([
         }
         const refills = reads.filter((read) => read.itemId !== undefined);
         expect(refills.map(({ itemId, textOffset }) => ({ itemId, textOffset }))).toEqual(
-          expectedRefills(result, threadReadLimits.maxCharsPerItem),
+          expectedRefills(result, chunk, chunk),
         );
       }),
     ).pipe(
