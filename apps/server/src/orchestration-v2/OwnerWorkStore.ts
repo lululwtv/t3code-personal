@@ -177,6 +177,7 @@ export class OwnerWorkStore extends Context.Service<
     readonly resolveDependency: (
       dependency: WorkDependency,
       actor: WorkActor,
+      owner?: string,
     ) => Effect.Effect<ReadonlyArray<WorkResult>, PersistenceSqlError | PersistenceDecodeError>;
     /** Startup reconciliation: each owner's exact waits, to check against projections. */
     readonly blockedDependencies: () => Effect.Effect<
@@ -456,27 +457,30 @@ const make = Effect.gen(function* () {
         return result;
       },
     ),
-    resolveDependency: Effect.fn("OwnerWorkStore.resolveDependency")(function* (dependency, actor) {
-      const resolve = Effect.gen(function* () {
-        const items = yield* sql<{ readonly owner_thread_id: string; readonly item_id: string }>`
+    resolveDependency: Effect.fn("OwnerWorkStore.resolveDependency")(
+      function* (dependency, actor, owner) {
+        const resolve = Effect.gen(function* () {
+          const items = yield* sql<{ readonly owner_thread_id: string; readonly item_id: string }>`
           SELECT owner_thread_id, item_id FROM owner_work_items
           WHERE (status = 'blocked' OR (status = 'paused' AND held_status = 'blocked'))
             AND dependency_key = ${dependencyKey(dependency)}
+            ${owner === undefined ? sql`` : sql`AND owner_thread_id = ${owner}`}
           ORDER BY owner_thread_id, seq
         `;
-        const results = yield* Effect.forEach(items, (row) =>
-          applyRaw(row.owner_thread_id, (state) =>
-            dependencyResolved(state, { actor, dependency, itemId: row.item_id }),
-          ),
-        );
-        return { owners: items.map((row) => row.owner_thread_id), results };
-      });
-      const { owners, results } = yield* sql
-        .withTransaction(resolve)
-        .pipe(Effect.mapError(sqlError("resolveOwnerWorkDependency")));
-      yield* publish(results, owners);
-      return results;
-    }),
+          const results = yield* Effect.forEach(items, (row) =>
+            applyRaw(row.owner_thread_id, (state) =>
+              dependencyResolved(state, { actor, dependency, itemId: row.item_id }),
+            ),
+          );
+          return { owners: items.map((row) => row.owner_thread_id), results };
+        });
+        const { owners, results } = yield* sql
+          .withTransaction(resolve)
+          .pipe(Effect.mapError(sqlError("resolveOwnerWorkDependency")));
+        yield* publish(results, owners);
+        return results;
+      },
+    ),
     blockedDependencies: Effect.fn("OwnerWorkStore.blockedDependencies")(function* () {
       const rows = yield* sql<{
         readonly owner_thread_id: string;
