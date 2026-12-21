@@ -22871,5 +22871,9 @@
   "360c18f6ef2ad21d": "Cancel this request?",
   "3e643a517d9bc276": "Cancel request",
   "a51e035ce74eef1f": "Keep",
-  "8da2cb2319c96a81": "Discard"
+  "8da2cb2319c96a81": "Discard",
+  "440323fb86dc88a6": "Push to main",
+  "3cfb8bf4deb0d26b": "Delivery",
+  "9b4cee1bdf41a042": "Delivery mode",
+  "8e7ffc78736e4f68": "New delivery loops wait for pull request approval or push directly to main."
 }

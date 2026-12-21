@@ -23219,5 +23219,9 @@
   "360c18f6ef2ad21d": "Diese Anfrage abbrechen?",
   "3e643a517d9bc276": "Anfrage abbrechen",
   "a51e035ce74eef1f": "Behalten",
-  "8da2cb2319c96a81": "Verwerfen"
+  "8da2cb2319c96a81": "Verwerfen",
+  "440323fb86dc88a6": "Auf main pushen",
+  "3cfb8bf4deb0d26b": "Auslieferung",
+  "9b4cee1bdf41a042": "Auslieferungsmodus",
+  "8e7ffc78736e4f68": "Neue Auslieferungsschleifen warten auf die Genehmigung eines Pull Requests oder pushen direkt auf main."
 }

@@ -4,12 +4,14 @@ import {
   RuntimeRequestId,
   type OrchestrationV2RuntimeRequest,
   MessageId,
+  NodeId,
   OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
   RUN_STOPPED_BY_USER_REASON,
   type RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -23,6 +25,7 @@ import { writeHeldPendingAttachments } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
 import { terminalPullRequestHead } from "./pullRequestWatch.ts";
 import { attachmentIsPendingUpload } from "./AttachmentClaims.ts";
@@ -264,7 +267,7 @@ export const dispatchPrompt = (state: OwnerWorkState, dispatch: WorkDispatch) =>
   const loop = item?.loop;
   const summary = loop
     ? [
-        `Loop: ${loop.stage}, head ${loop.headSha?.slice(0, 8) ?? "none"}.`,
+        `Loop: ${loop.stage}, head ${loop.headSha?.slice(0, 8) ?? "none"}, delivery mode ${loop.deliveryMode}.`,
         `Next step: ${requiredStep(loop)}`,
       ]
     : [];
@@ -329,6 +332,7 @@ const pendingUploadIds = (envelope: string): ReadonlyArray<string> => {
 const make = Effect.gen(function* () {
   const store = yield* OwnerWorkStore.OwnerWorkStore;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const settings = yield* ServerSettingsService;
   const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
 
   const writeRetention = (key: string, attachmentIds: ReadonlyArray<string>) =>
@@ -508,6 +512,7 @@ const make = Effect.gen(function* () {
     state: OwnerWorkState,
     shell: { readonly projectId: Parameters<typeof threads.sendToThread>[0]["projectId"] },
     ownerThreadId: ThreadId,
+    recoveringClaim: boolean,
   ) {
     const item = state.items.find((entry) => entry.id === dispatch.itemId);
     if (dispatch.kind === "escalate") {
@@ -526,11 +531,19 @@ const make = Effect.gen(function* () {
       yield* replaySource(source, ownerThreadId);
       return;
     }
+    const messageId = MessageId.make(`owner-work-message:${dispatch.id}`);
+    if (recoveringClaim && dispatch.kind === "prompt" && Option.isSome(projections)) {
+      const { runs } = yield* projections.value.getThreadRecords(ownerThreadId, ["runs"], {
+        runForMessageId: messageId,
+      });
+      if (runs.some((run) => run.userMessageId === messageId && run.threadId === ownerThreadId))
+        return;
+    }
     yield* threads.sendToThread({
       projectId: shell.projectId,
       commandId: CommandId.make(`server:owner-work:${dispatch.id}`),
       threadId: ownerThreadId,
-      messageId: MessageId.make(`owner-work-message:${dispatch.id}`),
+      messageId,
       text: dispatchPrompt(state, dispatch),
       attachments: [],
       mode: "queue",
@@ -585,7 +598,10 @@ const make = Effect.gen(function* () {
         claimDispatch(state, dispatch.id),
       );
       if (!claimed.ok || claimed.next === null) return false;
-      yield* send(claimed.next, claimed.state, shell, target).pipe(
+      // Only startup can retry a prompt claimed by a previous process.
+      if (claimed.duplicate && dispatch.kind === "prompt" && dispatch.status !== "claimed")
+        return false;
+      yield* send(claimed.next, claimed.state, shell, target, claimed.duplicate).pipe(
         Effect.retry(DELIVERY_RETRY),
         Effect.tapError(() =>
           store
@@ -652,8 +668,8 @@ const make = Effect.gen(function* () {
         Effect.catchCause((cause) => Effect.logWarning(message, { cause })),
       );
 
-  const resolve = (dependency: WorkDependency) =>
-    store.resolveDependency(dependency, { kind: "system" }).pipe(
+  const resolve = (dependency: WorkDependency, owner?: string) =>
+    store.resolveDependency(dependency, { kind: "system" }, owner).pipe(
       Effect.flatMap((results) => Effect.forEach(results, deliverNext, { discard: true })),
       Effect.catchCause((cause) =>
         Effect.logWarning("Owner work dependency wake failed", { dependency, cause }),
@@ -672,7 +688,9 @@ const make = Effect.gen(function* () {
       const owner = ThreadId.make(ownerThreadId);
       let settled = false;
       if (dependency.kind === "task") {
-        const records = yield* projections.value.getThreadRecords(owner, ["subagents"]);
+        const records = yield* projections.value.getThreadRecords(owner, ["subagents"], {
+          subagentIds: [NodeId.make(dependency.taskId)],
+        });
         const task = records.subagents.find((entry) => entry.id === dependency.taskId);
         settled =
           task !== undefined &&
@@ -717,7 +735,7 @@ const make = Effect.gen(function* () {
             ? detail.state === "merged"
             : terminalPullRequestHead(detail) === dependency.headSha;
       }
-      if (settled) yield* resolve(dependency);
+      if (settled) yield* resolve(dependency, dependency.kind === "task" ? owner : undefined);
     },
     (effect, _ownerThreadId, dependency) =>
       effect.pipe(
@@ -803,14 +821,29 @@ const make = Effect.gen(function* () {
   }, Effect.mapError(toLoopError));
 
   const service = OwnerWorkLoop.of({
-    startLoop: Effect.fn("OwnerWorkLoop.startLoop")(({ callerThreadId, itemId, ...options }) =>
-      advanceLoop(callerThreadId, itemId, { ...options, type: "start" }),
-    ),
+    startLoop: Effect.fn("OwnerWorkLoop.startLoop")(function* ({
+      callerThreadId,
+      itemId,
+      ...options
+    }) {
+      const shell = yield* threads
+        .getThreadShell(callerThreadId)
+        .pipe(Effect.mapError(toLoopError));
+      if (!shell) return { ok: false, reason: "unknown_item" } as const;
+      const current = yield* settings.getSettings.pipe(Effect.mapError(toLoopError));
+      const { deliveryMode } = resolveProjectSettings(current, shell.projectId).settings;
+      return yield* advanceLoop(callerThreadId, itemId, {
+        ...options,
+        type: "start",
+        deliveryMode,
+      });
+    }),
     reportLoop: Effect.fn("OwnerWorkLoop.reportLoop")(({ callerThreadId, itemId, event }) => {
       // Only trusted user controls may cancel a loop or release an escalation.
       switch (event.type) {
         case "code_ready":
         case "published":
+        case "merged":
         case "ci":
           return advanceLoop(callerThreadId, itemId, event);
         default:
@@ -1078,9 +1111,10 @@ const make = Effect.gen(function* () {
         Effect.forEach(
           pending.filter(
             (d) =>
-              ownerThreadId === undefined ||
-              d.ownerThreadId === ownerThreadId ||
-              d.reviewer === ownerThreadId,
+              !(d.kind === "prompt" && d.status === "claimed") &&
+              (ownerThreadId === undefined ||
+                d.ownerThreadId === ownerThreadId ||
+                d.reviewer === ownerThreadId),
           ),
           deliver,
           { discard: true },
@@ -1346,6 +1380,8 @@ export const layer = Layer.effect(
           return settleAfterTurn(threadId, id, status);
         }
         const dependency = dependencyFromEvent(event);
+        // A delayed terminal update can outlive the run it describes.
+        if (dependency?.kind === "task") return reconcileDependency(event.threadId, dependency);
         if (event.type === "runtime-request.updated" && granted(event.payload)) {
           return reconcileDependency(event.threadId, {
             kind: "access",

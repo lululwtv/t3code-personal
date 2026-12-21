@@ -23144,5 +23144,9 @@
   "360c18f6ef2ad21d": "¿Cancelar esta solicitud?",
   "3e643a517d9bc276": "Cancelar solicitud",
   "a51e035ce74eef1f": "Mantener",
-  "8da2cb2319c96a81": "Descartar"
+  "8da2cb2319c96a81": "Descartar",
+  "440323fb86dc88a6": "Enviar a main",
+  "3cfb8bf4deb0d26b": "Entrega",
+  "9b4cee1bdf41a042": "Modo de entrega",
+  "8e7ffc78736e4f68": "Los nuevos ciclos de entrega esperan la aprobación de la solicitud de cambios o envían los cambios directamente a main."
 }

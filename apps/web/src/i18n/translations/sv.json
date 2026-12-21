@@ -22993,5 +22993,9 @@
   "360c18f6ef2ad21d": "Avbryt den här förfrågan?",
   "3e643a517d9bc276": "Avbryt förfrågan",
   "a51e035ce74eef1f": "Behåll",
-  "8da2cb2319c96a81": "Kasta"
+  "8da2cb2319c96a81": "Kasta",
+  "440323fb86dc88a6": "Pusha till main",
+  "3cfb8bf4deb0d26b": "Leverans",
+  "9b4cee1bdf41a042": "Leveranssätt",
+  "8e7ffc78736e4f68": "Nya leveranscykler väntar på att en pull request godkänns eller pushar direkt till main."
 }

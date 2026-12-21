@@ -12,6 +12,7 @@ import * as Stream from "effect/Stream";
 import * as Fiber from "effect/Fiber";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { reduceDeliveryLoop, requiredStep, type DeliveryEvent } from "./DeliveryLoop.ts";
 import {
   acceptedCompletion,
@@ -43,6 +44,7 @@ import * as OwnerWorkLoop from "./OwnerWorkLoop.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { ThreadId } from "@t3tools/contracts";
+import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as OwnerWorkStore from "./OwnerWorkStore.ts";
 import { ownerWorkNotice } from "./OwnerWorkNotice.ts";
 
@@ -101,7 +103,7 @@ describe("owner delivery loops", () => {
     return next.state;
   };
   const sha = "1234567890abcdef";
-  const coding = advance(opened, { type: "start" });
+  const coding = advance(opened, { type: "start", deliveryMode: "direct" });
   const publishing = advance(coding, { type: "code_ready", sha });
   const claim = { ...input, evidence: "verified results", ...viaRun(prompt("a")) };
 
@@ -136,7 +138,7 @@ describe("owner delivery loops", () => {
       ownerWorkNotice(before.items[0], after.items[0]!, after.dispatches)?.text;
     const task = { ...request("a"), title: "**Fix** [login](https://example.org/task) | now" };
     let state = delivered(ok(recordRequest(empty, task)).state);
-    state = advance(state, { type: "start", maxRounds: 1 });
+    state = advance(state, { type: "start", maxRounds: 1, deliveryMode: "direct" });
     for (const head of ["deadbee", sha]) {
       state = advance(state, { type: "code_ready", sha: head });
       const ci = advance(state, { type: "published", sha: head });
@@ -180,6 +182,7 @@ describe("owner delivery loops", () => {
     state = advance(state, { type: "code_ready", sha });
     const wake = end(3, "prompt");
     assert.include(wake, "publishing, head 12345678");
+    assert.include(wake, "delivery mode direct");
     assert.include(wake, state.items[0]!.nextStep);
     end(4, "prompt");
     end(5, "escalate");
@@ -294,6 +297,26 @@ describe("OwnerWork transitions", () => {
     const resumed = ok(dependencyResolved(blocked, { actor: system, dependency }));
     assert.strictEqual(resumed.next?.revision, 2);
     assert.isTrue(ok(runEnded(delivered(resumed.state), end)).duplicate);
+  });
+
+  it("allows one explicit user resume while a delegate is running", () => {
+    const state = delivered(ok(recordRequest(empty, request("a"))).state);
+    const dependency = { kind: "task", taskId: "task-1" } as const;
+    const blocked = ok(blockTask(state, { itemId: id("a"), actor: owner, dependency }));
+    const [entry] = ownerQueueEntries(blocked.state);
+    const resumed = ok(controlOwnerQueue(blocked.state, { ...entry!, type: "resume" }));
+    assert.strictEqual(resumed.next?.revision, 2);
+    assert.isNull(resumed.state.items[0]?.dependency);
+    for (const next of [
+      resumed.state,
+      ok(claimDispatch(resumed.state, resumed.next!.id)).state,
+      delivered(resumed.state),
+    ]) {
+      assert.isTrue(ok(dependencyResolved(next, { actor: system, dependency })).duplicate);
+      assert.isTrue(
+        ok(holdTask(next, { itemId: id("a"), actor: user, action: "resume" })).duplicate,
+      );
+    }
   });
 
   it("rejects a stale Resume after a paused dependency is satisfied", () => {
@@ -967,7 +990,7 @@ describe("OwnerWorkStore", () => {
           });
         const latest = sql`SELECT text FROM latest_owner_work_notices WHERE channel = 'telegram' ORDER BY id`;
         const sha = "abc123456789";
-        yield* advance({ type: "start" });
+        yield* advance({ type: "start", deliveryMode: "direct" });
         yield* advance({ type: "code_ready", sha });
         assert.deepEqual(yield* sql`SELECT * FROM owner_work_notices`, []);
         yield* sql`CREATE TRIGGER fail_notice BEFORE INSERT ON owner_work_notices
@@ -1136,8 +1159,18 @@ describe("OwnerWorkStore", () => {
             OwnerWorkLoop.layerService.pipe(
               Layer.provideMerge(OwnerWorkStore.layer),
               Layer.provide(
+                ServerSettingsService.layerTest({
+                  projectSettingsOverrides: {
+                    [liveThreadShell(ThreadId.make(OWNER)).projectId]: { deliveryMode: "direct" },
+                  },
+                }),
+              ),
+              Layer.provide(
                 Layer.mock(ThreadManagementService.ThreadManagementService)({
-                  getThreadShell: () => Effect.succeed(null),
+                  getThreadShell: (id) => {
+                    const shell = liveThreadShell(id);
+                    return Effect.succeed({ ...shell, archivedAt: shell.createdAt });
+                  },
                 }),
               ),
               Layer.provideMerge(SqlitePersistence.layerFromPath(dbPath)),
@@ -1487,17 +1520,13 @@ describe("OwnerWorkStore", () => {
             // Already terminal at registration: the fresh read wakes it once, without a change notice.
             const b = yield* store.apply(OWNER, (s) => recordRequest(s, request("b")));
             ok(b);
-            yield* store.apply(OWNER, (s) =>
-              holdTask(s, { itemId: id("a"), actor: user, action: "resume" }),
+            const resumed = ok(
+              yield* store.apply(OWNER, (s) =>
+                holdTask(s, { itemId: id("a"), actor: user, action: "resume" }),
+              ),
             );
+            assert.strictEqual(resumed.next?.revision, 2);
             detail = { state: "open", headSha: "head-new", checks: [{ status: "completed" }] };
-            yield* store.apply(OWNER, (s) =>
-              blockTask(s, {
-                itemId: id("a"),
-                actor: owner,
-                dependency: { kind: "pull_request", url, headSha: "head-other" },
-              }),
-            );
             ok(
               yield* loop.block({
                 callerThreadId: caller,
@@ -1518,6 +1547,7 @@ describe("OwnerWorkStore", () => {
           }).pipe(
             Effect.provide(
               OwnerWorkLoop.layerService.pipe(
+                Layer.provide(ServerSettingsService.layerTest()),
                 Layer.provideMerge(
                   OwnerWorkStore.layer.pipe(
                     Layer.provide(

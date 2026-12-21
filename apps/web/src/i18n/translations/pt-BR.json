@@ -23160,5 +23160,9 @@
   "360c18f6ef2ad21d": "Cancelar esta solicitação?",
   "3e643a517d9bc276": "Cancelar solicitação",
   "a51e035ce74eef1f": "Manter",
-  "8da2cb2319c96a81": "Descartar"
+  "8da2cb2319c96a81": "Descartar",
+  "440323fb86dc88a6": "Enviar para main",
+  "3cfb8bf4deb0d26b": "Entrega",
+  "9b4cee1bdf41a042": "Modo de entrega",
+  "8e7ffc78736e4f68": "Os novos ciclos de entrega aguardam a aprovação do pull request ou enviam as alterações diretamente para main."
 }

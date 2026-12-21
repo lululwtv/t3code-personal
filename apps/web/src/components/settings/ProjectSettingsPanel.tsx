@@ -53,6 +53,11 @@ import {
 } from "./ProjectFaviconPickerDialog";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
+import {
+  useScopedSettings,
+  useScopedSettingsMixed,
+  useUpdateScopedSettings,
+} from "./useScopedSettings";
 import { ProjectRepositoriesSettings } from "./ProjectRepositoriesSettings";
 import { ProjectWorktreeLayoutSettings } from "./ProjectWorktreeLayoutSettings";
 import {
@@ -257,6 +262,46 @@ export function ProjectSettingsPanel({
       allMembers={selected.memberProjects}
       hasOtherMembers={members.length < selected.memberProjects.length}
     />
+  );
+}
+
+function ProjectDeliverySettings() {
+  const gt = useGT();
+  const { deliveryMode } = useScopedSettings();
+  const mixed = useScopedSettingsMixed(["deliveryMode"]);
+  const updateSettings = useUpdateScopedSettings();
+  const labels = { pr: gt`Pull request`, direct: gt`Push to main` };
+  return (
+    <SettingsSection id="project-delivery" title={gt`Delivery`}>
+      <SettingsRow
+        serverScoped
+        settingKeys={["deliveryMode"]}
+        title={gt`Delivery mode`}
+        description={gt`New delivery loops wait for pull request approval or push directly to main.`}
+        control={
+          <Select
+            value={mixed ? null : deliveryMode}
+            onValueChange={(value) => {
+              if (value === "pr" || value === "direct") updateSettings({ deliveryMode: value });
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`Delivery mode`}>
+              <SelectValue>
+                {(value: string | null) =>
+                  value === "pr" || value === "direct"
+                    ? labels[value]
+                    : gt({ context: "values differ across targets" })`Mixed`
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem value="pr">{labels.pr}</SelectItem>
+              <SelectItem value="direct">{labels.direct}</SelectItem>
+            </SelectPopup>
+          </Select>
+        }
+      />
+    </SettingsSection>
   );
 }
 
@@ -690,6 +735,7 @@ function ProjectDetail({
           ) : null}
         </SettingsSection>
         <ProjectDefaultsSettings category="project" />
+        <ProjectDeliverySettings />
         <ProjectActionsSettings />
         <ProjectRepositoriesSettings members={group.memberProjects} />
         <ProjectWorktreeLayoutSettings members={group.memberProjects} />
