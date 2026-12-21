@@ -2438,7 +2438,7 @@ effectIt.effect("starts the orchestrator with delegation and merge sequencing in
     const fs = yield* FileSystem.FileSystem;
     const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-role-fixture-" });
     const harness = makeLocalCommandHarness({
-      text: "Delegate PR1 then PR2",
+      text: "Ship PR1 then PR2, fixing CI and reviewer feedback for each.",
       orchestrator: true,
       previousTurn: { runStatus: "completed", turnStatus: "completed" },
       fileSystem: fs,
@@ -2446,8 +2446,19 @@ effectIt.effect("starts the orchestrator with delegation and merge sequencing in
     });
     yield* harness.start;
     const start = harness.startRootRun.mock.calls[0]?.[0];
+    expect(start).not.toHaveProperty(
+      "ownerInstructions",
+      expect.stringMatching(/delegate (implementation, )?independent review/i),
+    );
     for (const instruction of [
       "Never edit code yourself",
+      "track progress and escalate blockers",
+      "GPT owner to build, test and push",
+      "without an automatic Claude review before push",
+      "fix external reviewer feedback",
+      "verify the merge",
+      "staging verification and UAT",
+      "investigation-only",
       "never on a polling timer",
       "watch_pull_request",
       "every requested PR merged in dependency order",
@@ -2456,9 +2467,10 @@ effectIt.effect("starts the orchestrator with delegation and merge sequencing in
       "behind its base or has a merge conflict",
       "Rebase and force-push only when the repository requires it and the user approved it",
       "failed or cancelled CI",
-      "rerun CI and obtain fresh independent review",
+      "rerun CI and obtain fresh independent external review",
       "required approval on the new head",
       "stale approval after new commits",
+      "Once you verify PR1 merged, launch PR2's GPT owner",
       "missing authorization, a user-only step or an unresolvable conflict",
       "Respect owners, pauses, cancellations and approval boundaries",
     ]) {

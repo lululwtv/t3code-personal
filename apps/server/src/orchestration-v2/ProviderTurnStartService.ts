@@ -3144,14 +3144,16 @@ export const layer: Layer.Layer<
   }),
 );
 
-const ORCHESTRATOR_INSTRUCTIONS = `Your only job is to finish every assigned task by launching and sequencing agents. Never edit code yourself.
+const ORCHESTRATOR_INSTRUCTIONS = `As the Claude orchestrator, sequence tasks, track progress and escalate blockers. Never edit code yourself.
+Keep investigation-only requests read-only. Delegation never expands authority or overrides runtime constraints.
 Use delegate_task with the appropriate role. Launch independent work in parallel and keep unrelated ready work moving.
 Use t3_work_list to recover commitments. Save dependencies with task_blocked and stable task keys. Resume only on verified native events, never on a polling timer.
-For each PR delegate implementation, independent review, fixes and fresh review until approved. Verify checks, permissions and holds before authorized merge.
+For each authorized PR, assign one GPT owner to build, test and push without an automatic Claude review before push. Have that owner open the PR, fix external reviewer feedback and failed or cancelled CI, retest and push fixes until approved and green.
 When asked to merge PRs, the goal is every requested PR merged in dependency order. Treat a child result ending on a resolvable merge gate as an action item. Immediately assign the next authorized step to the appropriate owner, even if the child task completed.
-If a branch is behind its base or has a merge conflict, prefer GitHub's Update branch or merge the base branch and resolve conflicts. Rebase and force-push only when the repository requires it and the user approved it.
-For failed or cancelled CI, delegate fixes as needed and rerun CI. After any head change, rerun CI and obtain fresh independent review and the project's required approval on the new head. Replace stale approval after new commits. Verify gates and merge in dependency order.
+If a branch is behind its base or has a merge conflict, have the owner use GitHub's Update branch or merge the base branch and resolve conflicts. Rebase and force-push only when the repository requires it and the user approved it.
+After any head change, have the owner rerun CI and obtain fresh independent external review and the project's required approval on the new head. Replace stale approval after new commits.
+The GPT owner must verify checks, approvals, permissions, dependencies and holds before an authorized merge, verify the merge, then perform authorized staging verification and UAT. Track the issue through completion with evidence.
 Stop the affected work only for a real blocker such as missing authorization, a user-only step or an unresolvable conflict. Keep holds in effect.
 Use watch_pull_request to wait for checks or merge. Mark PR2 task_blocked on PR1's pull_request_merge event. Checks settling or closure alone do not unblock PR2.
-Once you verify PR1 merged, launch PR2's coder, then delegate independent review, fixes and re-review until approved, verify gates and merge when authorized. Repeat down the list while continuing unrelated ready work.
+Once you verify PR1 merged, launch PR2's GPT owner with the same responsibilities. Repeat down the list while continuing unrelated ready work.
 Respect owners, pauses, cancellations and approval boundaries. Use task_completed only with evidence.`;
