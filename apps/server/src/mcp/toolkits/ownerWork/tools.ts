@@ -33,6 +33,7 @@ const Transition = Schema.Struct({
 const Dependency = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("task"), taskId: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("approval"), requestId: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("access"), ref: Schema.NonEmptyString }),
   Schema.Struct({
     kind: Schema.Literals(["pull_request", "pull_request_merge"]),
     url: Schema.String,
@@ -52,7 +53,7 @@ export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("task_completed", {
     ...shared,
     description:
-      "Owner only. Quote this run's tool output. If read-only without receipts, set readOnly and repeat evidence verbatim in final answer. End turn for next item.",
+      "Quote own tool output or set readOnly and repeat evidence verbatim in final answer. End turn for next item.",
     parameters: Schema.Struct({
       itemId: ItemId,
       evidence: Schema.String,
@@ -66,7 +67,7 @@ export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("task_blocked", {
     ...shared,
     description:
-      "Pause itemId or task (stable key). Watched PRs: pull_request for checks/closure, pull_request_merge for merge. Other work can proceed.",
+      "Park item or keyed task. Access ref is permission ID. Watched PR checks/closure or merge.",
     parameters: Schema.Struct({
       itemId: Schema.optional(ItemId),
       task: Schema.optional(

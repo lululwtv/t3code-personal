@@ -50,7 +50,21 @@ interface DispatchRow {
   readonly kind: WorkDispatch["kind"];
   readonly status: WorkDispatch["status"];
   readonly initial: number;
+  readonly reviewer: string | null;
+  readonly ended_run_id: string | null;
+  readonly follow_up: string | null;
 }
+
+const FollowUp = Schema.fromJsonString(
+  Schema.Struct({
+    commandId: Schema.String,
+    messageId: Schema.String,
+    sender: Schema.Struct({ threadId: Schema.String }),
+    envelope: Schema.String,
+  }),
+);
+const encodeFollowUp = Schema.encodeEffect(FollowUp);
+const decodeFollowUp = Schema.decodeUnknownEffect(FollowUp);
 
 const DependencyJson = Schema.fromJsonString(
   Schema.Union([
@@ -100,14 +114,20 @@ const toItem = (row: ItemRow, dependency: WorkDependency | null): WorkItem => ({
 const senderColumn = (source: WorkItem["source"]) =>
   source === null ? null : source.sender === "user" ? "user" : source.sender.threadId;
 
-const toDispatch = (row: DispatchRow): WorkDispatch => ({
-  id: row.dispatch_id,
-  ownerThreadId: row.owner_thread_id,
-  itemId: row.item_id,
-  revision: row.revision,
-  kind: row.kind,
-  status: row.status,
-  ...(row.initial === 1 && { initial: true }),
+const toDispatch = Effect.fnUntraced(function* (row: DispatchRow) {
+  const followUp = row.follow_up === null ? undefined : yield* decodeFollowUp(row.follow_up);
+  return {
+    id: row.dispatch_id,
+    ownerThreadId: row.owner_thread_id,
+    itemId: row.item_id,
+    revision: row.revision,
+    kind: row.kind,
+    status: row.status,
+    ...(row.initial === 1 && { initial: true }),
+    ...(row.reviewer !== null && { reviewer: row.reviewer }),
+    ...(row.ended_run_id !== null && { endedRunId: row.ended_run_id }),
+    ...(followUp && { followUp }),
+  } satisfies WorkDispatch;
 });
 
 export class OwnerWorkStore extends Context.Service<
@@ -148,6 +168,12 @@ export class OwnerWorkStore extends Context.Service<
     /** Startup recovery: reservations committed but not yet acknowledged as sent. */
     readonly pendingDispatches: () => Effect.Effect<
       ReadonlyArray<WorkDispatch>,
+      PersistenceSqlError | PersistenceDecodeError
+    >;
+    readonly activeDeliveries: (
+      target?: string,
+    ) => Effect.Effect<
+      ReadonlyArray<{ owner: string; target: string; dispatchId: string; messageId: string }>,
       PersistenceSqlError
     >;
   }
@@ -166,7 +192,7 @@ const make = Effect.gen(function* () {
         SELECT * FROM owner_work_items WHERE owner_thread_id = ${ownerThreadId} ORDER BY seq
       `;
     const dispatches = yield* sql<DispatchRow>`
-        SELECT * FROM owner_work_dispatches WHERE owner_thread_id = ${ownerThreadId}
+        SELECT * FROM owner_work_dispatches WHERE owner_thread_id = ${ownerThreadId} ORDER BY rowid
       `;
     return {
       items: yield* Effect.forEach(items, (row) =>
@@ -174,7 +200,7 @@ const make = Effect.gen(function* () {
           ? Effect.succeed(toItem(row, null))
           : decodeDependency(row.dependency_json).pipe(Effect.map((dep) => toItem(row, dep))),
       ),
-      dispatches: dispatches.map(toDispatch),
+      dispatches: yield* Effect.forEach(dispatches, toDispatch),
     };
   });
 
@@ -223,8 +249,10 @@ const make = Effect.gen(function* () {
     }
     for (const dispatch of state.dispatches) {
       yield* sql`
-          INSERT INTO owner_work_dispatches (dispatch_id, owner_thread_id, item_id, revision, kind, status, initial)
-          VALUES (${dispatch.id}, ${dispatch.ownerThreadId}, ${dispatch.itemId}, ${dispatch.revision}, ${dispatch.kind}, ${dispatch.status}, ${dispatch.initial === true ? 1 : 0})
+          INSERT INTO owner_work_dispatches (dispatch_id, owner_thread_id, item_id, revision, kind, status, initial,
+            tracked, ended_run_id, reviewer, follow_up)
+          VALUES (${dispatch.id}, ${dispatch.ownerThreadId}, ${dispatch.itemId}, ${dispatch.revision}, ${dispatch.kind}, ${dispatch.status}, ${dispatch.initial === true ? 1 : 0},
+            1, ${dispatch.endedRunId ?? null}, ${dispatch.reviewer ?? null}, ${dispatch.followUp && dispatch.followUp.sender !== "user" ? yield* encodeFollowUp({ ...dispatch.followUp, sender: dispatch.followUp.sender }) : null})
           ON CONFLICT (dispatch_id) DO UPDATE SET status = excluded.status
         `;
     }
@@ -373,6 +401,24 @@ const make = Effect.gen(function* () {
       );
       return rows.map((row) => ({ ownerThreadId: row.owner_thread_id, runId: row.pending_run_id }));
     }),
+    activeDeliveries: Effect.fn("OwnerWorkStore.activeDeliveries")(function* (target) {
+      return yield* sql<{ owner: string; target: string; dispatchId: string; messageId: string }>`
+        SELECT d.owner_thread_id AS owner, COALESCE(d.reviewer, d.owner_thread_id) AS target,
+          d.dispatch_id AS dispatchId,
+          CASE WHEN d.kind = 'source' THEN w.source_message_id
+            ELSE COALESCE(json_extract(d.follow_up, '$.messageId'), 'owner-work-message:' || d.dispatch_id)
+          END AS messageId
+        FROM owner_work_dispatches d JOIN owner_work_items w ON w.item_id = d.item_id
+        WHERE w.status = 'active' AND w.revision = d.revision AND d.tracked = 1 AND d.status IN ('sent', 'claimed')
+          ${target === undefined ? sql`` : sql`AND COALESCE(d.reviewer, d.owner_thread_id) = ${target}`}
+          AND d.rowid = (SELECT MAX(rowid) FROM owner_work_dispatches
+                         WHERE item_id = d.item_id AND revision = d.revision)
+      `.pipe(
+        Effect.mapError(
+          (cause) => new PersistenceSqlError({ operation: "activeOwnerDeliveries", cause }),
+        ),
+      );
+    }),
     pendingDispatches: Effect.fn("OwnerWorkStore.pendingDispatches")(function* () {
       const rows = yield* sql<DispatchRow>`
         SELECT * FROM owner_work_dispatches WHERE status IN ('pending', 'claimed')
@@ -381,7 +427,9 @@ const make = Effect.gen(function* () {
           (cause) => new PersistenceSqlError({ operation: "pendingOwnerWorkDispatches", cause }),
         ),
       );
-      return rows.map(toDispatch);
+      return yield* Effect.forEach(rows, toDispatch).pipe(
+        Effect.mapError(sqlError("pendingOwnerWorkDispatches")),
+      );
     }),
   });
 });

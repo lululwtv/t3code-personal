@@ -12,6 +12,8 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
   acceptedCompletion,
   blockTask,
+  continueReviewedWork,
+  runEnded,
   claimDispatch,
   controlOwnerQueue,
   dependencyResolved,
@@ -81,6 +83,87 @@ const source = (sourceId: string) => ({
 });
 
 describe("OwnerWork transitions", () => {
+  it("binds a wake to the assigning thread, the actual delivery and its current revision", () => {
+    const assignment = {
+      ...request("a", peer),
+      source: { ...source("a"), sender: { threadId: peer.threadId } },
+    };
+    const opened = delivered(ok(recordRequest(empty, assignment)).state);
+    const end = { dispatchId: `${id("a")}#1`, runId: "diagnosis", userMessageId: "a" };
+    assert.isTrue(ok(runEnded(opened, { ...end, userMessageId: "other" })).duplicate);
+    const claimed = ok(claimDispatch(ok(recordRequest(empty, assignment)).state, end.dispatchId));
+    const fast = ok(runEnded(claimed.state, end));
+    assert.strictEqual(fast.state.dispatches[0]?.status, "sent");
+    const wake = ok(runEnded(opened, end));
+    assert.deepStrictEqual(fast, wake);
+    assert.strictEqual(wake.next?.reviewer, peer.threadId);
+    const waiting = delivered(wake.state);
+    assert.isTrue(ok(runEnded(waiting, end)).duplicate);
+    const action = { ...source("fix"), sender: assignment.source.sender };
+    assert.isTrue(ok(continueReviewedWork(waiting, "wrong", action)).duplicate);
+    assert.isTrue(
+      ok(continueReviewedWork(waiting, end.runId, { ...action, sender: { threadId: "unrelated" } }))
+        .duplicate,
+    );
+    const resumed = delivered(ok(continueReviewedWork(waiting, end.runId, action)).state);
+    assert.isTrue(ok(continueReviewedWork(resumed, end.runId, action)).duplicate);
+    assert.isTrue(ok(runEnded(resumed, { ...end, runId: "stale" })).duplicate);
+    assert.strictEqual(resumed.items[0]?.revision, 2);
+    assert.strictEqual(resumed.dispatches.at(-1)?.followUp?.messageId, "fix");
+    for (const control of ["pause", "cancel"] as const) {
+      const hold = (state: OwnerWorkState) =>
+        ok(holdTask(state, { itemId: id("a"), actor: user, action: control })).state;
+      assert.isTrue(ok(runEnded(hold(opened), end)).duplicate);
+      assert.isTrue(ok(continueReviewedWork(hold(waiting), end.runId, action)).duplicate);
+      assert.isFalse(claimDispatch(hold(wake.state), wake.next!.id).ok);
+    }
+  });
+
+  it("escalates a stalled assignment to its assigning thread and resets retries on resume", () => {
+    const sender = { threadId: peer.threadId };
+    let state = delivered(
+      ok(recordRequest(empty, { ...request("a", peer), source: { ...source("a"), sender } })).state,
+    );
+    const endRun = (runId: string) => {
+      const delivery = state.dispatches.at(-1)!;
+      const userMessageId =
+        delivery.followUp?.messageId ??
+        (delivery.kind === "source" ? "a" : `owner-work-message:${delivery.id}`);
+      return ok(runEnded(state, { dispatchId: delivery.id, runId, userMessageId }));
+    };
+    for (const runId of ["r1", "r2"]) {
+      const review = endRun(runId);
+      assert.strictEqual(review.next?.kind, "review");
+      const fix = { ...source(`fix-${runId}`), sender };
+      state = delivered(ok(continueReviewedWork(delivered(review.state), runId, fix)).state);
+    }
+    const escalated = endRun("r3");
+    assert.strictEqual(escalated.next?.kind, "escalate");
+    assert.strictEqual(escalated.next?.reviewer, peer.threadId);
+    const resume = { itemId: id("a"), actor: user, action: "resume" } as const;
+    state = delivered(ok(holdTask(delivered(escalated.state), resume)).state);
+    assert.strictEqual(endRun("r4").next?.kind, "review");
+  });
+
+  it("keeps a precise blocker parked and cannot revive it with the old run end", () => {
+    const state = delivered(ok(recordRequest(empty, request("a"))).state);
+    const end = { dispatchId: `${id("a")}#1`, runId: "wait", userMessageId: prompt("a") };
+    const dependency = { kind: "approval", requestId: "release" } as const;
+    const blocked = ok(blockTask(state, { itemId: id("a"), actor: owner, dependency })).state;
+    assert.isTrue(ok(runEnded(blocked, end)).duplicate);
+    assert.isTrue(
+      ok(
+        dependencyResolved(blocked, {
+          actor: system,
+          dependency: { ...dependency, requestId: "other" },
+        }),
+      ).duplicate,
+    );
+    const resumed = ok(dependencyResolved(blocked, { actor: system, dependency }));
+    assert.strictEqual(resumed.next?.revision, 2);
+    assert.isTrue(ok(runEnded(delivered(resumed.state), end)).duplicate);
+  });
+
   it("rejects a stale Resume after a paused dependency is satisfied", () => {
     const admitted = delivered(ok(recordRequest(empty, request("waiting"))).state);
     const dependency = { kind: "task", taskId: "fixture-dependency" } as const;

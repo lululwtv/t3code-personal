@@ -4115,6 +4115,7 @@ const make = Effect.gen(function* () {
             {
               senderThreadId: parent?.thread.id,
               senderIsDelegate: scope.thread?.subagent === true,
+              ownerWakeRunId: input.ownerWakeRunId,
               target: target.thread,
               targetThreadId: input.threadId,
               mode,
