@@ -103,6 +103,83 @@ it.effect(
     }).pipe(Effect.provide(testLayer)),
 );
 
+it.effect("answering a question clears all its automatic steers in the same transaction", () =>
+  Effect.gen(function* () {
+    const memory = yield* Memory.OrchestratorMemoryStore;
+    const sql = yield* SqlClient.SqlClient;
+    yield* submit("deck", { text: "Send the deck to Aki today unless Cognition replies" });
+    yield* memory.save({
+      ownerThreadId,
+      actor: "agent",
+      subject: "other work",
+      status: "in_progress",
+    });
+    yield* submit("question", { text: "have we sent out the stuff to aki" });
+    const before = yield* memory.list(ownerThreadId);
+    assert.deepEqual(
+      before.map((entry) => entry.steeredToSeq),
+      [3, 3, null],
+    );
+    const answer = memory.save({
+      ownerThreadId,
+      sourceMessageId: MessageId.make("question"),
+      actor: "agent",
+      status: "done",
+      evidence: { kind: "response", ref: "answer" },
+    });
+    yield* Effect.flip(sql.withTransaction(answer.pipe(Effect.andThen(Effect.fail("abort")))));
+    assert.deepEqual(yield* memory.list(ownerThreadId), before);
+    yield* answer;
+    const after = yield* memory.list(ownerThreadId);
+    for (const [index, prior] of before.slice(0, 2).entries()) {
+      const cleared = after[index];
+      assert.isDefined(cleared);
+      assert.notEqual(cleared.updatedAt, prior.updatedAt);
+      assert.deepEqual(cleared, {
+        ...prior,
+        steeredToSeq: null,
+        steeredAt: null,
+        statusReason: null,
+        updatedAt: cleared.updatedAt,
+      });
+    }
+    assert.equal(after[2]?.status, "done");
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("dismissal clears automatic steers and preserves manually edited reasons", () =>
+  Effect.gen(function* () {
+    const memory = yield* Memory.OrchestratorMemoryStore;
+    const base = { ownerThreadId, actor: "agent" } as const;
+    yield* submit("first");
+    yield* memory.save({ ...base, subject: "second" });
+    yield* submit("thanks");
+    const edited = yield* memory.save({ ...base, seq: 1, statusReason: "waiting for Aki" });
+    yield* memory.resolve({ ...base, seq: 3, status: "dismissed" });
+    const entries = yield* memory.list(ownerThreadId);
+    assert.deepEqual(entries[0], edited);
+    assert.include(entries[1], { steeredToSeq: null, steeredAt: null, statusReason: null });
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("keeps steers to real requests while open and after completion with a receipt", () =>
+  Effect.gen(function* () {
+    const memory = yield* Memory.OrchestratorMemoryStore;
+    yield* submit("original");
+    yield* submit("new-work");
+    const [steered] = yield* memory.list(ownerThreadId);
+    assert.equal(steered?.steeredToSeq, 2);
+    yield* memory.resolve({
+      ownerThreadId,
+      actor: "agent",
+      seq: 2,
+      status: "done",
+      evidence: { kind: "receipt", ref: "sent" },
+    });
+    assert.deepEqual((yield* memory.list(ownerThreadId))[0], steered);
+  }).pipe(Effect.provide(testLayer)),
+);
+
 it.effect("commits messages and other steers when a memory statement fails", () =>
   Effect.gen(function* () {
     const memory = yield* Memory.OrchestratorMemoryStore;
@@ -115,7 +192,10 @@ it.effect("commits messages and other steers when a memory statement fails", () 
     `;
     yield* submit("failed");
     const stored = yield* events.read({ threadId: ownerThreadId }).pipe(Stream.runCollect);
-    assert.deepEqual(stored.map(({ event }) => event.id), ["failed"]);
+    assert.deepEqual(
+      stored.map(({ event }) => event.id),
+      ["failed"],
+    );
     assert.deepEqual(yield* memory.list(ownerThreadId), []);
 
     yield* memory.save({ ownerThreadId, actor: "agent", subject: "first" });

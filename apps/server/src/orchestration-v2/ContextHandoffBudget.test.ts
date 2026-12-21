@@ -234,6 +234,33 @@ describe("handoff budget", () => {
         }),
       )!;
     const budget = handoffByteCap(DEFAULT_HANDOFF_TOKEN_CAP);
+    it("summarizes older commands before selection without changing the last two runs or source", () => {
+      const output = "log\n".repeat(500);
+      const candidates = [1, 2, 3, 4, 5, 6].flatMap((run) => [
+        user(run, "Continue"),
+        command(run, 1, output),
+        command(run, 2, output),
+        assistant(run, "Done"),
+      ]);
+      const selected = selectHistory({ messages: candidates, coverage: "runs 1-6", budget });
+      assert.equal(selected.omittedItems, 0);
+      assert.deepEqual(selected.messages.slice(-8), candidates.slice(-8));
+      assert.include(selected.messages[1]!.text, "Command: step 1 Exit code: 0");
+      assert.notInclude(selected.messages[2]!.text, "\n");
+      assert.include(candidates[1]!.text, output);
+      assert.isBelow(
+        historyCost(selected.messages, selected.context),
+        0.6 * historyCost(candidates, selected.context),
+      );
+      assert.deepEqual(
+        selectHistory({ ...selected, coverage: "runs 1-6", budget }).messages,
+        selected.messages,
+      );
+      const imported = candidates.map((message) => ({ ...message, runId: null }));
+      const replay = selectHistory({ messages: imported, coverage: "import", budget });
+      assert.deepEqual(replay.messages.slice(-8), imported.slice(-8));
+      assert.equal(replay.messages[14]!.text, selected.messages[14]!.text);
+    });
     const conversationIds = (candidates: ReadonlyArray<OrchestrationV2HistoricalMessage>) =>
       candidates
         .filter((m) => m.kind === "user_message" || m.kind === "assistant_message")

@@ -1,0 +1,53 @@
+import type { WorkDispatch, WorkItem } from "./OwnerWork.ts";
+
+const taskName = (title: string) =>
+  title
+    .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
+    .replace(/\b(?:\w+:\/\/|www\.)\S+|\S+\.\w{2,}\b\S*/giu, " ")
+    .replace(/[^\p{L}\p{M}\p{N} '-]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, 64)
+    .trimEnd() || "this task";
+
+export function ownerWorkNotice(
+  prior: WorkItem | undefined,
+  item: WorkItem,
+  dispatches: ReadonlyArray<WorkDispatch>,
+) {
+  const loop = item.loop;
+  const sha = loop?.headSha ?? "";
+  if (item.status === "completed" && prior?.status !== "completed") {
+    return { transition: "completed", sha, text: "completed" };
+  }
+  if (item.status === "blocked" && prior?.status !== "blocked" && prior?.status !== "paused") {
+    const kind = item.dependency?.kind;
+    if (kind === "approval" || kind === "access") {
+      return { transition: "blocked", sha, text: `blocked: need ${kind} from you` };
+    }
+  }
+  if (item.status === "stalled" && prior?.status !== "stalled") {
+    const history = dispatches.filter((entry) => entry.itemId === item.id);
+    if (history.at(-1)?.kind !== "escalate") return;
+    const previous = history.slice(0, -1).findLastIndex((entry) => entry.kind === "escalate");
+    const tries =
+      loop?.stage === "escalated"
+        ? loop.fixRounds
+        : (loop?.ownerProgress?.idleRuns ??
+          history.slice(previous + 1).filter((entry) => entry.endedRunId !== undefined).length);
+    return {
+      transition: "escalated",
+      sha,
+      text: `stuck on ${taskName(item.title)} after ${tries} ${tries === 1 ? "try" : "tries"}, need you`,
+    };
+  }
+  if (prior?.loop?.stage === "publishing" && loop?.stage === "ci") {
+    const short = /^[a-f\d]+$/iu.test(sha) ? sha.slice(0, 7) : "changes";
+    return { transition: "published", sha, text: `pushed ${short}, CI running` };
+  }
+  if (prior?.loop?.stage !== "ci") return;
+  if (loop?.stage === "done") return { transition: "ci_passed", sha, text: "CI green, done" };
+  if (loop?.stage === "coding" && loop.ci?.status === "failed") {
+    return { transition: "ci_failed", sha, text: "CI failed, fixing" };
+  }
+}

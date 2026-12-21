@@ -117,17 +117,15 @@ const make = Effect.gen(function* () {
           : undefined;
       const update = updateFor(entry, state, item, completed);
       if (update) {
-        yield* memory
-          .save(update)
-          .pipe(
-            Effect.catch((error) =>
-              Effect.logWarning("Memory resolution skipped", {
-                owner,
-                seq: entry.seq,
-                error: error._tag,
-              }),
-            ),
-          );
+        yield* memory.save(update).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Memory resolution skipped", {
+              owner,
+              seq: entry.seq,
+              error: error._tag,
+            }),
+          ),
+        );
       }
     }
   });

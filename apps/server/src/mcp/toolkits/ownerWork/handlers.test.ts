@@ -150,17 +150,36 @@ const makeFixture = Effect.gen(function* () {
     string,
     { threadId: ThreadId; id: RunId; userMessageId: string; status: string }
   >();
-  const events = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+  const events = yield* PubSub.unbounded<
+    | OrchestrationV2DomainEvent
+    | { event: OrchestrationV2DomainEvent; processed: Deferred.Deferred<void> }
+  >();
+  const subscribed = yield* Deferred.make<void>();
+  const publishAndDrain = Effect.fn("fixture.publishAndDrain")(function* (
+    event: OrchestrationV2DomainEvent,
+  ) {
+    yield* Deferred.await(subscribed);
+    const processed = yield* Deferred.make<void>();
+    yield* PubSub.publish(events, { event, processed });
+    yield* Deferred.await(processed);
+  });
   const permissions = new Map<string, { kind: string; status: string; decision?: string }>();
-  const finish = (threadId: ThreadId, userMessageId: string, status = "completed") =>
+  const finish = (
+    threadId: ThreadId,
+    userMessageId: string,
+    status = "completed",
+    options?: { readonly drain: boolean },
+  ) =>
     Effect.gen(function* () {
       const payload = { threadId, userMessageId, status, id: runOf(userMessageId) };
       finished.set(userMessageId, payload);
-      yield* PubSub.publish(events, {
+      const event = {
         type: "run.updated",
         threadId,
         payload,
-      } as unknown as OrchestrationV2DomainEvent);
+      } as unknown as OrchestrationV2DomainEvent;
+      if (options?.drain) yield* publishAndDrain(event);
+      else yield* PubSub.publish(events, event);
     });
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
     getThreadShell: (threadId) => Effect.sync(() => shells.get(threadId) ?? null),
@@ -307,7 +326,23 @@ const makeFixture = Effect.gen(function* () {
   });
   const orchestrator = Layer.mock(Orchestrator.OrchestratorV2)({
     restartContinuationPending: () => Effect.succeed(false),
-    streamDomainEvents: Stream.fromPubSub(events),
+    streamDomainEvents: Stream.unwrap(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(events);
+        yield* Deferred.succeed(subscribed, undefined);
+        return Stream.fromSubscription(subscription).pipe(
+          Stream.flatMap((entry) =>
+            "processed" in entry
+              ? Stream.concat(
+                  Stream.make(entry.event),
+                  // The consumer pulls again after handling the event.
+                  Stream.fromEffectDrain(Deferred.succeed(entry.processed, undefined)),
+                )
+              : Stream.make(entry),
+          ),
+        );
+      }),
+    ),
   });
   /**
    * The model-side send: like the real service, it derives stable IDs from `clientRequestId` and
@@ -403,6 +438,7 @@ const makeFixture = Effect.gen(function* () {
   return {
     permissions,
     finish,
+    publishAndDrain,
     shells,
     live,
     projections,
@@ -1212,8 +1248,7 @@ describe("owner work through MCP ingress and dispatch", () => {
               PEER,
               stopper === "user" ? RUN_STOPPED_BY_USER_REASON : "Interrupted by the harness",
             );
-            yield* fixture.finish(OWNER, "message:a");
-            yield* settle;
+            yield* fixture.finish(OWNER, "message:a", "completed", { drain: true });
             const wake = `server:owner-work:${item("a")}#1@completed`;
             assert.deepStrictEqual(
               fixture.turns.filter((id) => id === wake),
@@ -1669,10 +1704,12 @@ describe("owner work through MCP ingress and dispatch", () => {
           assert.isFalse(fixture.accepted.includes("command:b"));
 
           // A genuine dependency: unrelated status events neither wake nor displace A.
-          yield* call(OWNER, "task_blocked", {
-            itemId: item("a"),
-            dependency: { kind: "task", taskId: "task-1" },
-          });
+          structured(
+            yield* call(OWNER, "task_blocked", {
+              itemId: item("a"),
+              dependency: { kind: "task", taskId: "task-1" },
+            }),
+          );
           yield* PubSub.publish(fixture.events, subagentDone("task-9", "completed"));
           yield* PubSub.publish(fixture.events, subagentDone("task-1", "running"));
           yield* runEnded("run:2");
@@ -1801,30 +1838,36 @@ describe("owner work through MCP ingress and dispatch", () => {
         const fixture = yield* makeFixture;
         yield* Effect.gen(function* () {
           yield* send("a", "Task A");
-          yield* call(OWNER, "task_blocked", {
-            itemId: item("a"),
-            dependency: { kind: "task", taskId: "task-1" },
-          });
+          structured(
+            yield* call(OWNER, "task_blocked", {
+              itemId: item("a"),
+              dependency: { kind: "task", taskId: "task-1" },
+            }),
+          );
           const live = fixture.shells.get(OWNER)!;
           fixture.shells.set(OWNER, {
             ...live,
             archivedAt: DateTime.makeUnsafe("2026-12-11T00:00:00.000Z"),
           });
-          yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
-          yield* awaitStore(
-            statusOf(OWNER, item("a")).pipe(Effect.map((status) => status === "active")),
-          );
-          yield* settle;
+          yield* fixture.publishAndDrain(subagentDone("task-1", "completed"));
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+          const wakeId = `${item("a")}#2`;
+          assert.deepStrictEqual(
+            (yield* (yield* OwnerWorkStore.OwnerWorkStore).pendingDispatches()).map(
+              (dispatch) => dispatch.id,
+            ),
+            [wakeId],
+          );
           assert.deepStrictEqual(ownerDispatches(fixture), []);
 
           fixture.shells.set(OWNER, live);
-          yield* PubSub.publish(fixture.events, {
+          yield* fixture.publishAndDrain({
             type: "thread.unarchived",
             threadId: OWNER,
           } as unknown as OrchestrationV2DomainEvent);
-          yield* awaitDispatchSent(`${item("a")}#2`);
-          assert.deepStrictEqual(ownerDispatches(fixture), [`server:owner-work:${item("a")}#2`]);
+          const dispatches = yield* ownerDispatchesOf(OWNER);
+          assert.strictEqual(dispatches.find((entry) => entry.id === wakeId)?.status, "sent");
+          assert.deepStrictEqual(ownerDispatches(fixture), [`server:owner-work:${wakeId}`]);
         }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
       }),
     ),
