@@ -757,6 +757,7 @@ const make = Effect.gen(function* () {
     const result = yield* store.apply(callerThreadId, (state) => {
       const item = state.items.find((entry) => entry.id === itemId);
       if (!item) return { ok: false, reason: "unknown_item" } as const;
+      if (item.loopUnreadable) return { ok: false, reason: "loop_unreadable" } as const;
       if (!isOpen(item)) return { ok: false, reason: "not_active" } as const;
       const delivery = reduceDeliveryLoop(item.loop ?? null, event, now);
       if (!delivery.ok) return delivery;

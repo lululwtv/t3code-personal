@@ -1,10 +1,4 @@
-import {
-  DeliveryLoopView,
-  ThreadId,
-  type RoadmapEvent,
-  type ProjectId,
-  type RoadmapItem,
-} from "@t3tools/contracts";
+import { ThreadId, type RoadmapEvent, type ProjectId, type RoadmapItem } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -92,7 +86,17 @@ const encodeDependency = Schema.encodeEffect(DependencyJson);
 const LoopJson = Schema.fromJsonString(DeliveryLoop);
 const decodeLoop = Schema.decodeUnknownEffect(LoopJson);
 const encodeLoop = Schema.encodeEffect(LoopJson);
-const decodeView = Schema.decodeUnknownEffect(Schema.fromJsonString(DeliveryLoopView));
+const loopView = ({ heldStage: _heldStage, findings, ...view }: DeliveryLoop) => ({
+  ...view,
+  findings: findings.length,
+});
+const readLoop = Effect.fn("OwnerWorkStore.readLoop")(function* (json: string | null) {
+  if (json === null) return {};
+  const loop = yield* decodeLoop(json).pipe(
+    Effect.catch(() => Effect.logWarning("Unreadable delivery loop held")),
+  );
+  return loop ? { loop } : { loopUnreadable: true as const };
+});
 type StoreResult = WorkResult | Extract<DeliveryResult, { ok: false }>;
 
 const toItem = (row: ItemRow, dependency: WorkDependency | null): WorkItem => ({
@@ -217,13 +221,7 @@ const make = Effect.gen(function* () {
             row,
             row.dependency_json === null ? null : yield* decodeDependency(row.dependency_json),
           );
-          if (row.loop_json === null) return item;
-          const loop = yield* decodeLoop(row.loop_json).pipe(
-            Effect.catch(() =>
-              Effect.logWarning("Unreadable delivery loop omitted from owner work"),
-            ),
-          );
-          return loop ? { ...item, loop } : item;
+          return { ...item, ...(yield* readLoop(row.loop_json)) };
         }),
       ),
       dispatches: yield* Effect.forEach(dispatches, toDispatch),
@@ -235,7 +233,7 @@ const make = Effect.gen(function* () {
     previous: OwnerWorkState,
   ) {
     const now = DateTime.formatIso(yield* DateTime.now);
-    const previousLoops = new Map(previous.items.map((item) => [item.id, item.loop]));
+    const previousItems = new Map(previous.items.map((item) => [item.id, item]));
     for (const item of state.items) {
       const dependencyJson = item.dependency ? yield* encodeDependency(item.dependency) : null;
       const key = item.dependency ? dependencyKey(item.dependency) : null;
@@ -276,7 +274,8 @@ const make = Effect.gen(function* () {
                     excluded.evidence, excluded.completed_run_id, excluded.completion_proof,
                     excluded.pending_run_id, excluded.revision)
         `;
-      if (item.loop && previousLoops.get(item.id) !== item.loop) {
+      const prior = previousItems.get(item.id);
+      if (item.loop && !prior?.loopUnreadable && prior?.loop !== item.loop) {
         const json = yield* encodeLoop(item.loop);
         yield* sql`
           INSERT INTO owner_work_loops (item_id, loop_json)
@@ -313,7 +312,7 @@ const make = Effect.gen(function* () {
 
   const listRoadmap = Effect.fn("OwnerWorkStore.listRoadmap")(function* (owner?: string) {
     const rows = yield* sql<
-      Omit<RoadmapItem, "project" | "ticket" | "ownerArchived" | "loop"> & {
+      Omit<RoadmapItem, "project" | "ticket" | "ownerArchived" | "loop" | "loopUnreadable"> & {
         loopJson: string | null;
         ownerArchived: 0 | 1;
         projectId: ProjectId | null;
@@ -323,9 +322,7 @@ const make = Effect.gen(function* () {
       }
     >`
         SELECT w.item_id AS id, w.title, w.status, w.dependency_key AS "waitsOn",
-          CASE WHEN json_valid(l.loop_json)
-            THEN json_set(l.loop_json, '$.findings', json_array_length(l.loop_json, '$.findings'))
-            ELSE l.loop_json END AS "loopJson",
+          l.loop_json AS "loopJson",
           t.thread_id AS "threadId", (t.archived_at IS NOT NULL) AS "ownerArchived",
           t.project_id AS "projectId", p.title AS "projectTitle",
           COALESCE(w.created_at, m.created_at) AS "createdAt", w.updated_at AS "updatedAt",
@@ -348,18 +345,11 @@ const make = Effect.gen(function* () {
       rows,
       ({ projectId, projectTitle, ticketKey, ticketUrl, loopJson, ...row }) =>
         Effect.gen(function* () {
+          const { loop, ...marker } = yield* readLoop(loopJson);
           return {
             ...row,
-            loop:
-              loopJson === null
-                ? null
-                : yield* decodeView(loopJson).pipe(
-                    Effect.catch(() =>
-                      Effect.logWarning("Unreadable delivery loop omitted from roadmap").pipe(
-                        Effect.as(null),
-                      ),
-                    ),
-                  ),
+            ...marker,
+            loop: loop ? loopView(loop) : null,
             ownerArchived: row.ownerArchived === 1,
             project:
               projectId === null ? null : { id: projectId, title: projectTitle ?? projectId },

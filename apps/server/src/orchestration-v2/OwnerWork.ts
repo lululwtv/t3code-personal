@@ -50,6 +50,7 @@ export interface WorkSource {
 export interface WorkItem {
   readonly id: string;
   readonly loop?: DeliveryLoop;
+  readonly loopUnreadable?: true;
   readonly ownerThreadId: string;
   readonly sourceId: string;
   readonly seq: number;

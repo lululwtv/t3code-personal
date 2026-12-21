@@ -58,6 +58,7 @@ export type DeliveryResult =
         | "not_started"
         | "wrong_stage"
         | "loop_exists"
+        | "loop_unreadable"
         | "invalid_max_rounds"
         | "missing_sha"
         | "unchanged_sha"

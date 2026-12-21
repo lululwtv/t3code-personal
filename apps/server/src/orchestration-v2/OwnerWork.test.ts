@@ -862,6 +862,39 @@ describe("OwnerWorkStore", () => {
           );
           assert.deepEqual(yield* Fiber.join(changes), [OWNER, OWNER, OWNER, peer.threadId]);
           const closed = { ...other, itemId: workItemId(peer.threadId, "b") };
+          yield* sql`DROP TRIGGER abort_loop`;
+          const rejected = { ok: false, reason: "loop_unreadable" } as const;
+          const future = JSON.stringify({ ...result.loop, heldStage: "future_stage" });
+          for (const json of [future, "malformed"]) {
+            yield* sql`INSERT OR REPLACE INTO owner_work_loops (item_id, loop_json)
+              VALUES (${closed.itemId}, ${json})`;
+            assert.deepEqual(yield* service.startLoop(closed), rejected);
+            assert.deepEqual(yield* service.reportLoop({ ...closed, event }), rejected);
+            const rows = yield* store.listRoadmap();
+            assert.include(
+              rows.find((row) => row.id === closed.itemId),
+              {
+                loop: null,
+                loopUnreadable: true,
+              },
+            );
+            ok(
+              yield* store.apply(peer.threadId, (state) => ({
+                ok: true,
+                duplicate: false,
+                next: null,
+                state: {
+                  ...state,
+                  items: state.items.map((item) => ({ ...item, loop: ready.loop })),
+                },
+              })),
+            );
+            const [stored] = yield* sql<{ loop_json: string }>`
+              SELECT loop_json FROM owner_work_loops WHERE item_id = ${closed.itemId}
+            `;
+            assert.equal(stored?.loop_json, json);
+          }
+          yield* sql`DELETE FROM owner_work_loops WHERE item_id = ${closed.itemId}`;
           ok(
             yield* store.apply(peer.threadId, (s) =>
               holdTask(s, { actor: user, action: "cancel", itemId: closed.itemId }),
@@ -896,7 +929,7 @@ describe("OwnerWorkStore", () => {
             const rows = yield* store.listRoadmap();
             const row = rows.find((entry) => entry.id === id("a"));
             assert.isNull(rows.find((entry) => entry.id !== id("a"))?.loop);
-            assert.isUndefined((yield* store.load(peer.threadId)).items[0]?.loop);
+            assert.isTrue((yield* store.load(peer.threadId)).items[0]?.loopUnreadable);
             ok(
               yield* store.apply(peer.threadId, (s) =>
                 recordRequest(s, { ...request("c"), ownerThreadId: peer.threadId }),

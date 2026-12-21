@@ -846,6 +846,7 @@ export type DeliveryLoopView = typeof DeliveryLoopView.Type;
 export const RoadmapItem = Schema.Struct({
   id: Schema.String,
   loop: Schema.NullOr(DeliveryLoopView),
+  loopUnreadable: Schema.optionalKey(Schema.Literal(true)),
   title: Schema.String,
   status: Schema.Literals([
     "ready",
