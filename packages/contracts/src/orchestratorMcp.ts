@@ -596,10 +596,7 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
-  ownerWakeRunId: Schema.optional(RunId).annotate({
-    description:
-      "For an owner wake only. Queue the missing action on the same owner using the exact wake run ID.",
-  }),
+  ownerWakeRunId: Schema.optional(RunId),
   handoverContext: Schema.optional(OrchestratorMcpHandoverContext),
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
@@ -607,14 +604,12 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart", "stack"])),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Start a new provider session without the thread's earlier context, like /clear. Never steers.",
+      description: "New provider session as with /clear. Never steers.",
     }),
   ),
   outputSchema: Schema.optional(
     Schema.Record(Schema.String, Schema.Json).annotate({
-      description:
-        "JSON Schema for a result the turn must return as data, read back as `output` from `t3_thread_wait`. Never steers.",
+      description: "Result JSON Schema. Read output via t3_thread_wait. Never steers.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),

@@ -1,6 +1,8 @@
 import type { OwnerQueueAction } from "@t3tools/contracts";
 import {
   CommandId,
+  RuntimeRequestId,
+  type OrchestrationV2RuntimeRequest,
   MessageId,
   OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
@@ -26,6 +28,8 @@ import { attachmentIsPendingUpload } from "./AttachmentClaims.ts";
 import {
   blockTask,
   continueReviewedWork,
+  rejectFollowUp,
+  dependencyResolved,
   runEnded,
   currentItem,
   MIN_EVIDENCE_LENGTH,
@@ -226,6 +230,13 @@ const dependencyFromEvent = (event: OrchestrationV2DomainEvent): WorkDependency 
       return null;
   }
 };
+
+const granted = (request: OrchestrationV2RuntimeRequest | undefined) =>
+  request?.kind === "permission" &&
+  request.status === "resolved" &&
+  (request.decision === "accept" ||
+    request.decision === "acceptForSession" ||
+    request.decision === "acceptAlways");
 
 const dispatchPrompt = (state: OwnerWorkState, dispatch: WorkDispatch) => {
   const item = state.items.find((entry) => entry.id === dispatch.itemId);
@@ -478,8 +489,8 @@ const make = Effect.gen(function* () {
       });
       return;
     }
-    const source = dispatch.followUp ?? item?.source;
-    if ((dispatch.kind === "source" || dispatch.followUp) && item && source) {
+    const source = item?.source;
+    if (dispatch.kind === "source" && item && source) {
       // Replays the admitting send exactly: an applied command returns its receipt.
       if (yield* threads.hasReceipt(CommandId.make(source.commandId))) return;
       yield* replaySource(source, ownerThreadId);
@@ -505,6 +516,8 @@ const make = Effect.gen(function* () {
    */
   const deliver = Effect.fn("OwnerWorkLoop.deliver")(
     function* (dispatch: WorkDispatch) {
+      // Follow-ups require a live MCP caller. Only that authorized ingress can send them.
+      if (dispatch.followUp) return false;
       const ownerThreadId = ThreadId.make(dispatch.reviewer ?? dispatch.ownerThreadId);
       const shell = yield* threads.getThreadShell(ownerThreadId);
       if (shell === null || shell.archivedAt !== null || shell.deletedAt !== null) return false;
@@ -610,6 +623,17 @@ const make = Effect.gen(function* () {
         settled =
           task !== undefined &&
           ["completed", "failed", "cancelled", "interrupted"].includes(task.status);
+      } else if (dependency.kind === "access") {
+        const request = yield* projections.value.getRuntimeRequest(
+          owner,
+          RuntimeRequestId.make(dependency.ref),
+        );
+        if (granted(request)) {
+          yield* run(owner, (state) =>
+            dependencyResolved(state, { actor: { kind: "system" }, dependency }),
+          );
+        }
+        return;
       } else if (dependency.kind === "approval") {
         const request = yield* projections.value.getRuntimeRequest(
           owner,
@@ -654,6 +678,19 @@ const make = Effect.gen(function* () {
     owner: ThreadId,
     dependency: BlockDependency,
   ) {
+    if (dependency.kind === "access") {
+      const request = Option.isNone(projections)
+        ? undefined
+        : yield* projections.value
+            .getRuntimeRequest(owner, RuntimeRequestId.make(dependency.ref))
+            .pipe(Effect.mapError(toLoopError));
+      if (request?.kind !== "permission" || (request.status !== "pending" && !granted(request))) {
+        return yield* new OwnerWorkLoopError({
+          message: "Access requires this thread's pending permission request ID.",
+        });
+      }
+      return dependency;
+    }
     if (dependency.kind !== "pull_request" && dependency.kind !== "pull_request_merge")
       return dependency;
     const watched = yield* watchedPullRequest(owner, dependency.url, { activeOnly: true }).pipe(
@@ -813,7 +850,7 @@ const make = Effect.gen(function* () {
         .apply(admission.ownerThreadId, (state) =>
           admission.startDispatchId &&
           state.dispatches.some((entry) => entry.id === admission.startDispatchId && entry.followUp)
-            ? releaseClaim(state, admission.startDispatchId)
+            ? rejectFollowUp(state, admission.startDispatchId)
             : withdrawRequest(state, admission.itemId),
         )
         .pipe(
@@ -899,6 +936,17 @@ const make = Effect.gen(function* () {
       store.load(callerThreadId).pipe(Effect.mapError(toLoopError)),
     ),
   });
+
+  // Snapshot before exposing the service, so startup never rolls back a live caller's claim.
+  const reconcileFollowUps = Effect.gen(function* () {
+    for (const dispatch of yield* store.pendingDispatches()) {
+      if (!dispatch.followUp) continue;
+      const applied = yield* threads.hasReceipt(CommandId.make(dispatch.followUp.commandId));
+      yield* store.apply(dispatch.ownerThreadId, (state) =>
+        applied ? dispatchSent(state, dispatch.id) : rejectFollowUp(state, dispatch.id),
+      );
+    }
+  }).pipe(logged("Owner work follow-up reconciliation failed"));
 
   const recoverPending = (ownerThreadId?: string) =>
     store.pendingDispatches().pipe(
@@ -1011,14 +1059,13 @@ const make = Effect.gen(function* () {
             ended.status !== "interrupted")
         )
           continue;
-        const current = yield* projection.getThreadRecords(threadId, ["runs", "turnItems"], {
-          runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
-          includeLatestExecutedRun: true,
+        // Other runs may belong to independent assignments. The delivered message and
+        // revision, not the thread-wide latest run, fence duplicate and stale events.
+        const current = yield* projection.getThreadRecords(threadId, ["turnItems"], {
           turnItemRunIds: [ended.id],
           turnItemTypes: ["run_interrupt_request"],
         });
         if (
-          current.runs.some((entry) => entry.id !== ended.id) ||
           current.turnItems.some(
             (entry) => entry.type === "run_interrupt_request" && entry.runId === ended.id,
           )
@@ -1057,6 +1104,8 @@ const make = Effect.gen(function* () {
 
   return {
     service,
+    reconcileFollowUps,
+    reconcileDependency,
     reconcileDeliveries,
     resolve,
     recoverPending,
@@ -1089,6 +1138,8 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const {
       service,
+      reconcileFollowUps,
+      reconcileDependency,
       resolve,
       recoverPending,
       reconcileDependencies,
@@ -1097,6 +1148,7 @@ export const layer = Layer.effect(
       settleAfterTurn,
     } = yield* make;
     const engine = yield* Orchestrator.OrchestratorV2;
+    yield* reconcileFollowUps;
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) => {
         if (event.type === "thread.unarchived") return recoverPending(event.threadId);
@@ -1106,6 +1158,12 @@ export const layer = Layer.effect(
           return settleAfterTurn(threadId, id, status);
         }
         const dependency = dependencyFromEvent(event);
+        if (event.type === "runtime-request.updated" && granted(event.payload)) {
+          return reconcileDependency(event.threadId, {
+            kind: "access",
+            ref: event.payload.id,
+          }).pipe(Effect.andThen(dependency === null ? Effect.void : resolve(dependency)));
+        }
         return dependency === null ? Effect.void : resolve(dependency);
       }),
     );

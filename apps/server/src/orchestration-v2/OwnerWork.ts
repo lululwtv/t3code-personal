@@ -233,7 +233,12 @@ function start(
     heldStatus: null,
     dependency: null,
     pendingRunId: null,
-    revision: item.revision + 1,
+    // A rejected follow-up returns to its review. Never reuse its command's reservation.
+    revision:
+      state.dispatches.reduce(
+        (max, entry) => (entry.itemId === item.id ? Math.max(max, entry.revision) : max),
+        item.revision,
+      ) + 1,
   };
   // Until its admitted message is actually delivered, the item still holds it: a restart (for
   // example a resume after pausing an unsent reservation) delivers that, not a prompt.
@@ -436,7 +441,8 @@ export function runEnded(
   const attempts = history.filter((entry) =>
     delivery.kind === "review"
       ? entry.revision === item.revision && entry.kind === "review"
-      : entry.followUp !== undefined || (entry.kind === "prompt" && entry.endedRunId !== undefined),
+      : (entry.followUp !== undefined && entry.status === "sent") ||
+        (entry.kind === "prompt" && entry.endedRunId !== undefined),
   ).length;
   const stalled = attempts >= MAX_RESUMES;
   if (!stalled && reviewer === undefined) {
@@ -483,6 +489,30 @@ export function continueReviewedWork(
   }
   const started = start(state, item, "prompt", false, { followUp: source });
   return changed(started.state, started.next);
+}
+
+/** No caller authorization survives rejection. Restore only the review this claim answered. */
+export function rejectFollowUp(state: OwnerWorkState, dispatchId: string): WorkResult {
+  const dispatch = state.dispatches.find((entry) => entry.id === dispatchId);
+  if (!dispatch?.followUp || (dispatch.status !== "claimed" && dispatch.status !== "pending")) {
+    return unchanged(state);
+  }
+  const item = findItem(state, dispatch.itemId);
+  const review = state.dispatches.findLast(
+    (entry) =>
+      entry.itemId === dispatch.itemId &&
+      entry.revision < dispatch.revision &&
+      entry.kind === "review" &&
+      entry.status === "sent",
+  );
+  const restore = item?.status === "active" && latestDelivery(state, item) === dispatch && review;
+  return changed({
+    items:
+      item && restore ? replace(state, { ...item, revision: restore.revision }).items : state.items,
+    dispatches: state.dispatches.map((entry) =>
+      entry === dispatch ? { ...entry, status: "withdrawn" } : entry,
+    ),
+  });
 }
 
 const finish = (

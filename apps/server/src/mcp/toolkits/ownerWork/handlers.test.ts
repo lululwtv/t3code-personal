@@ -133,6 +133,7 @@ const makeFixture = Effect.gen(function* () {
     { threadId: ThreadId; id: RunId; userMessageId: string; status: string }
   >();
   const events = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+  const permissions = new Map<string, { kind: string; status: string; decision?: string }>();
   const finish = (threadId: ThreadId, userMessageId: string, status = "completed") =>
     Effect.gen(function* () {
       const payload = { threadId, userMessageId, status, id: runOf(userMessageId) };
@@ -214,13 +215,16 @@ const makeFixture = Effect.gen(function* () {
               } as never)
             : undefined,
       ),
-    getRuntimeRequest: () => Effect.undefined,
+    getRuntimeRequest: (_thread, id) => Effect.sync(() => permissions.get(id) as never),
     getThreadRecords: (threadId, _fields, filter) =>
       Effect.sync(() => {
         const runId = live.message === null ? null : runOf(live.message);
         return {
-          runs:
-            filter?.runForMessageId && finished.has(filter.runForMessageId)
+          runs: filter?.includeLatestExecutedRun
+            ? Array.from(finished.values())
+                .filter((run) => run.threadId === threadId)
+                .slice(-1)
+            : filter?.runForMessageId && finished.has(filter.runForMessageId)
               ? [finished.get(filter.runForMessageId)]
               : filter?.runForMessageId === undefined
                 ? []
@@ -308,6 +312,14 @@ const makeFixture = Effect.gen(function* () {
             },
           },
           Effect.suspend(() => {
+            if (failing.value && input.ownerWakeRunId) {
+              return Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "capability_denied",
+                  message: "fixture target exceeds the caller's mode",
+                }),
+              );
+            }
             if (failing.value) return Effect.die("fixture send failure");
             accepted.push(commandId);
             if (
@@ -347,6 +359,7 @@ const makeFixture = Effect.gen(function* () {
       }),
   });
   return {
+    permissions,
     finish,
     shells,
     live,
@@ -491,6 +504,176 @@ const subagentDone = (taskId: string, status: string) =>
   }) as unknown as OrchestrationV2DomainEvent;
 
 describe("owner work through MCP ingress and dispatch", () => {
+  it.live(
+    "an unrelated newer run cannot erase a settled delivery or its outstanding review across restart",
+    () =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          yield* Effect.gen(function* () {
+            structured(yield* send("a", "Fix A"));
+            yield* fixture.finish(OWNER, "message:a");
+            yield* fixture.finish(OWNER, "unrelated");
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+          yield* awaitSent(2).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+          const review = fixture.sent.get(
+            ownerDispatches(fixture)[0]!,
+          ) as ThreadManagementService.ThreadManagementSendInput;
+          yield* fixture.finish(PEER, review.messageId);
+          yield* fixture.finish(PEER, "second-review");
+          yield* awaitSent(3).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+          assert.lengthOf(ownerDispatches(fixture), 2);
+        }),
+      ),
+  );
+
+  it.live("a rejected follow-up restores the outstanding review and cannot replay at startup", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        const wake = { ownerWakeRunId: "run:message:a", mode: "queue" };
+        yield* Effect.gen(function* () {
+          yield* send("a", "Fix A");
+          yield* fixture.finish(OWNER, "message:a");
+          yield* awaitSent(2);
+          fixture.failing.value = true;
+          assert.include(
+            errorText(yield* send("rejected", "Fix A now", wake)),
+            "exceeds the caller's mode",
+          );
+          fixture.failing.value = false;
+          const store = yield* OwnerWorkStore.OwnerWorkStore;
+          assert.deepStrictEqual(yield* store.pendingDispatches(), []);
+          assert.strictEqual((yield* store.load(OWNER)).items[0]?.revision, 1);
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        yield* Effect.gen(function* () {
+          yield* settle;
+          assert.isFalse(fixture.receipts.has("command:rejected"));
+          structured(yield* send("retry", "Apply A", wake));
+          assert.strictEqual(fixture.live.message, "message:retry");
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+      }),
+    ),
+  );
+
+  it.live.each([false, true])(
+    "reconciles an unacknowledged follow-up only by its receipt (applied %s)",
+    (applied) =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          yield* Effect.gen(function* () {
+            yield* send("a", "Fix A");
+            yield* fixture.finish(OWNER, "message:a");
+            yield* awaitSent(2);
+            const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+            const envelope = {
+              commandId: "cmd:lost",
+              messageId: "msg:lost",
+              threadId: OWNER,
+              senderThreadId: PEER,
+              createdBy: "agent",
+              text: "fix",
+              mode: "queue",
+            };
+            yield* loop.continueAssignment({
+              ownerThreadId: OWNER,
+              wakeRunId: "run:message:a",
+              source: {
+                commandId: envelope.commandId,
+                messageId: envelope.messageId,
+                sender: { threadId: PEER },
+                envelope: JSON.stringify(envelope),
+              },
+            });
+            if (applied) fixture.receipts.set(envelope.commandId, "fix");
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+          fixture.shells.set(OWNER, liveThreadShell(OWNER, { runtimeMode: "full-access" }));
+          yield* Effect.gen(function* () {
+            yield* settle;
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            assert.deepStrictEqual(yield* store.pendingDispatches(), []);
+            assert.isFalse(fixture.accepted.includes("cmd:lost"));
+            assert.strictEqual((yield* store.load(OWNER)).items[0]?.revision, applied ? 2 : 1);
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        }),
+      ),
+  );
+
+  it.live("rechecks a parked permission after restart without treating a denial as approval", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        fixture.permissions.set("grant-a", { kind: "permission", status: "pending" });
+        yield* Effect.gen(function* () {
+          yield* send("a", "Check the protected fixture");
+          structured(
+            yield* call(OWNER, "task_blocked", {
+              itemId: item("a"),
+              dependency: { kind: "access", ref: "grant-a" },
+            }),
+          );
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+        fixture.permissions.set("grant-a", {
+          kind: "permission",
+          status: "resolved",
+          decision: "decline",
+        });
+        yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        assert.deepStrictEqual(ownerDispatches(fixture), []);
+        fixture.permissions.set("grant-a", {
+          kind: "permission",
+          status: "resolved",
+          decision: "acceptForSession",
+        });
+        yield* awaitSent(2).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        assert.lengthOf(ownerDispatches(fixture), 1);
+      }),
+    ),
+  );
+
+  it.live("an access wait wakes only on the owner's exact granted permission", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          yield* send("a", "Check the protected fixture");
+          const block = () =>
+            call(OWNER, "task_blocked", {
+              itemId: item("a"),
+              dependency: { kind: "access", ref: "grant-a" },
+            });
+          assert.isTrue((yield* block()).isError);
+          fixture.permissions.set("grant-a", { kind: "permission", status: "pending" });
+          assert.strictEqual(structured(yield* block()).open[0]?.waitsOn, "access:grant-a");
+          const grant = (threadId: ThreadId, id: string, decision: string) =>
+            PubSub.publish(fixture.events, {
+              type: "runtime-request.updated",
+              threadId,
+              payload: { kind: "permission", status: "resolved", id, decision },
+            } as unknown as OrchestrationV2DomainEvent);
+          yield* grant(PEER, "grant-a", "accept");
+          yield* grant(OWNER, "other", "accept");
+          yield* grant(OWNER, "grant-a", "decline");
+          yield* fixture.finish(OWNER, "message:a");
+          yield* settle;
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "blocked");
+          assert.deepStrictEqual(ownerDispatches(fixture), []);
+          fixture.permissions.set("grant-a", {
+            kind: "permission",
+            status: "resolved",
+            decision: "accept",
+          });
+          yield* grant(OWNER, "grant-a", "accept");
+          yield* grant(OWNER, "grant-a", "accept");
+          yield* awaitSent(2);
+          assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+          assert.lengthOf(ownerDispatches(fixture), 1);
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+      }),
+    ),
+  );
+
   it.live(
     "recovers a diagnosis after restart, wakes its assigning thread and finishes the same GPT assignment once",
     () =>
