@@ -4,6 +4,7 @@ import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as GoalLoopWorker from "./GoalLoopWorker.ts";
 import * as OwnerWorkLoop from "./OwnerWorkLoop.ts";
 import * as OwnerWorkIngress from "./OwnerWorkIngress.ts";
+import * as OrchestratorMemoryResolver from "../orchestratorMemory/OrchestratorMemoryResolver.ts";
 import * as OrchestratorMemoryStore from "../orchestratorMemory/OrchestratorMemoryStore.ts";
 import * as OwnerWorkStore from "./OwnerWorkStore.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -457,6 +458,9 @@ export const layer = Layer.mergeAll(
 );
 
 export const layerProduction = Layer.mergeAll(
+  OrchestratorMemoryResolver.layer.pipe(
+    Layer.provide(Layer.mergeAll(layerEventSink, OrchestratorMemoryStore.layer, OwnerWorkStore.layer)),
+  ),
   OrchestratorMemoryStore.layer,
   OwnerWorkStore.layer,
   WorktreeBranchSync.layer.pipe(
