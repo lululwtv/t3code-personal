@@ -1,19 +1,21 @@
-import { createEnvironmentRpcQueryAtomFamily } from "@t3tools/client-runtime/state/runtime";
-import { WS_METHODS, type EnvironmentId } from "@t3tools/contracts";
+import type { DeliveryLoopView, EnvironmentId } from "@t3tools/contracts";
+import { parseUrl } from "@t3tools/shared/url";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
+import { ExternalLinkIcon } from "lucide-react";
 
+import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { SidebarInset } from "../components/ui/sidebar";
-import { connectionAtomRuntime } from "../connection/runtime";
-import { groupRoadmap, roadmapOutcome, roadmapOwnerLink } from "../state/roadmap";
+import { orchestrationEnvironment } from "../state/orchestration";
+import {
+  deliveryProgress,
+  deliverySteps,
+  groupRoadmap,
+  roadmapOutcome,
+  roadmapOwnerLink,
+} from "../state/roadmap";
 import { useEnvironments } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
-
-const roadmap = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
-  label: "environment-data:roadmap",
-  tag: WS_METHODS.roadmapList,
-  refreshIntervalMs: 30_000,
-});
 
 export const Route = createFileRoute("/_chat/roadmap")({ component: RoadmapPage });
 
@@ -50,7 +52,9 @@ function EnvironmentRoadmap({
   label: string | null;
 }) {
   const gt = useGT();
-  const { data, error } = useEnvironmentQuery(roadmap({ environmentId, input: {} }));
+  const { data, error } = useEnvironmentQuery(
+    orchestrationEnvironment.roadmap({ environmentId, input: {} }),
+  );
   const columns = [gt`Scoped / Queued`, gt`In progress`, gt`Blocked`, gt`Paused`, gt`Done`];
   return (
     <div className="mb-6 space-y-4">
@@ -98,6 +102,13 @@ function EnvironmentRoadmap({
                             {outcome === "cancelled" ? <T>Cancelled</T> : <T>Superseded</T>}
                           </p>
                         )}
+                        {item.loopUnreadable ? (
+                          <p className="mt-1 text-xs text-destructive">
+                            <T>Delivery loop unreadable</T>
+                          </p>
+                        ) : item.loop ? (
+                          <DeliveryProgress loop={item.loop} />
+                        ) : null}
                         {item.waitsOn && (
                           <p className="mt-1 text-xs text-muted-foreground">
                             <T>Waits on</T> {item.waitsOn}
@@ -115,6 +126,75 @@ function EnvironmentRoadmap({
           </div>
         </section>
       ))}
+    </div>
+  );
+}
+
+function DeliveryProgress({ loop }: { loop: DeliveryLoopView }) {
+  const gt = useGT();
+  const { current, index } = deliveryProgress(loop.stage);
+  const labels = {
+    coding: gt`Coding`,
+    publishing: gt`Publish`,
+    ci: gt`CI`,
+    done: gt`Done`,
+    escalated: gt`Escalated`,
+    cancelled: gt`Cancelled`,
+  };
+  const url = loop.ci?.url ? parseUrl(loop.ci.url) : null;
+  const ci = loop.ci?.status === "passed" ? gt`CI passed` : gt`CI failed`;
+  return (
+    <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+        <strong className={loop.stage === "escalated" ? "text-destructive" : "text-foreground"}>
+          {labels[current]}
+        </strong>
+        {loop.headSha && (
+          <SharedTooltipTrigger render={<code />} label={loop.headSha}>
+            {loop.headSha.slice(0, 7)}
+          </SharedTooltipTrigger>
+        )}
+      </div>
+      <ol aria-label={gt`Delivery stages`} className="flex gap-1">
+        {deliverySteps.map((step, position) => {
+          const state = position === index ? "current" : position < index ? "past" : "inactive";
+          return (
+            <SharedTooltipTrigger
+              key={step}
+              label={labels[step]}
+              render={
+                <li
+                  aria-current={state === "current" ? "step" : undefined}
+                  data-state={state}
+                  className="h-1 flex-1 rounded-full bg-muted-foreground/20 data-[state=current]:bg-primary data-[state=past]:bg-primary/50"
+                />
+              }
+            >
+              <span className="sr-only">{labels[step]}</span>
+            </SharedTooltipTrigger>
+          );
+        })}
+      </ol>
+      <p className="tabular-nums">
+        <T>CI fix rounds</T> {loop.fixRounds}/{loop.maxRounds}
+      </p>
+      {loop.ci && (
+        <p className={loop.ci.status === "failed" ? "text-destructive" : "text-foreground"}>
+          {url && (url.protocol === "https:" || url.protocol === "http:") ? (
+            <a
+              className="inline-flex items-center gap-1 hover:underline"
+              href={url.href}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {ci}
+              <ExternalLinkIcon aria-hidden className="size-3" />
+            </a>
+          ) : (
+            ci
+          )}
+        </p>
+      )}
     </div>
   );
 }

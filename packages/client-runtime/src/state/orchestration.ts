@@ -2,6 +2,9 @@ import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  WS_METHODS,
+  type RoadmapEvent,
+  type RoadmapItem,
   type EnvironmentId,
   type ThreadId,
   type OrchestrationV2ThreadLinkMetadata,
@@ -36,6 +39,30 @@ import * as ManagedRelayDpopSigner from "../relay/managedRelay.ts";
 import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
 import type { EnvironmentShellState } from "./shell.ts";
 import { fetchEnvironmentThreadTranscript } from "./threadTranscriptHttp.ts";
+
+type RoadmapRow = RoadmapItem & { readonly ownerThreadId?: ThreadId };
+
+export function applyRoadmapEvent(
+  current: readonly RoadmapRow[],
+  event: RoadmapEvent,
+): readonly RoadmapRow[] {
+  if (event.type === "snapshot") return event.items;
+  const { ownerThreadId, items } = event;
+  const ids = new Set(items.map((item) => item.id));
+  const next: RoadmapRow[] = [];
+  let insertAt: number | undefined;
+  for (const row of current) {
+    if ((row.threadId ?? row.ownerThreadId) === ownerThreadId || ids.has(row.id)) {
+      insertAt ??= next.length;
+    } else {
+      next.push(row);
+    }
+  }
+  // A missing chat has no link, but subsequent empty upserts still need its owner.
+  const rows = items.map((item) => (item.threadId === null ? { ...item, ownerThreadId } : item));
+  next.splice(insertAt ?? next.length, 0, ...rows);
+  return next;
+}
 
 export function createOrchestrationEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
@@ -84,6 +111,21 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     });
   };
   return {
+    roadmap: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:roadmap",
+      tag: WS_METHODS.roadmapSubscribe,
+      idleTtlMs: 0,
+      transform: (events) =>
+        events.pipe(
+          Stream.mapAccum(
+            (): readonly RoadmapRow[] => [],
+            (current, event) => {
+              const next = applyRoadmapEvent(current, event);
+              return [next, [next]] as const;
+            },
+          ),
+        ),
+    }),
     threadTitles: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-titles",
       tag: ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
