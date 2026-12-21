@@ -785,6 +785,9 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, ProjectionStoreV2Error>;
+  readonly getLastRunCompletion: (
+    threadId: ThreadId,
+  ) => Effect.Effect<DateTime.Utc | null, ProjectionStoreV2Error>;
   readonly hasProviderThread: (
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
@@ -12228,6 +12231,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
         .pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })));
 
+    const getLastRunCompletion = Effect.fn("ProjectionStore.getLastRunCompletion")(
+      function* (threadId: ThreadId) {
+        const [row] = yield* sql<{ readonly completed_at: string }>`
+          SELECT completed_at
+          FROM orchestration_v2_projection_runs
+          WHERE thread_id = ${threadId}
+            AND completed_at IS NOT NULL
+            AND status <> 'queued'
+            AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+          ORDER BY (completed_at IS NULL) DESC, completed_at DESC, ordinal DESC, run_id DESC
+          LIMIT 1
+        `;
+        return row === undefined ? null : DateTime.makeUnsafe(row.completed_at);
+      },
+      (effect, threadId) =>
+        effect.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),
+    );
+
     const readOnReader =
       <Args extends ReadonlyArray<unknown>, A, E, R>(
         method: (...args: Args) => Effect.Effect<A, E, R>,
@@ -12247,6 +12268,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),
+      getLastRunCompletion: readOnReader(getLastRunCompletion),
       hasProviderThread: readOnReader(hasProviderThread),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),
