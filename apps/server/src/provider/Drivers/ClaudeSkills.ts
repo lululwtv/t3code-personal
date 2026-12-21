@@ -1,8 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - the bounded skill read needs O_NONBLOCK, which the
-// FileSystem service does not expose.
-import * as NodeFS from "node:fs";
-import * as NodeFSP from "node:fs/promises";
-
 import type { ClaudeSettings, ServerProviderSkill } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -19,7 +14,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
 import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
-import { skillToolDenied } from "../AutoInvokedSkills.ts";
+import { readBoundedSkillFile, skillToolDenied } from "../AutoInvokedSkills.ts";
 
 type ClaudeSkillScope = "user" | "project";
 
@@ -355,55 +350,6 @@ const readSkillSettings = Effect.fn("readSkillSettings")(function* (
     skillDenials,
   };
 });
-
-/** Largest SKILL.md the automatic path reads; a larger or non-regular file is skipped. */
-const MAX_AUTO_INVOKED_SKILL_BYTES = 64 * 1024;
-
-class SkillFileReadError extends Schema.TaggedError<SkillFileReadError>()("SkillFileReadError", {
-  cause: Schema.Defect(),
-}) {}
-
-/** Never blocks opening a FIFO or device that replaces a regular file after the precheck. */
-const NONBLOCKING_READ_FLAGS = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NONBLOCK ?? 0);
-
-/**
- * Reads a known candidate only when it resolves (following links, as discovery does) to a regular
- * file within the limit. A path precheck keeps FIFOs and devices from being opened at all; the
- * nonblocking open and handle-level recheck cover a swap after the precheck, and reading at most
- * one byte past the limit catches growth after stat.
- */
-const readBoundedSkillFile = Effect.fn("ClaudeSkills.readBoundedSkillFile")(
-  function* (fileSystem: FileSystem.FileSystem, file: string) {
-    const info = yield* fileSystem.stat(file);
-    if (info.type !== "File" || info.size > MAX_AUTO_INVOKED_SKILL_BYTES) return undefined;
-    return yield* Effect.acquireUseRelease(
-      Effect.tryPromise({
-        try: () => NodeFSP.open(file, NONBLOCKING_READ_FLAGS),
-        catch: (cause) => new SkillFileReadError({ cause }),
-      }),
-      (handle) =>
-        Effect.tryPromise({
-          try: async () => {
-            const opened = await handle.stat();
-            if (!opened.isFile() || opened.size > MAX_AUTO_INVOKED_SKILL_BYTES) return undefined;
-            const buffer = Buffer.alloc(MAX_AUTO_INVOKED_SKILL_BYTES + 1);
-            let total = 0;
-            while (total < buffer.length) {
-              const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
-              if (bytesRead === 0) break;
-              total += bytesRead;
-            }
-            return total > MAX_AUTO_INVOKED_SKILL_BYTES
-              ? undefined
-              : buffer.subarray(0, total).toString("utf8");
-          },
-          catch: (cause) => new SkillFileReadError({ cause }),
-        }),
-      (handle) => Effect.promise(() => handle.close()).pipe(Effect.ignore),
-    );
-  },
-  Effect.orElseSucceed(() => undefined),
-);
 
 const InstalledPlugins = Schema.fromJsonString(
   Schema.Struct({ plugins: Schema.Record(Schema.String, Schema.Array(Schema.Unknown)) }),
