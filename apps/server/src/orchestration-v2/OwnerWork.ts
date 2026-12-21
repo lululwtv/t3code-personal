@@ -89,7 +89,7 @@ export interface WorkDispatch {
    * `source`: the admitting message, held until now, is delivered as first sent. `prompt`: the
    * server sends a resume prompt.
    */
-  readonly kind: "source" | "prompt" | "review" | "escalate";
+  readonly kind: "task" | "source" | "prompt" | "review" | "escalate";
   /** The settled run and its reserved wake are committed together. */
   readonly endedRunId?: string;
   readonly reviewer?: string;
@@ -120,6 +120,7 @@ export interface CompletionRun {
   readonly runId: string;
   /** The live message, or a delivery verified to precede this run in its thread. */
   readonly userMessageId: string;
+  readonly delegateTaskId?: string;
 }
 
 export type WorkRejection =
@@ -140,6 +141,7 @@ export type WorkResult =
       readonly state: OwnerWorkState;
       /** True when the input was a replay and nothing changed. */
       readonly duplicate: boolean;
+      readonly blockedItemId?: string;
       /** The dispatch this transition reserved, if any. */
       readonly next: WorkDispatch | null;
     }
@@ -184,10 +186,10 @@ const bySeq = (a: WorkItem, b: WorkItem) => a.seq - b.seq;
 export const isDeferredWork = (item: WorkItem): boolean =>
   item.source === null && item.sourceId.startsWith("deferred:");
 
-/** The started, still-open item. Only completion replaces it with another. */
+/** Deferred registrations run independently of the admission queue. */
 export const currentItem = (state: OwnerWorkState): WorkItem | undefined =>
   state.items
-    .filter((item) => isOpen(item) && !isDeferredWork(item) && item.revision > 0)
+    .filter((item) => item.status === "active" && !isDeferredWork(item))
     .toSorted(bySeq)[0];
 
 const replace = (state: OwnerWorkState, next: WorkItem): OwnerWorkState => ({
@@ -327,6 +329,27 @@ export function recordRequest(
   if (input.actor.kind !== "user" && input.actor.kind !== "peer" && !deferred) {
     return { ok: false, reason: "unauthorized" };
   }
+  if (deferred && input.dependency) {
+    const active = currentItem(state);
+    const existing = state.items.find(
+      (entry) =>
+        entry.status === "blocked" &&
+        entry.dependency &&
+        dependencyKey(entry.dependency) === dependencyKey(input.dependency!),
+    );
+    const target = existing ?? active;
+    if (target) {
+      const result = blockTask(
+        existing ? state : replace(state, { ...target, nextStep: input.nextStep }),
+        {
+          itemId: target.id,
+          actor: input.actor,
+          dependency: input.dependency,
+        },
+      );
+      return result.ok ? { ...result, blockedItemId: target.id } : result;
+    }
+  }
   const supersedes = input.supersedes ?? [];
   if (supersedes.length > 0 && input.actor.kind !== "user") {
     return { ok: false, reason: "unauthorized" };
@@ -382,11 +405,7 @@ export function recordRequest(
     )
     .concat(item);
   const next: OwnerWorkState = { items, dispatches: cancelDispatches(state.dispatches, replaced) };
-  // Initial start: the admitted message is the only open work, so it starts this item itself.
-  if (
-    startNewWork ||
-    (!deferred && items.filter((entry) => isOpen(entry) && !isDeferredWork(entry)).length === 1)
-  ) {
+  if (!deferred && (startNewWork || currentItem(next) === undefined)) {
     const started = start(next, item, input.source ? "source" : "prompt", true);
     return changed(started.state, started.next);
   }
@@ -421,9 +440,12 @@ const deliveredMessageId = (item: WorkItem, dispatch: WorkDispatch): string =>
     ? item.source.messageId
     : (dispatch.followUp?.messageId ?? `owner-work-message:${dispatch.id}`);
 
-/** Messages acknowledged as delivered for the item's current revision, continuations included. */
-export const deliveredMessages = (state: OwnerWorkState, item: WorkItem): ReadonlySet<string> => {
-  const base = `${item.id}#${item.revision}`;
+/** Messages acknowledged as delivered across the item's revisions, continuations included. */
+export const deliveredMessages = (
+  state: OwnerWorkState,
+  item: WorkItem,
+  scope: "current" | "all" = "current",
+): ReadonlySet<string> => {
   return new Set(
     state.dispatches
       .filter(
@@ -431,7 +453,9 @@ export const deliveredMessages = (state: OwnerWorkState, item: WorkItem): Readon
           dispatch.status === "sent" &&
           dispatch.kind !== "review" &&
           dispatch.kind !== "escalate" &&
-          (dispatch.id === base || dispatch.id.startsWith(`${base}@`)),
+          dispatch.itemId === item.id &&
+          dispatch.kind !== "task" &&
+          (scope === "all" || dispatch.revision === item.revision),
       )
       .map((dispatch) => deliveredMessageId(item, dispatch)),
   );
@@ -614,7 +638,13 @@ const finish = (
     return changed(completed);
   if (isDeferredWork(item)) return changed(completed);
   const ready = completed.items.filter((entry) => entry.status === "ready").toSorted(bySeq)[0];
-  if (!ready) return changed(completed);
+  if (!ready || currentItem(completed)) return changed(completed);
+  if (
+    completed.dispatches.some(
+      (d) => d.itemId === ready.id && d.revision === ready.revision && d.kind === "task",
+    )
+  )
+    return changed(replace(completed, { ...ready, status: "active" }));
   // The next item's held message is delivered now, once, from its preserved envelope; it was
   // never sent while the previous item was open.
   const started = start(completed, ready, "prompt");
@@ -651,10 +681,12 @@ export function taskCompleted(
   if (item.status !== "active" || (!isDeferredWork(item) && currentItem(state)?.id !== item.id)) {
     return { ok: false, reason: "not_active" };
   }
-  // Recheck the observed delivery against the current revision inside the transaction.
-  const delivered = deliveredMessages(state, item);
-  if (delivered.size === 0) return { ok: false, reason: "not_delivered" };
-  if (input.run === null || !delivered.has(input.run.userMessageId)) {
+  // The server verifies run ordering. Recheck the delivery inside the transaction.
+  const delivered = deliveredMessages(state, item, "all");
+  const notice = input.run?.delegateTaskId;
+  const verifiedNotice = notice !== undefined && taskNotices(state, item).includes(notice);
+  if (!verifiedNotice && delivered.size === 0) return { ok: false, reason: "not_delivered" };
+  if (input.run === null || (!verifiedNotice && !delivered.has(input.run.userMessageId))) {
     return { ok: false, reason: "wrong_run" };
   }
   const evidence = input.evidence.trim();
@@ -812,9 +844,41 @@ export function dependencyResolved(
   if (item.status === "paused") {
     return changed(replace(state, { ...item, heldStatus: "active", dependency: null }));
   }
+  const busy = currentItem(state) !== undefined;
+  if (input.dependency.kind === "task") {
+    // The server's delegate notice owns this wake. Keep its task identity across restarts.
+    const revision = item.revision + 1;
+    const notice: WorkDispatch = {
+      id: `${item.id}#${revision}@task:${input.dependency.taskId}`,
+      itemId: item.id,
+      ownerThreadId: item.ownerThreadId,
+      revision,
+      kind: "task",
+      status: "sent",
+    };
+    return changed({
+      ...replace(state, {
+        ...item,
+        revision,
+        status: busy ? "ready" : "active",
+        dependency: null,
+        pendingRunId: null,
+      }),
+      dispatches: [...state.dispatches, notice],
+    });
+  }
+  if (busy)
+    return changed(
+      replace(state, { ...item, status: "ready", dependency: null, pendingRunId: null }),
+    );
   const started = start(state, item, "prompt");
   return changed(started.state, started.next);
 }
+
+export const taskNotices = (state: OwnerWorkState, item: WorkItem) =>
+  state.dispatches
+    .filter((d) => d.itemId === item.id && d.kind === "task")
+    .map((d) => d.id.slice(`${item.id}#${d.revision}@task:`.length));
 
 /** Pause, cancel or resume. Only the user can hold work; the model cannot. */
 export function holdTask(
@@ -849,6 +913,13 @@ export function holdTask(
       });
     }
     case "resume": {
+      if (
+        currentItem(state) &&
+        (item.status === "blocked" || (item.status === "paused" && item.heldStatus === "active"))
+      )
+        return changed(
+          replace(state, { ...item, status: "ready", heldStatus: null, dependency: null }),
+        );
       if (item.status === "blocked") {
         const started = start(state, item, "prompt");
         return changed(started.state, started.next);

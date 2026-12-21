@@ -63,6 +63,7 @@ import {
   resolveItemRef,
   taskCompleted,
   deliveredMessages,
+  taskNotices,
   withdrawRequest,
   workItemId,
   type OwnerWorkState,
@@ -423,7 +424,7 @@ const make = Effect.gen(function* () {
     const state = yield* store.load(threadId);
     const item = state.items.find((entry) => entry.id === itemId);
     if (!item) return { run: null, receipt: false };
-    const messages = deliveredMessages(state, item);
+    const messages = deliveredMessages(state, item, "all");
     let userMessageId: string = live.userMessageId;
     // Queued runs may execute out of ordinal order. Require an actual earlier start.
     if (!messages.has(userMessageId) && live.startedAt !== null) {
@@ -443,9 +444,45 @@ const make = Effect.gen(function* () {
         }
       }
     }
-    const run: CompletionRun = { runId: live.id, userMessageId };
+    let delegateTaskId: string | undefined;
+    if (!messages.has(userMessageId)) {
+      const tasks = new Set(taskNotices(state, item));
+      if (tasks.size) {
+        const records = yield* projections.value.getThreadRecords(threadId, ["messages"], {
+          delegatedTaskMessagesOnly: true,
+          messageRoles: ["user"],
+        });
+        for (const message of records.messages) {
+          if (message.creationSource !== "server") continue;
+          const task = message.delegatedCompletion?.taskIds.find((id) => tasks.has(id));
+          if (!task) continue;
+          if (message.id !== live.userMessageId) {
+            if (live.startedAt === null) continue;
+            const {
+              runs: [prior],
+            } = yield* projections.value.getThreadRecords(threadId, ["runs"], {
+              runForMessageId: message.id,
+            });
+            if (
+              prior?.threadId !== threadId ||
+              prior.userMessageId !== message.id ||
+              prior.startedAt === null ||
+              !DateTime.isLessThan(prior.startedAt, live.startedAt)
+            )
+              continue;
+          }
+          delegateTaskId = task;
+          break;
+        }
+      }
+    }
+    const run: CompletionRun = {
+      runId: live.id,
+      userMessageId,
+      ...(delegateTaskId && { delegateTaskId }),
+    };
     const snippet = evidence.trim();
-    if (!messages.has(userMessageId) || snippet.length < MIN_EVIDENCE_LENGTH)
+    if ((!delegateTaskId && !messages.has(userMessageId)) || snippet.length < MIN_EVIDENCE_LENGTH)
       return { run, receipt: false };
     const records = yield* projections.value.getThreadRecords(
       threadId,
@@ -1197,7 +1234,9 @@ const make = Effect.gen(function* () {
     }),
     stoppedByUser: Effect.fn("OwnerWorkLoop.stoppedByUser")((ownerThreadId) =>
       run(ownerThreadId, (state) => {
-        const current = currentItem(state);
+        const current =
+          currentItem(state) ??
+          state.items.find((item) => item.status === "blocked" && !isDeferredWork(item));
         let result: WorkResult = { ok: true, state, duplicate: true, next: null };
         for (const item of state.items) {
           if (

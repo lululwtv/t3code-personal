@@ -201,7 +201,12 @@ export const layer = McpToolAccess.toLayer(OwnerWorkToolkit, {
         .pipe(
           Effect.map((result) => ({
             result,
-            id: task ? deferredItemId(callerThreadId, task.key) : itemId,
+            id:
+              result.ok && result.blockedItemId
+                ? result.blockedItemId
+                : task
+                  ? deferredItemId(callerThreadId, task.key)
+                  : itemId,
           })),
         ),
     ).pipe(Effect.flatMap(({ result, id }) => compactTransition(result, id))),

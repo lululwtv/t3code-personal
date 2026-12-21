@@ -2050,15 +2050,13 @@ describe("owner work through MCP ingress and dispatch", () => {
           assert.deepStrictEqual(ownerDispatches(fixture), []);
           // The matched wake resumes A itself, never B.
           fixture.live.subagents.push({ id: "task-1", status: "completed" });
-          yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
-          yield* awaitDispatchSent(`${item("a")}#2`);
+          yield* fixture.publishAndDrain(subagentDone("task-1", "completed"));
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
           assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
-          const resume = `server:owner-work:${item("a")}#2`;
           yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
           yield* runEnded(`run:owner-work-message:${item("a")}#2`);
           yield* settle;
-          assert.deepStrictEqual(ownerDispatches(fixture), [resume]);
+          assert.deepStrictEqual(ownerDispatches(fixture), []);
           fixture.live.override = "message:later";
           const complete = () =>
             call(OWNER, "task_completed", { itemId: item("a"), evidence: "CI green at abc" });
@@ -2072,7 +2070,7 @@ describe("owner work through MCP ingress and dispatch", () => {
           yield* awaitDispatchSent(`${item("b")}#1`);
           yield* settle;
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "completed");
-          assert.deepStrictEqual(ownerDispatches(fixture), [resume]);
+          assert.deepStrictEqual(ownerDispatches(fixture), []);
           assert.strictEqual(fixture.accepted.filter((id) => id === "command:b").length, 1);
         }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
       }),
@@ -2160,9 +2158,9 @@ describe("owner work through MCP ingress and dispatch", () => {
             task.status = "completed";
             yield* fixture.publishAndDrain(subagentDone("task-1", "completed"));
             assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
-            assert.deepStrictEqual(ownerDispatches(fixture), [`server:owner-work:${item("a")}#2`]);
+            assert.deepStrictEqual(ownerDispatches(fixture), []);
             yield* fixture.publishAndDrain(subagentDone("task-1", "completed"));
-            assert.strictEqual(ownerDispatches(fixture).length, 1);
+            assert.strictEqual(ownerDispatches(fixture).length, 0);
           }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
         }),
       ),
@@ -2172,7 +2170,7 @@ describe("owner work through MCP ingress and dispatch", () => {
     withTempDb((dbPath) =>
       Effect.gen(function* () {
         const fixture = yield* makeFixture;
-        const dependency = { kind: "task", taskId: "task-1" } as const;
+        const dependency = { kind: "approval", requestId: "request-1" } as const;
         const reservation = `${item("a")}#2`;
         yield* Effect.gen(function* () {
           yield* send("a", "Task A");
@@ -2206,7 +2204,7 @@ describe("owner work through MCP ingress and dispatch", () => {
           structured(
             yield* call(OWNER, "task_blocked", {
               itemId: item("a"),
-              dependency: { kind: "task", taskId: "task-1" },
+              dependency: { kind: "approval", requestId: "request-1" },
             }),
           );
           const live = fixture.shells.get(OWNER)!;
@@ -2214,8 +2212,10 @@ describe("owner work through MCP ingress and dispatch", () => {
             ...live,
             archivedAt: DateTime.makeUnsafe("2026-12-11T00:00:00.000Z"),
           });
-          fixture.live.subagents.push({ id: "task-1", status: "completed" });
-          yield* fixture.publishAndDrain(subagentDone("task-1", "completed"));
+          yield* (yield* OwnerWorkStore.OwnerWorkStore).resolveDependency(
+            { kind: "approval", requestId: "request-1" },
+            { kind: "system" },
+          );
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
           const wakeId = `${item("a")}#2`;
           assert.deepStrictEqual(

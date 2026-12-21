@@ -205,9 +205,8 @@ describe("owner delivery loops", () => {
     );
     const resolved = { actor: system, dependency };
     const wake = ok(dependencyResolved(blocked.state, resolved));
-    const text = OwnerWorkLoop.dispatchPrompt(wake.state, wake.next!);
-    assert.include(text, "coding, head 12345678");
-    assert.include(text, fixing.items[0]!.nextStep);
+    assert.isNull(wake.next);
+    assert.deepEqual(wake.state.items[0]?.loop, fixing.items[0]?.loop);
     assert.isTrue(ok(dependencyResolved(wake.state, resolved)).duplicate);
     const paused = ok(holdTask(wake.state, { ...input, actor: user, action: "pause" }));
     assert.deepEqual(paused.state.items[0]?.loop, fixing.items[0]?.loop);
@@ -394,7 +393,8 @@ describe("OwnerWork transitions", () => {
         itemId: id("deferred:c"),
         actor: owner,
         evidence: "fixture green",
-        ...viaRun(prompt("deferred:c")),
+        run: { runId: "notice", userMessageId: "completion", delegateTaskId: "task-1" },
+        receipt: true,
       }),
     );
     assert.isNull(done.next);
@@ -460,8 +460,8 @@ describe("OwnerWork transitions", () => {
     );
     const afterPause = ok(recordRequest(paused.state, fresh));
     assert.strictEqual(status(afterPause.state, "withdrawn"), "paused");
-    assert.strictEqual(status(afterPause.state, "fresh"), "ready");
-    assert.isNull(afterPause.next);
+    assert.strictEqual(status(afterPause.state, "fresh"), "active");
+    assert.equal(afterPause.next?.itemId, id("fresh"));
   });
 
   it("advances only on completion of a delivered item, then reserves the held message", () => {
@@ -721,10 +721,39 @@ describe("OwnerWork transitions", () => {
         dependency: { kind: "task", taskId: "task-1" },
       }),
     );
-    assert.strictEqual(woke.next?.id, `${id("a")}#2`);
-    assert.strictEqual(woke.next?.kind, "prompt");
+    assert.isNull(woke.next);
     assert.strictEqual(status(woke.state, "a"), "active");
     assert.strictEqual(status(woke.state, "b"), "ready");
+  });
+
+  it("reuses active work, admits past a block and accepts an earlier delivery after the queue advances", () => {
+    const dependency = { kind: "task", taskId: "child" } as const;
+    const blocked = ok(
+      recordRequest(delivered(ok(recordRequest(empty, request("a"))).state), {
+        ...request("wait"),
+        actor: owner,
+        dependency,
+      }),
+    );
+    assert.equal(blocked.blockedItemId, id("a"));
+    assert.lengthOf(blocked.state.items, 1);
+    const busy = delivered(ok(recordRequest(blocked.state, request("b", peer))).state);
+    const resolved = ok(dependencyResolved(busy, { actor: system, dependency }));
+    assert.equal(status(resolved.state, "a"), "ready");
+    assert.equal(status(resolved.state, "b"), "active");
+    const complete = (state: OwnerWorkState, key: string) =>
+      ok(
+        taskCompleted(state, {
+          actor: owner,
+          itemId: id(key),
+          evidence: "fixture green",
+          ...viaRun(prompt(key)),
+        }),
+      );
+    const next = complete(resolved.state, "b");
+    assert.isNull(next.next);
+    assert.equal(status(next.state, "a"), "active");
+    assert.equal(status(complete(next.state, "a").state, "a"), "completed");
   });
 
   it("lets only the user pause, cancel and resume, without advancing", () => {
@@ -1350,7 +1379,7 @@ describe("OwnerWorkStore", () => {
             assert.strictEqual(unrelated.length, 0);
             const woke = yield* store.resolveDependency({ kind: "task", taskId: "task-1" }, system);
             assert.strictEqual(woke.length, 1);
-            assert.strictEqual(ok(woke[0]!).next?.id, `${id("b")}#2`);
+            assert.isNull(ok(woke[0]!).next);
             const state = yield* store.load(OWNER);
             assert.strictEqual(status(state, "b"), "active");
             assert.strictEqual(status(state, "a"), "completed");
@@ -1530,7 +1559,7 @@ describe("OwnerWorkStore", () => {
               yield* loop.pullRequestSettled({ url, headSha: "head-new" });
               yield* loop.pullRequestSettled({ url: url + "0", headSha: "head-new", merged: true });
               assert.deepStrictEqual(yield* pending, []);
-              assert.equal(status(yield* store.load(OWNER), "deferred:pr2"), "blocked");
+              assert.equal(status(yield* store.load(OWNER), "a"), "blocked");
               assert.deepStrictEqual(launched, ["pr1"]);
               const merge = loop.pullRequestSettled({ url, headSha: "head-new", merged: true });
               yield* merge;
@@ -1566,8 +1595,6 @@ describe("OwnerWorkStore", () => {
             assert.strictEqual(status(parked, "a"), "blocked");
             assert.strictEqual(reads, 1);
             // Already terminal at registration: the fresh read wakes it once, without a change notice.
-            const b = yield* store.apply(OWNER, (s) => recordRequest(s, request("b")));
-            ok(b);
             const resumed = ok(
               yield* store.apply(OWNER, (s) =>
                 holdTask(s, { itemId: id("a"), actor: user, action: "resume" }),
