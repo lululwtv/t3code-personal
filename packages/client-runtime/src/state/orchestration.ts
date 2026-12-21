@@ -40,6 +40,7 @@ import * as ManagedRelayDpopSigner from "../relay/managedRelay.ts";
 import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
 import type { EnvironmentShellState } from "./shell.ts";
 import { fetchEnvironmentThreadTranscript } from "./threadTranscriptHttp.ts";
+import { applyMemoryEvent } from "./orchestratorMemory.ts";
 
 type RoadmapRow = RoadmapItem & { readonly ownerThreadId?: ThreadId };
 
@@ -135,6 +136,20 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
         Effect.forEach(batches, (input) => request(WS_METHODS.serverGetThreadUsage, input)).pipe(
           Effect.map((rows) => rows.flat()),
         ),
+    }),
+    orchestratorMemory: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:orchestrator-memory",
+      tag: WS_METHODS.orchestratorMemorySubscribe,
+      idleTtlMs: 0,
+      transform: (events) =>
+        events.pipe(
+          Stream.scan(() => null, applyMemoryEvent),
+          Stream.filter((groups) => groups !== null),
+        ),
+    }),
+    controlMemory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestrator-memory:control",
+      tag: WS_METHODS.orchestratorMemoryControl,
     }),
     threadTitles: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-titles",

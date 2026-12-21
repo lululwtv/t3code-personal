@@ -4,10 +4,13 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as OwnerWorkStore from "../orchestration-v2/OwnerWorkStore.ts";
+import { memoryDigest } from "../orchestratorMemory/memoryDigest.ts";
+import { OrchestratorMemoryStore } from "../orchestratorMemory/OrchestratorMemoryStore.ts";
 
 export const MCP_APP_MODEL_CONTEXT_MAX_BYTES = 16 * 1024;
 
@@ -58,7 +61,7 @@ export const forProvider = Effect.fn("McpAppModelContext.forProvider")(function*
         ),
       ),
     );
-  return entries
+  const context = entries
     .map((entry) => ({
       // The item id alone is unique and needs no escaping; server and
       // tool names are free text that would break the tag Codex wraps
@@ -70,6 +73,25 @@ export const forProvider = Effect.fn("McpAppModelContext.forProvider")(function*
     .concat(
       ownerWork === undefined ? [] : yield* OwnerWorkStore.checkpointEntries(ownerWork, threadId),
     );
+  const store = yield* Effect.serviceOption(OrchestratorMemoryStore);
+  if (Option.isSome(store)) {
+    const memory = yield* store.value
+      .list(threadId)
+      .pipe(
+        Effect.catch(() =>
+          Effect.logWarning("Failed to read orchestrator memory.").pipe(Effect.as([])),
+        ),
+      );
+    const text = memoryDigest(memory, DateTime.toEpochMillis(yield* DateTime.now));
+    if (text) {
+      const updatedAt = memory.reduce(
+        (last, entry) => (entry.updatedAt > last ? entry.updatedAt : last),
+        "",
+      );
+      context.push({ key: "t3_memory", text, updatedAt });
+    }
+  }
+  return context;
 });
 
 export const layer = Layer.effect(

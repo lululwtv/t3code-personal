@@ -10,7 +10,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import { PersistenceDecodeError, PersistenceSqlError } from "../persistence/Errors.ts";
-import { DeliveryLoop, type DeliveryResult } from "./DeliveryLoop.ts";
+import { DeliveryLoop, requiredStep, type DeliveryResult } from "./DeliveryLoop.ts";
 import {
   dependencyKey,
   dependencyResolved,
@@ -87,9 +87,11 @@ const encodeDependency = Schema.encodeEffect(DependencyJson);
 const LoopJson = Schema.fromJsonString(DeliveryLoop);
 const decodeLoop = Schema.decodeUnknownEffect(LoopJson);
 const encodeLoop = Schema.encodeEffect(LoopJson);
-const loopView = ({ heldStage: _heldStage, findings, ...view }: DeliveryLoop) => ({
+const loopView = ({ heldStage: _heldStage, ownerProgress: _progress, ...view }: DeliveryLoop) => ({
   ...view,
-  findings: findings.length,
+  reviewedSha: null,
+  verdict: null,
+  findings: 0,
 });
 const readLoop = Effect.fn("OwnerWorkStore.readLoop")(function* (json: string | null) {
   if (json === null) return {};
@@ -222,7 +224,12 @@ const make = Effect.gen(function* () {
             row,
             row.dependency_json === null ? null : yield* decodeDependency(row.dependency_json),
           );
-          return { ...item, ...(yield* readLoop(row.loop_json)) };
+          const saved = yield* readLoop(row.loop_json);
+          return {
+            ...item,
+            ...saved,
+            nextStep: saved.loop ? requiredStep(saved.loop) : item.nextStep,
+          };
         }),
       ),
       dispatches: yield* Effect.forEach(dispatches, toDispatch),
@@ -254,6 +261,7 @@ const make = Effect.gen(function* () {
             ${item.status === "completed" ? now : null}, ${now}, ${now}
           )
           ON CONFLICT (item_id) DO UPDATE SET
+            next_step = excluded.next_step,
             status = excluded.status,
             held_status = excluded.held_status,
             dependency_json = excluded.dependency_json,
@@ -269,9 +277,9 @@ const make = Effect.gen(function* () {
               ELSE owner_work_items.accepted_at
             END,
             updated_at = excluded.updated_at
-          WHERE (status, held_status, dependency_json, evidence, completed_run_id,
+          WHERE (next_step, status, held_status, dependency_json, evidence, completed_run_id,
                  completion_proof, pending_run_id, revision)
-            IS NOT (excluded.status, excluded.held_status, excluded.dependency_json,
+            IS NOT (excluded.next_step, excluded.status, excluded.held_status, excluded.dependency_json,
                     excluded.evidence, excluded.completed_run_id, excluded.completion_proof,
                     excluded.pending_run_id, excluded.revision)
         `;
