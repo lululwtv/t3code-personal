@@ -2429,7 +2429,11 @@ export const make = Effect.gen(function* () {
       NodeSqliteClient.readOnly,
       Effect.mapError(
         (cause) =>
-          new UsageReadError({ reason: "scanFailed", detail: "Could not read thread usage.", cause }),
+          new UsageReadError({
+            reason: "scanFailed",
+            detail: "Could not read thread usage.",
+            cause,
+          }),
       ),
     );
   });
