@@ -17,12 +17,14 @@ import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { SidebarInset } from "../components/ui/sidebar";
 import { orchestrationEnvironment } from "../state/orchestration";
 import {
+  deliveryFixRounds,
   deliveryProgress,
   deliverySteps,
   groupRoadmap,
   roadmapOutcome,
   roadmapOwnerLink,
   roadmapOwners,
+  roadmapItemTitle,
   threadTokenSummary,
 } from "../state/roadmap";
 import { useEnvironments } from "../state/environments";
@@ -137,6 +139,7 @@ function EnvironmentRoadmap({
                   {items[index]?.map((item) => {
                     const ownerLink = roadmapOwnerLink(environmentId, item);
                     const outcome = roadmapOutcome(item.status);
+                    const title = roadmapItemTitle(item.title, item.id);
                     return (
                       <li
                         key={item.id}
@@ -144,10 +147,10 @@ function EnvironmentRoadmap({
                       >
                         {ownerLink ? (
                           <Link className="hover:underline" {...ownerLink}>
-                            {item.title}
+                            {title}
                           </Link>
                         ) : (
-                          <span>{item.title}</span>
+                          <span>{title}</span>
                         )}
                         {outcome && (
                           <p className="mt-1 text-xs text-muted-foreground">
@@ -250,6 +253,7 @@ function DeliveryProgress({ loop }: { loop: DeliveryLoopView }) {
   };
   const url = loop.ci?.url ? parseUrl(loop.ci.url) : null;
   const ci = loop.ci?.status === "passed" ? gt`CI passed` : gt`CI failed`;
+  const fixRounds = deliveryFixRounds(loop);
   return (
     <div className="mt-2 space-y-1 text-xs text-muted-foreground">
       <div className="flex flex-wrap items-baseline justify-between gap-x-2">
@@ -283,8 +287,13 @@ function DeliveryProgress({ loop }: { loop: DeliveryLoopView }) {
         })}
       </ol>
       <p className="tabular-nums">
-        <T>CI fix rounds</T> {loop.fixRounds}/{loop.maxRounds}
+        <T>CI fix rounds</T> {fixRounds.rounds}/{loop.maxRounds}
       </p>
+      {fixRounds.exceeded && (
+        <p className="text-destructive">
+          <T>CI fix limit exceeded; delivery escalated.</T>
+        </p>
+      )}
       {loop.ci && (
         <p className={loop.ci.status === "failed" ? "text-destructive" : "text-foreground"}>
           {url && (url.protocol === "https:" || url.protocol === "http:") ? (

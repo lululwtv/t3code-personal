@@ -2,13 +2,26 @@ import { applyRoadmapEvent } from "@t3tools/client-runtime/state/orchestration";
 import { EnvironmentId, ProjectId, ThreadId, type RoadmapItem } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 import {
+  deliveryFixRounds,
   deliveryProgress,
   groupRoadmap,
   roadmapOutcome,
+  roadmapItemTitle,
   roadmapOwnerLink,
   roadmapOwners,
   threadTokenSummary,
 } from "./roadmap";
+
+it("keeps delivery fix rounds within the configured limit", () => {
+  expect(deliveryFixRounds({ fixRounds: 0, maxRounds: 0 })).toEqual({ rounds: 0, exceeded: false });
+  expect(deliveryFixRounds({ fixRounds: 1, maxRounds: 1 })).toEqual({ rounds: 1, exceeded: false });
+  expect(deliveryFixRounds({ fixRounds: 2, maxRounds: 1 })).toEqual({ rounds: 1, exceeded: true });
+});
+
+it("uses roadmap item titles and falls back to the id when empty", () => {
+  expect(roadmapItemTitle("Task title", "task-id")).toBe("Task title");
+  expect(roadmapItemTitle("  ", "task-id")).toBe("task-id");
+});
 
 it("groups by project identity and maps every durable status to a column", () => {
   const project = { id: ProjectId.make("one"), title: "Project" };

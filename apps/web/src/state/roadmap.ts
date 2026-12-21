@@ -14,6 +14,17 @@ export function deliveryProgress(stage: DeliveryLoopView["stage"]) {
   return { current, index: deliverySteps.findIndex((step) => step === current) };
 }
 
+export function deliveryFixRounds(loop: Pick<DeliveryLoopView, "fixRounds" | "maxRounds">) {
+  return {
+    rounds: Math.min(loop.fixRounds, loop.maxRounds),
+    exceeded: loop.fixRounds > loop.maxRounds,
+  };
+}
+
+export function roadmapItemTitle(title: string, id: string) {
+  return title.trim() || id;
+}
+
 const columnByStatus = {
   ready: 0,
   active: 1,
