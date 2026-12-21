@@ -115,7 +115,10 @@ it.effect("commits messages and other steers when a memory statement fails", () 
     `;
     yield* submit("failed");
     const stored = yield* events.read({ threadId: ownerThreadId }).pipe(Stream.runCollect);
-    assert.deepEqual(stored.map(({ event }) => event.id), ["failed"]);
+    assert.deepEqual(
+      stored.map(({ event }) => event.id),
+      ["failed"],
+    );
     assert.deepEqual(yield* memory.list(ownerThreadId), []);
 
     yield* memory.save({ ownerThreadId, actor: "agent", subject: "first" });
