@@ -480,8 +480,8 @@ const make = Effect.gen(function* () {
     dispatch: WorkDispatch,
     state: OwnerWorkState,
     shell: { readonly projectId: Parameters<typeof threads.sendToThread>[0]["projectId"] },
+    ownerThreadId: ThreadId,
   ) {
-    const ownerThreadId = ThreadId.make(dispatch.reviewer ?? dispatch.ownerThreadId);
     const item = state.items.find((entry) => entry.id === dispatch.itemId);
     if (dispatch.kind === "escalate") {
       yield* threads.dispatch({
@@ -511,6 +511,10 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const isLive = <S extends { readonly archivedAt: unknown; readonly deletedAt: unknown }>(
+    shell: S | null,
+  ): shell is S => shell !== null && shell.archivedAt === null && shell.deletedAt === null;
+
   /**
    * Idempotent: the command and message IDs derive from the dispatch or its source, so a resend
    * after a crash between delivery and acknowledgement replays the same receipt instead of a new
@@ -520,12 +524,17 @@ const make = Effect.gen(function* () {
     function* (dispatch: WorkDispatch) {
       // Follow-ups require a live MCP caller. Only that authorized ingress can send them.
       if (dispatch.followUp) return false;
-      const ownerThreadId = ThreadId.make(dispatch.reviewer ?? dispatch.ownerThreadId);
-      const shell = yield* threads.getThreadShell(ownerThreadId);
-      if (shell === null || shell.archivedAt !== null || shell.deletedAt !== null) return false;
-      if (dispatch.reviewer) {
+      let target = ThreadId.make(dispatch.reviewer ?? dispatch.ownerThreadId);
+      let shell = yield* threads.getThreadShell(target);
+      // An escalation must reach someone: a gone assigning thread falls back to flagging the owner.
+      if (dispatch.kind === "escalate" && dispatch.reviewer && !isLive(shell)) {
+        target = ThreadId.make(dispatch.ownerThreadId);
+        shell = yield* threads.getThreadShell(target);
+      }
+      if (!isLive(shell)) return false;
+      if (target !== dispatch.ownerThreadId) {
         const owner = yield* threads.getThreadShell(ThreadId.make(dispatch.ownerThreadId));
-        if (!owner || owner.archivedAt !== null || owner.deletedAt !== null) return false;
+        if (!isLive(owner)) return false;
       }
       // The claim commits in one transaction with the user's holds: a hold that committed first
       // refuses it, so the send never starts; the snapshot it returns is the one sent.
@@ -533,7 +542,7 @@ const make = Effect.gen(function* () {
         claimDispatch(state, dispatch.id),
       );
       if (!claimed.ok || claimed.next === null) return false;
-      yield* send(claimed.next, claimed.state, shell).pipe(
+      yield* send(claimed.next, claimed.state, shell, target).pipe(
         Effect.retry(DELIVERY_RETRY),
         Effect.tapError(() =>
           store
@@ -733,6 +742,8 @@ const make = Effect.gen(function* () {
               entry.followUp.envelope === input.source.envelope,
           );
           if (replay?.status === "sent") return { ok: true, state, duplicate: true, next: replay };
+          // Startup reconciles crashed claims first, so a held claim is a caller still sending.
+          if (replay?.status === "claimed") return { ok: false, reason: "held" } as const;
           if (replay) return claimDispatch(state, replay.id);
           const reserved = continueReviewedWork(state, input.wakeRunId, input.source);
           return reserved.ok && reserved.next

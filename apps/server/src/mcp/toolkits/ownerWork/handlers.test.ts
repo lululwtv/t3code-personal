@@ -38,8 +38,13 @@ import * as OwnerWorkStore from "../../../orchestration-v2/OwnerWorkStore.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import {
   acceptedCompletion,
+  continueReviewedWork,
   QUEUED_TITLE,
+  recordRequest,
+  runEnded,
   workItemId,
+  type OwnerWorkState,
+  type WorkResult,
 } from "../../../orchestration-v2/OwnerWork.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
@@ -107,6 +112,8 @@ const makeFixture = Effect.gen(function* () {
   const accepted: Array<string> = [];
   const failing = { value: false };
   const interrupting = { value: false };
+  /** Runs before a wake send applies, so a test can hold it in flight. */
+  const gate: { value: ((commandId: string) => Effect.Effect<void>) | null } = { value: null };
   /**
    * The owner's provider state as projections report it: the live run is the one the latest
    * delivered message started, its trusted tool receipts, and its settled final answer.
@@ -312,36 +319,42 @@ const makeFixture = Effect.gen(function* () {
               creationSource: "mcp",
             },
           },
-          Effect.suspend(() => {
-            if (interrupting.value && input.ownerWakeRunId) return Effect.interrupt;
-            if (failing.value && input.ownerWakeRunId) {
-              return Effect.fail(
-                new OrchestratorMcpFailure({
-                  code: "capability_denied",
-                  message: "fixture target exceeds the caller's mode",
-                }),
-              );
-            }
-            if (failing.value) return Effect.die("fixture send failure");
-            accepted.push(commandId);
-            if (
-              input.threadId === OWNER &&
-              input.mode !== "steer" &&
-              scope.thread?.threadId !== OWNER &&
-              !receipts.has(commandId)
-            )
-              live.message = messageId;
-            receipts.set(commandId, input.message);
-            turns.push(commandId);
-            return Effect.succeed({
-              threadId: input.threadId,
-              link: `t3://${input.threadId}`,
-              messageId,
-              runId: RunId.make("run:fixture"),
-              status: "running",
-              delivery: "queued",
-            } as never);
-          }),
+          Effect.suspend(() =>
+            gate.value && input.ownerWakeRunId ? gate.value(commandId) : Effect.void,
+          ).pipe(
+            Effect.andThen(
+              Effect.suspend(() => {
+                if (interrupting.value && input.ownerWakeRunId) return Effect.interrupt;
+                if (failing.value && input.ownerWakeRunId) {
+                  return Effect.fail(
+                    new OrchestratorMcpFailure({
+                      code: "capability_denied",
+                      message: "fixture target exceeds the caller's mode",
+                    }),
+                  );
+                }
+                if (failing.value) return Effect.die("fixture send failure");
+                accepted.push(commandId);
+                if (
+                  input.threadId === OWNER &&
+                  input.mode !== "steer" &&
+                  scope.thread?.threadId !== OWNER &&
+                  !receipts.has(commandId)
+                )
+                  live.message = messageId;
+                receipts.set(commandId, input.message);
+                turns.push(commandId);
+                return Effect.succeed({
+                  threadId: input.threadId,
+                  link: `t3://${input.threadId}`,
+                  messageId,
+                  runId: RunId.make("run:fixture"),
+                  status: "running",
+                  delivery: "queued",
+                } as never);
+              }),
+            ),
+          ),
         ).pipe(
           Effect.mapError(
             (error) =>
@@ -372,6 +385,7 @@ const makeFixture = Effect.gen(function* () {
     accepted,
     failing,
     interrupting,
+    gate,
     events,
     threads,
     orchestrator,
@@ -505,6 +519,47 @@ const subagentDone = (taskId: string, status: string) =>
     threadId: OWNER,
     payload: { id: taskId, status },
   }) as unknown as OrchestrationV2DomainEvent;
+
+const markSent = (state: OwnerWorkState): OwnerWorkState => ({
+  ...state,
+  dispatches: state.dispatches.map((dispatch) =>
+    dispatch.status === "pending" ? { ...dispatch, status: "sent" as const } : dispatch,
+  ),
+});
+/** A peer assignment whose owner ended three runs without finishing: it escalates. */
+const stalledAssignment = (initial: OwnerWorkState): WorkResult => {
+  const sender = { threadId: PEER };
+  const opened = recordRequest(initial, {
+    ownerThreadId: OWNER,
+    sourceId: "message:a",
+    actor: { kind: "peer", threadId: PEER },
+    title: "Task a",
+    nextStep: "Do a",
+    source: { commandId: "command:a", messageId: "message:a", sender, envelope: "{}" },
+  });
+  if (!opened.ok) return opened;
+  let state = markSent(opened.state);
+  const endRun = (runId: string) => {
+    const delivery = state.dispatches.at(-1)!;
+    const userMessageId =
+      delivery.followUp?.messageId ??
+      (delivery.kind === "source" ? "message:a" : `owner-work-message:${delivery.id}`);
+    return runEnded(state, { dispatchId: delivery.id, runId, userMessageId });
+  };
+  for (const runId of ["r1", "r2"]) {
+    const review = endRun(runId);
+    if (!review.ok) return review;
+    const fix = continueReviewedWork(markSent(review.state), runId, {
+      commandId: `command:fix-${runId}`,
+      messageId: `fix-${runId}`,
+      sender,
+      envelope: "{}",
+    });
+    if (!fix.ok) return fix;
+    state = markSent(fix.state);
+  }
+  return endRun("r3");
+};
 
 describe("owner work through MCP ingress and dispatch", () => {
   it.live(
@@ -812,6 +867,131 @@ describe("owner work through MCP ingress and dispatch", () => {
           }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
           yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
           assert.lengthOf(fixture.turns, 3);
+        }),
+      ),
+  );
+
+  it.live.each(["active", "archived", "deleted", "missing"] as const)(
+    "recovers a pending escalation and flags its assigning thread, or the owner when it is gone (%s)",
+    (assigner) =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          yield* Effect.gen(function* () {
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            const escalated = yield* store.apply(OWNER, stalledAssignment);
+            assert.isTrue(escalated.ok && escalated.next?.kind === "escalate");
+            assert.lengthOf(yield* store.pendingDispatches(), 1);
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+          const live = fixture.shells.get(PEER)!;
+          const gone = DateTime.makeUnsafe("2026-12-11T00:00:00.000Z");
+          if (assigner === "archived") fixture.shells.set(PEER, { ...live, archivedAt: gone });
+          if (assigner === "deleted") fixture.shells.set(PEER, { ...live, deletedAt: gone });
+          if (assigner === "missing") fixture.shells.delete(PEER);
+          // Restart: recovery delivers the escalation exactly once and settles it.
+          yield* Effect.gen(function* () {
+            // Five deliveries were already sent; the escalation is the sixth.
+            yield* awaitSent(6);
+            assert.deepStrictEqual(
+              yield* (yield* OwnerWorkStore.OwnerWorkStore).pendingDispatches(),
+              [],
+            );
+            assert.strictEqual(yield* statusOf(OWNER, item("a")), "stalled");
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+          const flagged = fixture.turns.map(
+            (id) => fixture.sent.get(id) as { type: string; threadId: string },
+          );
+          assert.deepStrictEqual(
+            flagged.map((command) => [command.type, command.threadId]),
+            [["thread.mark-unread", assigner === "active" ? PEER : OWNER]],
+          );
+        }),
+      ),
+  );
+
+  it.live.each([false, true])(
+    "settles a follow-up cancelled from outside the caller by its receipt (applied %s)",
+    (applied) =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          const wake = { ownerWakeRunId: "run:message:a", mode: "queue" };
+          yield* Effect.gen(function* () {
+            yield* send("a", "Fix A");
+            yield* fixture.finish(OWNER, "message:a");
+            yield* awaitSent(2);
+            const reached = yield* Deferred.make<void>();
+            fixture.gate.value = (commandId) =>
+              Effect.sync(() => {
+                if (applied) fixture.receipts.set(commandId, "Fix A now");
+              }).pipe(
+                Effect.andThen(Deferred.succeed(reached, undefined)),
+                Effect.andThen(Effect.never),
+              );
+            const caller = yield* Effect.forkChild(send("cut", "Fix A now", wake), {
+              startImmediately: true,
+            });
+            yield* Deferred.await(reached);
+            yield* Fiber.interrupt(caller);
+            fixture.gate.value = null;
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            assert.deepStrictEqual(yield* store.pendingDispatches(), []);
+            assert.strictEqual((yield* store.load(OWNER)).items[0]?.revision, applied ? 2 : 1);
+            if (!applied) {
+              structured(yield* send("retry", "Apply A", wake));
+              assert.strictEqual(fixture.live.message, "message:retry");
+            }
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        }),
+      ),
+  );
+
+  it.live(
+    "two concurrent retries of one follow-up deliver it once when the first is interrupted",
+    () =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          const wake = { ownerWakeRunId: "run:message:a", mode: "queue" };
+          yield* Effect.gen(function* () {
+            yield* send("a", "Fix A");
+            yield* fixture.finish(OWNER, "message:a");
+            yield* awaitSent(2);
+            const reached = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];
+            const release = yield* Deferred.make<void>();
+            let calls = 0;
+            fixture.gate.value = () =>
+              Effect.suspend(() => {
+                const index = calls++;
+                return index === 0
+                  ? Deferred.succeed(reached[0]!, undefined).pipe(Effect.andThen(Effect.never))
+                  : Deferred.succeed(reached[1]!, undefined).pipe(
+                      Effect.andThen(Deferred.await(release)),
+                    );
+              });
+            const first = yield* Effect.forkChild(send("retry", "Apply A", wake), {
+              startImmediately: true,
+            });
+            yield* Deferred.await(reached[0]!);
+            const second = yield* Effect.forkChild(send("retry", "Apply A", wake), {
+              startImmediately: true,
+            });
+            yield* Effect.raceFirst(Deferred.await(reached[1]!), Fiber.await(second));
+            yield* Fiber.interrupt(first);
+            yield* Deferred.succeed(release, undefined);
+            const outcome = yield* Fiber.join(second);
+            fixture.gate.value = null;
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            // The overlapping retry is refused while the first is in flight; the interrupted one
+            // never applied, so the item returns to its review and nothing reached the owner.
+            assert.isTrue(outcome.isError);
+            assert.notInclude(fixture.turns, "command:retry");
+            assert.deepStrictEqual(yield* store.pendingDispatches(), []);
+            assert.strictEqual((yield* store.load(OWNER)).items[0]?.revision, 1);
+            structured(yield* send("again", "Apply A", wake));
+            assert.strictEqual(fixture.live.message, "message:again");
+            assert.deepStrictEqual(yield* store.pendingDispatches(), []);
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
         }),
       ),
   );
