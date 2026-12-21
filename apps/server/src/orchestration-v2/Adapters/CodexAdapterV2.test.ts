@@ -2302,6 +2302,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
 
   it.effect.each([
     { key: "user", createdBy: "user", owner: true, listing: "ok", prompt: "Work." },
+    { key: "edited", createdBy: "user", owner: true, listing: "ok", prompt: "Work." },
+    { key: "compacted", createdBy: "user", owner: true, listing: "ok", prompt: "Work." },
     // A root file such as `/README.md` is ordinary text, not a command.
     {
       key: "root-file",
@@ -2323,8 +2325,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const nativeTurnId = `auto-skills-turn-${key}`;
         const fromUser = lookup !== "none";
         const items = lookup === "ok";
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-auto-skills-" });
+        const swePath = `${directory}/SKILL.md`;
+        yield* fs.writeFileString(swePath, "before");
         const skillItems = [
-          { type: "skill", name: "swe", path: "/home/me/.agents/skills/swe/SKILL.md" },
+          { type: "skill", name: "swe", path: swePath },
           { type: "skill", name: "delegate", path: "/home/me/.agents/skills/delegate/SKILL.md" },
         ];
         const listing = (id: number): Array<CodexReplay.CodexAppServerReplayEntry> =>
@@ -2417,6 +2423,22 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               { type: "emit_inbound", label: "thread/name/set", frame: { id: 3, result: {} } },
               ...listing(4),
               ...preamble.slice(turnStart).map(shift).map(withSkills),
+              ...(key === "compacted"
+                ? [
+                    {
+                      type: "emit_inbound" as const,
+                      frame: {
+                        method: "item/completed",
+                        params: {
+                          threadId: nativeThreadId,
+                          turnId: nativeTurnId,
+                          item: { type: "contextCompaction", id: "compact-skills" },
+                          completedAtMs: 1_000,
+                        },
+                      },
+                    },
+                  ]
+                : []),
               ...listing(steerId - 1),
               {
                 type: "expect_outbound",
@@ -2430,7 +2452,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                     expectedTurnId: nativeTurnId,
                     input: [
                       { type: "text", text: "Also check the tests." },
-                      ...(items ? skillItems : []),
+                      ...(key === "compacted"
+                        ? skillItems
+                        : key === "edited"
+                          ? skillItems.slice(0, 1)
+                          : []),
                     ],
                   },
                 },
@@ -2483,6 +2509,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         )[0];
         assert.isDefined(providerTurnId);
         if (providerTurnId === undefined) return;
+        if (key === "edited") yield* fs.writeFileString(swePath, "after");
+        if (key === "compacted")
+          yield* harness.until(() =>
+            harness.events.some(
+              (event) => event.type === "turn_item.updated" && event.turnItem.type === "compaction",
+            ),
+          );
         yield* harness.runtime.steerTurn({
           ...turnInput,
           providerTurnId,

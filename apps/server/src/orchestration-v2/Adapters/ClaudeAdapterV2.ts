@@ -191,6 +191,7 @@ import {
 } from "../../provider/Drivers/ClaudeSkillDispatch.ts";
 import {
   AUTO_INVOKED_SKILL_NAMES,
+  AutoInvokedSkillTracker,
   autoInvokedSkillsContext,
   boundedSkillLookup,
   currentRequestText,
@@ -6010,6 +6011,7 @@ interface ActiveClaudeTurnContext {
       readonly pdfReservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>;
       readonly appContextOffered: ReadonlyMap<string, string> | undefined;
       readonly appContextBefore: ReadonlyMap<string, string> | undefined;
+      readonly discardSkills: (() => void) | undefined;
     }
   >;
   // Claude may settle a turn with a result that echoes only a steer's uuid.
@@ -6529,7 +6531,7 @@ function claudeProposedPlan(input: unknown): string | null {
 }
 
 export interface ClaudeAdapterV2Options {
-  /** Skills loaded on every new request; the production layer sets AUTO_INVOKED_SKILL_NAMES. */
+  /** Skills considered on each owner request. */
   readonly autoInvokedSkills?: ReadonlyArray<string>;
   readonly runtimeHome?: Effect.Success<ReturnType<typeof prepareClaudeRuntimeHome>>;
   readonly instanceId: ProviderInstanceId;
@@ -6861,6 +6863,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   // candidates in user-owned roots, each read once with a size bound inside one timeout, and the
   // context's bytes taken from the message allowance before attachments use it.
   const autoInvokedSkillsFor = Effect.fnUntraced(function* (
+    tracker: AutoInvokedSkillTracker,
+    nativeThreadId: string,
+    uuid: string,
     input: Parameters<typeof ownerAutoInvokedSkillNames>[0] & {
       readonly message: { readonly text: string };
       readonly inlineContextLength?: number;
@@ -6894,8 +6899,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         adapterOptions.environment,
         { names, contents },
       ).pipe(
-        Effect.map((skills) =>
-          autoInvokedSkillsContext(
+        Effect.map((skills) => {
+          const delivery = tracker.prepare(
+            nativeThreadId,
             selectAutoInvokedSkills(
               text,
               new Map(skills.map((skill) => [skill.name, skill])),
@@ -6907,8 +6913,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ? []
                 : [{ name, skill: { directory: path.dirname(skill.path), body } }];
             }),
-          ),
-        ),
+            (entry) => autoInvokedSkillsContext([entry])!,
+            uuid,
+          );
+          const blocks = [
+            autoInvokedSkillsContext(delivery.skills),
+            ...delivery.reminders.map(
+              (name) =>
+                `Skill ${name} remains loaded. Use the Skill tool with ${name} to reload it.`,
+            ),
+          ];
+          const textBlock = blocks.filter(Boolean).join("\n\n");
+          return textBlock
+            ? { text: textBlock, commit: delivery.commit, discard: delivery.discard }
+            : undefined;
+        }),
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
       ),
@@ -7120,6 +7139,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         // Digests of MCP app notes already in each native session's history, by key. Cleared when it
         // compacts; persisted in native metadata so a restarted server does not resend them.
         const deliveredAppContext = new Map<string, ReadonlyMap<string, string>>();
+        const skillTracker = new AutoInvokedSkillTracker();
         const latestPlanByKind = yield* Ref.make(new Map<string, OrchestrationV2PlanArtifact>());
         // Claude 5 task tools edit one list per native session, across turns.
         const taskListsByNativeThread = yield* Ref.make(
@@ -7529,6 +7549,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             if (adoptedId === fromId) clearedNativeSessions.set(originId, toId);
           }
           clearedNativeSessions.set(fromId, toId);
+          skillTracker.reset(fromId);
           moveMapKey(pdfBudgets, fromId, toId);
           moveMapKey(deliveredAppContext, fromId, toId);
           moveMapKey(heldTurnNotificationsByNativeThread, fromId, toId);
@@ -10891,6 +10912,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : undefined;
           if (dropped === undefined || lifecycle === null) return;
           context.pendingSteers.delete(lifecycle.uuid);
+          dropped.discardSkills?.();
           // The follow-up turn sends the same files and notes again.
           if (
             dropped.appContextOffered !== undefined &&
@@ -10949,7 +10971,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const droppedSteers = [...input.context.pendingSteers];
           input.context.pendingSteers.clear();
           const currentQuery = yield* Ref.get(queryContext);
-          for (const [, { messageId, liveQuery }] of droppedSteers) {
+          if (input.promptDropped && input.context.promptUuid !== null) {
+            skillTracker.discardMessage(input.context.nativeThreadId, input.context.promptUuid);
+          }
+          for (const [, { messageId, liveQuery, discardSkills }] of droppedSteers) {
+            if (input.status !== "completed" || liveQuery !== currentQuery) discardSkills?.();
             if (input.status !== "interrupted" && liveQuery !== currentQuery) continue;
             yield* emitSteerStatus(
               input.context,
@@ -12824,6 +12850,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           // Every trigger discards the conversation, so reset whatever the trigger is.
           if (message.type === "conversation_reset") {
+            skillTracker.reset(context.nativeThreadId);
             deliveredAppContext.set(context.nativeThreadId, new Map());
             context.appContextOffered = undefined;
             if (context.streamUsage !== null) context.streamUsage.usage = null;
@@ -12880,6 +12907,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               });
               return;
             }
+            const { preserved_messages, preserved_segment } = message.compact_metadata;
+            // With legacy segments only the endpoints prove that a particular prompt survived.
+            skillTracker.reset(
+              context.nativeThreadId,
+              preserved_messages?.uuids ??
+                (preserved_segment
+                  ? [preserved_segment.head_uuid, preserved_segment.tail_uuid]
+                  : []),
+            );
             const budget = pdfBudgets.get(context.nativeThreadId);
             if (budget !== undefined) {
               // Aggregate persisted usage cannot identify attachments in a
@@ -15558,7 +15594,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const autoInvokedSkillContext =
               promptUuid === null || turnInput.resume
                 ? undefined
-                : yield* autoInvokedSkillsFor(turnInput, turnInput, queryPolicy);
+                : yield* autoInvokedSkillsFor(
+                    skillTracker,
+                    nativeThreadId,
+                    promptUuid,
+                    turnInput,
+                    turnInput,
+                    queryPolicy,
+                  );
             const promptText = applyClaudePromptEffortPrefix(
               turnInput.message.text,
               compileClaudeModelSelection(turnInput.modelSelection, modelCatalog).promptEffort,
@@ -15566,6 +15609,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const appContext = turnInput.appContext ?? [];
             const delivered = deliveredAppContext.get(nativeThreadId);
             let appContextSent = false;
+            let skillsSent = false;
             const userMessage =
               promptUuid === null
                 ? null
@@ -15601,11 +15645,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                           pdfReservation,
                         );
                         appContextSent = withContext !== message;
-                        return withClaudeAutoInvokedSkills(
+                        const withSkills = withClaudeAutoInvokedSkills(
                           withContext,
-                          autoInvokedSkillContext,
+                          autoInvokedSkillContext?.text,
                           pdfReservation,
                         );
+                        skillsSent = withSkills !== withContext;
+                        return withSkills;
                       }),
                       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                       Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -15795,6 +15841,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               if (offerCommitted) return;
               offerCommitted = true;
               pdfReservation.commit();
+              if (skillsSent) autoInvokedSkillContext?.commit();
               if (appContextSent) {
                 context.appContextOffered = claudeAppContextDigests(appContext);
               }
@@ -16231,6 +16278,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ? steerSelection
                 : undefined;
             const autoInvokedSkillContext = yield* autoInvokedSkillsFor(
+              skillTracker,
+              existing.nativeThreadId,
+              steerUuid,
               turnInput,
               currentTurn.input,
               currentTurn.queryPolicy,
@@ -16266,9 +16316,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             );
             const userMessage = withClaudeAutoInvokedSkills(
               withAppContext,
-              autoInvokedSkillContext,
+              autoInvokedSkillContext?.text,
               pdfReservation,
             );
+            const sentSkills = userMessage === withAppContext ? undefined : autoInvokedSkillContext;
             // `offer` may call this twice; a second call must not restore notes compaction cleared.
             let offerCommitted = false;
             const appContextBefore = currentTurn.appContextOffered;
@@ -16278,6 +16329,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               if (offerCommitted) return;
               offerCommitted = true;
               pdfReservation.commit();
+              sentSkills?.commit();
               if (appContextOffered !== undefined) {
                 currentTurn.appContextOffered = appContextOffered;
               }
@@ -16310,6 +16362,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               pdfReservation,
               appContextOffered,
               appContextBefore,
+              discardSkills: sentSkills?.discard,
             });
             yield* Ref.update(steeredTurns, (current) => {
               const next = new Set(current);
@@ -17031,6 +17084,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               yield* closeLiveQueryForNativeThread(nativeThreadId);
               // The rewound history may no longer hold the turns that carried app notes.
               deliveredAppContext.set(resolveAdoptedNativeThreadId(nativeThreadId), new Map());
+              skillTracker.reset(resolveAdoptedNativeThreadId(nativeThreadId));
               const now = yield* DateTime.now;
               const resumeSessionAt = yield* resolveClaudeRollbackResumeSessionAt(rollbackInput);
 
