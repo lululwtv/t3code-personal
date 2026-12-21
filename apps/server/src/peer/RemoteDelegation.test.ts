@@ -556,13 +556,16 @@ const boxToolkitLayer = (thread: BoxThread) => {
         : Effect.die(`The box does not expect ${command.type}`),
     stopDelegatedTasks: (input) => recordStop(input.commandId, "delegated-tasks"),
     sendToThread: (input) =>
-      Ref.update(thread.sent, (seen) => [...seen, input.text]).pipe(
-        Effect.as(
-          (input.mode === "queue"
+      Effect.gen(function* () {
+        yield* Ref.update(thread.sent, (seen) => [...seen, input.text]);
+        // As there, a queued message waits only behind a running turn; on an idle thread it starts one.
+        const busy = (yield* Ref.get(thread.status)) === "running";
+        return (
+          input.mode === "queue" && busy
             ? { run: { id: boxQueuedRunId, status: "queued" }, delivery: "queued" }
-            : { run: { id: boxLaterRunId, status: "running" }, delivery: "started" }) as never,
-        ),
-      ),
+            : { run: { id: boxLaterRunId, status: "running" }, delivery: "started" }
+        ) as never;
+      }),
   } satisfies Partial<Threads>;
   const layerBoxThreads = Layer.mock(ThreadManagement.ThreadManagementService)({
     getThreadShell: (threadId) =>
