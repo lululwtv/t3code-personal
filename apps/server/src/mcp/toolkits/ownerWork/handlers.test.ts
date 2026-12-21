@@ -464,23 +464,43 @@ const statusOf = (owner: ThreadId, id: string) =>
   );
 const ownerDispatches = (fixture: Fixture) =>
   fixture.accepted.filter((id) => id.startsWith("server:owner-work:"));
-const awaitSent = Effect.fn("fixture.awaitSent")(function* (count: number) {
-  const store = yield* OwnerWorkStore.OwnerWorkStore;
-  const sent = store
-    .load(OWNER)
-    .pipe(
-      Effect.map(
-        (state) => state.dispatches.filter((entry) => entry.status === "sent").length >= count,
-      ),
+/** Waits until `ready` holds, re-checked after each committed store change. */
+const awaitStore = <E>(ready: Effect.Effect<boolean, E, OwnerWorkStore.OwnerWorkStore>) =>
+  Effect.gen(function* () {
+    const store = yield* OwnerWorkStore.OwnerWorkStore;
+    const changed = yield* store.changes.pipe(
+      Stream.filterEffect(() => ready),
+      Stream.runHead,
+      Effect.forkChild({ startImmediately: true }),
     );
-  const changed = yield* store.changes.pipe(
-    Stream.filterEffect(() => sent),
-    Stream.runHead,
-    Effect.forkChild({ startImmediately: true }),
+    if (!(yield* ready)) yield* Fiber.join(changed);
+    else yield* Fiber.interrupt(changed);
+  });
+const ownerDispatchesOf = (owner: ThreadId) =>
+  OwnerWorkStore.OwnerWorkStore.pipe(
+    Effect.flatMap((store) => store.load(owner)),
+    Effect.map((state) => state.dispatches),
   );
-  if (!(yield* sent)) yield* Fiber.join(changed);
-  else yield* Fiber.interrupt(changed);
-});
+const awaitSent = (count: number) =>
+  awaitStore(
+    ownerDispatchesOf(OWNER).pipe(
+      Effect.map((all) => all.filter((entry) => entry.status === "sent").length >= count),
+    ),
+  );
+const awaitDispatchSent = (dispatchId: string) =>
+  awaitStore(
+    ownerDispatchesOf(OWNER).pipe(
+      Effect.map((all) => all.some((entry) => entry.id === dispatchId && entry.status === "sent")),
+    ),
+  );
+/** Startup recovery has delivered every reservation `owner` committed before the restart. */
+const awaitRecovered = (owner: ThreadId) =>
+  awaitStore(
+    OwnerWorkStore.OwnerWorkStore.pipe(
+      Effect.flatMap((store) => store.pendingDispatches()),
+      Effect.map((pending) => !pending.some((dispatch) => dispatch.ownerThreadId === owner)),
+    ),
+  );
 /** Lets forked wakes (recovery, event subscribers) run to completion without a real-clock wait. */
 const settle = Effect.yieldNow.pipe(Effect.repeat({ times: 200 }));
 
@@ -1070,7 +1090,7 @@ describe("owner work through MCP ingress and dispatch", () => {
               threadId: OWNER,
               payload: { id: "run:a", threadId: OWNER, status: "completed" },
             } as unknown as OrchestrationV2DomainEvent);
-            yield* settle;
+            yield* awaitDispatchSent(`${item("b")}#1`);
             assert.deepStrictEqual(ownerDispatches(fixture), []);
             assert.deepStrictEqual(
               fixture.accepted.filter((id) => id === "command:b"),
@@ -1247,7 +1267,9 @@ describe("owner work through MCP ingress and dispatch", () => {
 
           // Restart: recovery delivers B's original message exactly once, and again never.
           fixture.failing.value = false;
-          yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+          yield* awaitRecovered(OWNER).pipe(
+            Effect.provide(serverLayer(fixture, dbPath, "runtime")),
+          );
           yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
           assert.deepStrictEqual(
             fixture.accepted.filter((id) => id === "command:b"),
@@ -1343,7 +1365,7 @@ describe("owner work through MCP ingress and dispatch", () => {
           assert.deepStrictEqual(ownerDispatches(fixture), []);
           // The matched wake resumes A itself, never B.
           yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
-          yield* settle;
+          yield* awaitDispatchSent(`${item("a")}#2`);
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
           assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
           const resume = `server:owner-work:${item("a")}#2`;
@@ -1361,6 +1383,7 @@ describe("owner work through MCP ingress and dispatch", () => {
           yield* runEnded("run:message:later");
           yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
           yield* runEnded("run:message:later");
+          yield* awaitDispatchSent(`${item("b")}#1`);
           yield* settle;
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "completed");
           assert.deepStrictEqual(ownerDispatches(fixture), [resume]);
@@ -1392,7 +1415,7 @@ describe("owner work through MCP ingress and dispatch", () => {
         }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
 
         // Restart: recovery replays the original envelope, attachments and model included.
-        yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        yield* awaitRecovered(OWNER).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
         assert.deepStrictEqual(fixture.accepted, ["command:crash"]);
         assert.deepStrictEqual(fixture.sent.get("command:crash"), crashCommand);
         yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
@@ -1434,7 +1457,7 @@ describe("owner work through MCP ingress and dispatch", () => {
           assert.deepStrictEqual(ownerDispatches(fixture), []);
 
           yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
-          yield* settle;
+          yield* awaitDispatchSent(`${item("a")}#2`);
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
           assert.deepStrictEqual(ownerDispatches(fixture), [`server:owner-work:${item("a")}#2`]);
           yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
@@ -1461,6 +1484,9 @@ describe("owner work through MCP ingress and dispatch", () => {
             archivedAt: DateTime.makeUnsafe("2026-12-11T00:00:00.000Z"),
           });
           yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
+          yield* awaitStore(
+            statusOf(OWNER, item("a")).pipe(Effect.map((status) => status === "active")),
+          );
           yield* settle;
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
           assert.deepStrictEqual(ownerDispatches(fixture), []);
@@ -1470,7 +1496,7 @@ describe("owner work through MCP ingress and dispatch", () => {
             type: "thread.unarchived",
             threadId: OWNER,
           } as unknown as OrchestrationV2DomainEvent);
-          yield* settle;
+          yield* awaitDispatchSent(`${item("a")}#2`);
           assert.deepStrictEqual(ownerDispatches(fixture), [`server:owner-work:${item("a")}#2`]);
         }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
       }),
@@ -1687,7 +1713,7 @@ describe("owner work through MCP ingress and dispatch", () => {
             envelope: JSON.stringify(handover),
           });
         }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
-        yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        yield* awaitRecovered(OWNER).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
         assert.deepStrictEqual(fixture.sent.get("command:peer-crash"), handover);
 
         // A stored envelope that does not match its source is never sent and stays pending.

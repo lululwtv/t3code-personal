@@ -998,6 +998,15 @@ const make = Effect.gen(function* () {
       Effect.catchCause((cause) => Effect.logWarning("Owner work recovery failed", { cause })),
     );
 
+  // Read before the service is exposed: a reservation a live caller commits later waits for its
+  // run's end, so startup recovery never delivers it into the reporting run.
+  const snapshotStartupRecovery = store.pendingDispatches().pipe(
+    Effect.map((pending) => Effect.forEach(pending, deliver, { discard: true })),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Owner work recovery failed", { cause }).pipe(Effect.as(Effect.void)),
+    ),
+  );
+
   /**
    * Startup: a task or approval that settled while the server was down never emits its event
    * again, so each exact wait is checked against the authoritative projection. Pull request
@@ -1138,6 +1147,7 @@ const make = Effect.gen(function* () {
   return {
     service,
     reconcileFollowUps,
+    snapshotStartupRecovery,
     reconcileDependency,
     reconcileDeliveries,
     resolve,
@@ -1172,6 +1182,7 @@ export const layer = Layer.effect(
     const {
       service,
       reconcileFollowUps,
+      snapshotStartupRecovery,
       reconcileDependency,
       resolve,
       recoverPending,
@@ -1182,6 +1193,7 @@ export const layer = Layer.effect(
     } = yield* make;
     const engine = yield* Orchestrator.OrchestratorV2;
     yield* reconcileFollowUps;
+    const recoverStartup = yield* snapshotStartupRecovery;
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) => {
         if (event.type === "thread.unarchived") return recoverPending(event.threadId);
@@ -1203,7 +1215,7 @@ export const layer = Layer.effect(
     yield* forkParked(
       reconcileDependencies.pipe(
         Effect.andThen(reconcileClaims),
-        Effect.andThen(recoverPending()),
+        Effect.andThen(recoverStartup),
         Effect.andThen(reconcileDeliveries(undefined, undefined)),
       ),
     );
