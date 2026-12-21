@@ -1,4 +1,10 @@
-import { DeliveryLoopView, type ProjectId, type RoadmapItem } from "@t3tools/contracts";
+import {
+  DeliveryLoopView,
+  ThreadId,
+  type RoadmapEvent,
+  type ProjectId,
+  type RoadmapItem,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -144,6 +150,7 @@ export class OwnerWorkStore extends Context.Service<
       ownerThreadId: string,
     ) => Effect.Effect<OwnerWorkState, PersistenceSqlError | PersistenceDecodeError>;
     readonly listRoadmap: () => Effect.Effect<ReadonlyArray<RoadmapItem>, PersistenceSqlError>;
+    readonly watchRoadmap: Stream.Stream<RoadmapEvent, PersistenceSqlError>;
     /** Load, transition and persist one owner's work in a single transaction. */
     readonly apply: <R extends StoreResult>(
       ownerThreadId: string,
@@ -197,7 +204,7 @@ const make = Effect.gen(function* () {
   const loadRaw = Effect.fn("OwnerWorkStore.loadRaw")(function* (ownerThreadId: string) {
     const items = yield* sql<ItemRow>`
         SELECT w.*, l.loop_json FROM owner_work_items w
-        LEFT JOIN owner_work_loops l USING (item_id, owner_thread_id)
+        LEFT JOIN owner_work_loops l USING (item_id)
         WHERE w.owner_thread_id = ${ownerThreadId} ORDER BY w.seq
       `;
     const dispatches = yield* sql<DispatchRow>`
@@ -210,9 +217,13 @@ const make = Effect.gen(function* () {
             row,
             row.dependency_json === null ? null : yield* decodeDependency(row.dependency_json),
           );
-          return row.loop_json === null
-            ? item
-            : { ...item, loop: yield* decodeLoop(row.loop_json) };
+          if (row.loop_json === null) return item;
+          const loop = yield* decodeLoop(row.loop_json).pipe(
+            Effect.catch(() =>
+              Effect.logWarning("Unreadable delivery loop omitted from owner work"),
+            ),
+          );
+          return loop ? { ...item, loop } : item;
         }),
       ),
       dispatches: yield* Effect.forEach(dispatches, toDispatch),
@@ -268,8 +279,8 @@ const make = Effect.gen(function* () {
       if (item.loop && previousLoops.get(item.id) !== item.loop) {
         const json = yield* encodeLoop(item.loop);
         yield* sql`
-          INSERT INTO owner_work_loops (item_id, owner_thread_id, loop_json)
-          VALUES (${item.id}, ${item.ownerThreadId}, ${json})
+          INSERT INTO owner_work_loops (item_id, loop_json)
+          VALUES (${item.id}, ${json})
           ON CONFLICT (item_id) DO UPDATE SET loop_json = excluded.loop_json
         `;
       }
@@ -300,6 +311,64 @@ const make = Effect.gen(function* () {
     return result;
   });
 
+  const listRoadmap = Effect.fn("OwnerWorkStore.listRoadmap")(function* (owner?: string) {
+    const rows = yield* sql<
+      Omit<RoadmapItem, "project" | "ticket" | "ownerArchived" | "loop"> & {
+        loopJson: string | null;
+        ownerArchived: 0 | 1;
+        projectId: ProjectId | null;
+        projectTitle: string | null;
+        ticketKey: string | null;
+        ticketUrl: string | null;
+      }
+    >`
+        SELECT w.item_id AS id, w.title, w.status, w.dependency_key AS "waitsOn",
+          CASE WHEN json_valid(l.loop_json)
+            THEN json_set(l.loop_json, '$.findings', json_array_length(l.loop_json, '$.findings'))
+            ELSE l.loop_json END AS "loopJson",
+          t.thread_id AS "threadId", (t.archived_at IS NOT NULL) AS "ownerArchived",
+          t.project_id AS "projectId", p.title AS "projectTitle",
+          COALESCE(w.created_at, m.created_at) AS "createdAt", w.updated_at AS "updatedAt",
+          COALESCE(json_extract(k.record_json, '$.displayKey'), json_extract(k.record_json, '$.key')) AS "ticketKey",
+          json_extract(k.record_json, '$.url') AS "ticketUrl"
+        FROM owner_work_items w
+        LEFT JOIN owner_work_loops l USING (item_id)
+        LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = w.owner_thread_id
+        LEFT JOIN projection_projects p ON p.project_id = t.project_id
+        LEFT JOIN orchestration_v2_projection_messages m
+          ON m.message_id = w.source_message_id AND m.thread_id = w.owner_thread_id
+        LEFT JOIN task_tickets k ON k.task_id = json_array(t.project_id, w.item_id)
+        WHERE t.deleted_at IS NULL
+          ${owner === undefined ? sql`` : sql`AND w.owner_thread_id = ${owner}`}
+        ORDER BY p.title, w.owner_thread_id, w.seq
+      `.pipe(
+      Effect.mapError((cause) => new PersistenceSqlError({ operation: "listRoadmap", cause })),
+    );
+    return yield* Effect.forEach(
+      rows,
+      ({ projectId, projectTitle, ticketKey, ticketUrl, loopJson, ...row }) =>
+        Effect.gen(function* () {
+          return {
+            ...row,
+            loop:
+              loopJson === null
+                ? null
+                : yield* decodeView(loopJson).pipe(
+                    Effect.catch(() =>
+                      Effect.logWarning("Unreadable delivery loop omitted from roadmap").pipe(
+                        Effect.as(null),
+                      ),
+                    ),
+                  ),
+            ownerArchived: row.ownerArchived === 1,
+            project:
+              projectId === null ? null : { id: projectId, title: projectTitle ?? projectId },
+            ticket: ticketKey === null ? null : { key: ticketKey, url: ticketUrl },
+          };
+        }),
+    );
+  });
+
   return OwnerWorkStore.of({
     changes: Stream.fromPubSub(committed),
     acceptedAt: Effect.fn("OwnerWorkStore.acceptedAt")(function* (itemId) {
@@ -312,62 +381,26 @@ const make = Effect.gen(function* () {
       );
       return rows[0]?.accepted_at ?? null;
     }),
-    listRoadmap: Effect.fn("OwnerWorkStore.listRoadmap")(function* () {
-      const rows = yield* sql<
-        Omit<RoadmapItem, "project" | "ticket" | "ownerArchived" | "loop"> & {
-          loopJson: string | null;
-          ownerArchived: 0 | 1;
-          projectId: ProjectId | null;
-          projectTitle: string | null;
-          ticketKey: string | null;
-          ticketUrl: string | null;
-        }
-      >`
-        SELECT w.item_id AS id, w.title, w.status, w.dependency_key AS "waitsOn",
-          CASE WHEN json_valid(l.loop_json)
-            THEN json_set(l.loop_json, '$.findings', json_array_length(l.loop_json, '$.findings'))
-            ELSE l.loop_json END AS "loopJson",
-          t.thread_id AS "threadId", (t.archived_at IS NOT NULL) AS "ownerArchived",
-          t.project_id AS "projectId", p.title AS "projectTitle",
-          COALESCE(w.created_at, m.created_at) AS "createdAt", w.updated_at AS "updatedAt",
-          COALESCE(json_extract(k.record_json, '$.displayKey'), json_extract(k.record_json, '$.key')) AS "ticketKey",
-          json_extract(k.record_json, '$.url') AS "ticketUrl"
-        FROM owner_work_items w
-        LEFT JOIN owner_work_loops l USING (item_id, owner_thread_id)
-        LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = w.owner_thread_id
-        LEFT JOIN projection_projects p ON p.project_id = t.project_id
-        LEFT JOIN orchestration_v2_projection_messages m
-          ON m.message_id = w.source_message_id AND m.thread_id = w.owner_thread_id
-        LEFT JOIN task_tickets k ON k.task_id = json_array(t.project_id, w.item_id)
-        WHERE t.deleted_at IS NULL
-        ORDER BY p.title, w.owner_thread_id, w.seq
-      `.pipe(
-        Effect.mapError((cause) => new PersistenceSqlError({ operation: "listRoadmap", cause })),
-      );
-      return yield* Effect.forEach(
-        rows,
-        ({ projectId, projectTitle, ticketKey, ticketUrl, loopJson, ...row }) =>
-          Effect.gen(function* () {
-            return {
-              ...row,
-              loop:
-                loopJson === null
-                  ? null
-                  : yield* decodeView(loopJson).pipe(
-                      Effect.catch(() =>
-                        Effect.logWarning("Unreadable delivery loop omitted from roadmap").pipe(
-                          Effect.as(null),
-                        ),
-                      ),
-                    ),
-              ownerArchived: row.ownerArchived === 1,
-              project:
-                projectId === null ? null : { id: projectId, title: projectTitle ?? projectId },
-              ticket: ticketKey === null ? null : { key: ticketKey, url: ticketUrl },
-            };
-          }),
-      );
-    }),
+    listRoadmap,
+    watchRoadmap: Stream.unwrap(
+      Effect.gen(function* () {
+        // Subscribe before reading so a commit during the snapshot cannot be missed.
+        const subscription = yield* PubSub.subscribe(committed);
+        const items = yield* listRoadmap();
+        return Stream.concat(
+          Stream.make({ type: "snapshot" as const, items }),
+          Stream.fromSubscription(subscription).pipe(
+            Stream.mapEffect((owner) =>
+              Effect.map(listRoadmap(owner), (rows) => ({
+                type: "upsert" as const,
+                ownerThreadId: ThreadId.make(owner),
+                items: rows,
+              })),
+            ),
+          ),
+        );
+      }),
+    ),
     load: Effect.fn("OwnerWorkStore.load")(function* (ownerThreadId) {
       return yield* loadRaw(ownerThreadId).pipe(Effect.mapError(sqlError("loadOwnerWork")));
     }),

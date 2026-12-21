@@ -877,18 +877,20 @@ const WsRoadmapListRpc = Rpc.make(WS_METHODS.roadmapList, {
   error: Schema.Union([RoadmapListError, EnvironmentAuthorizationError]),
 });
 
+export const RoadmapEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("snapshot"), items: Schema.Array(RoadmapItem) }),
+  Schema.Struct({
+    type: Schema.Literal("upsert"),
+    ownerThreadId: ThreadId,
+    items: Schema.Array(RoadmapItem),
+  }),
+]);
+export type RoadmapEvent = typeof RoadmapEvent.Type;
+
 const WsRoadmapSubscribeRpc = Rpc.make(WS_METHODS.roadmapSubscribe, {
   payload: Schema.Struct({}),
   stream: true,
-  success: Schema.Union([
-    Schema.Struct({ type: Schema.Literal("snapshot"), items: Schema.Array(RoadmapItem) }),
-    Schema.Struct({
-      type: Schema.Literal("upsert"),
-      ownerThreadId: ThreadId,
-      items: Schema.Array(RoadmapItem),
-    }),
-    Schema.Struct({ type: Schema.Literal("remove"), id: Schema.String }),
-  ]),
+  success: RoadmapEvent,
   error: Schema.Union([RoadmapListError, EnvironmentAuthorizationError]),
 });
 

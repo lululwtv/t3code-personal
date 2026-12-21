@@ -57,6 +57,7 @@ export type DeliveryResult =
         | "not_active"
         | "not_started"
         | "wrong_stage"
+        | "loop_exists"
         | "invalid_max_rounds"
         | "missing_sha"
         | "unchanged_sha"
@@ -99,7 +100,7 @@ export function reduceDeliveryLoop(
     if (loop)
       return event.maxRounds === undefined || loop.maxRounds === maxRounds
         ? accepted(loop, true)
-        : { ok: false, reason: "invalid_max_rounds" };
+        : { ok: false, reason: "loop_exists" };
     return accepted({
       stage: "coding",
       heldStage: null,

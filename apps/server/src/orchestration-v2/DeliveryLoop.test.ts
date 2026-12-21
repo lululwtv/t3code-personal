@@ -120,7 +120,7 @@ describe("delivery loop", () => {
     [null, ready, "not_started"],
     [null, { ...start, maxRounds: -1 }, "invalid_max_rounds"],
     [null, { ...start, maxRounds: 0.5 }, "invalid_max_rounds"],
-    [coding, { ...start, maxRounds: 4 }, "invalid_max_rounds"],
+    [coding, { ...start, maxRounds: 4 }, "loop_exists"],
     [coding, { ...ready, sha: " " }, "missing_sha"],
     [reviewing, { ...ready, sha: "b" }, "wrong_stage"],
     [reviewing, { ...approved, sha: "old" }, "stale_sha"],

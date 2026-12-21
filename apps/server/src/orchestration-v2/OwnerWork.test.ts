@@ -872,8 +872,8 @@ describe("OwnerWorkStore", () => {
             ok: false,
             reason: "not_active",
           });
-          yield* sql`INSERT INTO owner_work_loops (item_id, owner_thread_id, loop_json)
-            VALUES (${closed.itemId}, ${peer.threadId}, 'malformed')`;
+          yield* sql`INSERT INTO owner_work_loops (item_id, loop_json)
+            VALUES (${closed.itemId}, 'malformed')`;
           return result.loop;
         }).pipe(
           Effect.provide(
@@ -896,6 +896,12 @@ describe("OwnerWorkStore", () => {
             const rows = yield* store.listRoadmap();
             const row = rows.find((entry) => entry.id === id("a"));
             assert.isNull(rows.find((entry) => entry.id !== id("a"))?.loop);
+            assert.isUndefined((yield* store.load(peer.threadId)).items[0]?.loop);
+            ok(
+              yield* store.apply(peer.threadId, (s) =>
+                recordRequest(s, { ...request("c"), ownerThreadId: peer.threadId }),
+              ),
+            );
             const { heldStage, ...view } = expected;
             assert.equal(heldStage, "fixing");
             assert.deepEqual(row?.loop, { ...view, findings: 1 });
