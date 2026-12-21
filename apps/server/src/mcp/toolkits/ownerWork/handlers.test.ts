@@ -110,6 +110,7 @@ const makeFixture = Effect.gen(function* () {
     ],
   ]);
   const receipts = new Map<string, string>();
+  const completedRunHistory = new Map<ThreadId, DateTime.Utc>();
   /** Commands the orchestrator rejected; like a receipt, a rejection replays for the same ID. */
   const rejected = new Set<string>();
   /** Exact inputs that reached thread management, keyed by command ID. */
@@ -204,7 +205,11 @@ const makeFixture = Effect.gen(function* () {
         if (failing.value) return Effect.die("fixture dispatch failure");
         if (
           command.type === "thread.mark-unread" &&
-          (rejected.has(command.commandId) || !shells.get(command.threadId)?.latestRunCompletedAt)
+          (rejected.has(command.commandId) ||
+            !(
+              shells.get(command.threadId)?.latestRunCompletedAt ??
+              completedRunHistory.get(command.threadId)
+            ))
         ) {
           rejected.add(command.commandId);
           return Effect.die(`Thread ${command.threadId} has no completed run to mark unread.`);
@@ -221,6 +226,8 @@ const makeFixture = Effect.gen(function* () {
       }),
   });
   const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+    getLastRunCompletion: (threadId) =>
+      Effect.sync(() => completedRunHistory.get(threadId) ?? null),
     findThread: (threadId) => Effect.sync(() => shells.get(threadId) as never),
     getRunningTurnContext: (threadId) =>
       Effect.sync(() => {
@@ -445,6 +452,7 @@ const makeFixture = Effect.gen(function* () {
     finish,
     publishAndDrain,
     shells,
+    completedRunHistory,
     live,
     projections,
     receipts,
@@ -1415,7 +1423,15 @@ describe("owner work through MCP ingress and dispatch", () => {
       ),
   );
 
-  it.live.each(["running", "completed", "archived", "deleted", "missing"] as const)(
+  it.live.each([
+    "running",
+    "completed",
+    "queued",
+    "never ran",
+    "archived",
+    "deleted",
+    "missing",
+  ] as const)(
     "recovers a pending escalation and flags its assigning thread, or the owner when it is gone (%s)",
     (assigner) =>
       withTempDb((dbPath) =>
@@ -1431,6 +1447,10 @@ describe("owner work through MCP ingress and dispatch", () => {
           const gone = DateTime.makeUnsafe("2026-12-11T00:00:00.000Z");
           const ranOnce = { ...live, activeRunId: null, latestRunCompletedAt: gone };
           if (assigner === "completed") fixture.shells.set(PEER, ranOnce);
+          if (assigner === "queued" || assigner === "never ran") {
+            fixture.shells.set(PEER, { ...live, activeRunId: null });
+          }
+          if (assigner === "queued") fixture.completedRunHistory.set(PEER, gone);
           if (assigner === "archived") fixture.shells.set(PEER, { ...live, archivedAt: gone });
           if (assigner === "deleted") fixture.shells.set(PEER, { ...live, deletedAt: gone });
           if (assigner === "missing") fixture.shells.delete(PEER);
@@ -1457,7 +1477,12 @@ describe("owner work through MCP ingress and dispatch", () => {
           );
           assert.deepStrictEqual(
             flagged.map((command) => [command.type, command.threadId]),
-            [["thread.mark-unread", ["running", "completed"].includes(assigner) ? PEER : OWNER]],
+            [
+              [
+                "thread.mark-unread",
+                ["running", "completed", "queued"].includes(assigner) ? PEER : OWNER,
+              ],
+            ],
           );
         }),
       ),

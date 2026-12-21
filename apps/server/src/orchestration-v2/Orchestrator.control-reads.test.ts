@@ -630,6 +630,16 @@ it.effect("marks a never-visited thread's first completion unread", () =>
       (yield* projections.getThreadShell(threadId))?.lastVisitedAt,
       ended.lastVisitedAt,
     );
+    assert.isNull((yield* projections.getThreadShell(threadId))?.latestRunCompletedAt);
+    yield* orchestrator.dispatch({
+      type: "thread.mark-unread",
+      commandId: CommandId.make("mark-unread-with-pending-run"),
+      threadId,
+    });
+    assert.deepEqual(
+      (yield* projections.getThread(threadId)).lastVisitedAt,
+      DateTime.subtract(ended.latestRunCompletedAt, { milliseconds: 1 }),
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 
