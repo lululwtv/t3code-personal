@@ -6,6 +6,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Memory from "./OrchestratorMemoryStore.ts";
 
@@ -17,6 +19,67 @@ const request = {
 };
 const target = { ownerThreadId, seq: 1, actor: "agent" } as const;
 const testLayer = Memory.layer.pipe(Layer.provideMerge(Sqlite.layerMemory));
+
+it.effect("orchestrator memory snapshots retain open entries and only the newest 20 closures", () =>
+  Effect.gen(function* () {
+    const store = yield* Memory.OrchestratorMemoryStore;
+    const first = yield* store.captureRequest(request);
+    const active = yield* store.save({
+      ownerThreadId,
+      actor: "agent",
+      subject: "Active",
+      status: "in_progress",
+    });
+    const deferred = yield* store.save({
+      ownerThreadId,
+      actor: "agent",
+      subject: "Later",
+      status: "deferred",
+    });
+    const closed = yield* Effect.forEach(
+      Array.from({ length: 21 }, (_, i) => i),
+      (i) => store.save({ ownerThreadId, actor: "user", subject: String(i), status: "cancelled" }),
+    );
+    const hidden = yield* store.captureRequest({
+      ...request,
+      sourceMessageId: MessageId.make("m2"),
+    });
+    yield* store.resolve({ ...target, seq: hidden.seq, status: "dismissed" });
+    const events = yield* store.subscribe(ownerThreadId).pipe(
+      Stream.take(2),
+      Stream.tap((event) =>
+        event.type === "snapshot" ? store.resolve({ ...target, status: "dismissed" }) : Effect.void,
+      ),
+      Stream.runCollect,
+    );
+    assert.deepEqual(events[0], {
+      type: "snapshot",
+      entries: [first, active, deferred, ...closed.slice(1)],
+    });
+    assert.equal(events[1]?.type === "upsert" && events[1].entry.status, "dismissed");
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("a stale sweep or receipt cannot claim or consume a replacement deadline", () =>
+  Effect.gen(function* () {
+    const store = yield* Memory.OrchestratorMemoryStore;
+    const first = yield* store.save({ ...target, subject: "Wake", dueAt: "1970-01-01T00:00:05Z" });
+    assert.isUndefined(yield* store.claimWake(first));
+    yield* TestClock.adjust("5 seconds");
+    const revision = yield* store.claimWake(first);
+    assert.equal(revision, first.updatedAt);
+    const edited = yield* store.save({ ...target, subject: "Edited" });
+    assert.equal(yield* store.claimWake(edited), revision);
+    const next = yield* store.save({ ...target, dueAt: "1970-01-01T00:00:10Z" });
+    yield* TestClock.adjust("5 seconds");
+    assert.isUndefined(yield* store.claimWake(edited));
+    assert.equal(yield* store.claimWake(next), next.updatedAt);
+    yield* store.finishWake(first.id, first.updatedAt, "sent");
+    assert.deepEqual(yield* store.openDue(next.dueAt!), [next]);
+    yield* store.resolve({ ...target, actor: "user", status: "cancelled" });
+    assert.isUndefined(yield* store.claimWake(next));
+  }).pipe(Effect.provide(testLayer)),
+);
 
 it.effect("deduplicates capture across restarts and allocates seq per owner", () =>
   Effect.gen(function* () {

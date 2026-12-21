@@ -41,6 +41,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.roadmapSubscribe]: "server",
   [WS_METHODS.ownerQueueList]: "server",
   [WS_METHODS.ownerQueueControl]: "server",
+  [WS_METHODS.orchestratorMemorySubscribe]: "server",
+  [WS_METHODS.orchestratorMemoryControl]: "server",
   [WS_METHODS.serverGetConfig]: "server",
   [WS_METHODS.serverGetNpmRelease]: "server",
   [WS_METHODS.serverRefreshProviders]: "server",
