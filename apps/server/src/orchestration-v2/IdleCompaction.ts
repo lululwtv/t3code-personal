@@ -1,5 +1,6 @@
 import { isListedThreadLineage, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import { COMPACTION_SUGGESTION_MIN_TOKENS } from "@t3tools/shared/claudeCompaction";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 
@@ -24,10 +25,8 @@ export type IdleCompactionRecords = Pick<
 >;
 
 /**
- * When an idle Claude thread should compact, or null when it should not. The
- * window ends when the prompt cache of Claude's last request expires (1h on
- * subscriptions, 5m on API keys); compacting after that pays a full uncached
- * read.
+ * Size pressure can be handled as soon as a run finishes. Claude's optional
+ * cache timer instead fires just before a cold read would become necessary.
  */
 export function idleCompactionWindow(
   {
@@ -41,12 +40,9 @@ export function idleCompactionWindow(
     contextTransfers,
   }: IdleCompactionRecords,
   nowMs: number,
-): {
-  readonly runId: (typeof runs)[number]["id"];
-  readonly startMs: number;
-  readonly endMs: number;
-} | null {
+) {
   if (thread.deletedAt !== null || thread.archivedAt !== null) return null;
+  if (runs.some((run) => run.status === "queued")) return null;
   if (thread.settledAt !== null || thread.settledOverride === "settled") return null;
   if (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)
     return null;
@@ -87,23 +83,51 @@ export function idleCompactionWindow(
   const providerThread = providerThreads.find(
     (candidate) => candidate.id === thread.activeProviderThreadId,
   );
-  // The thread's current selection receives the /compact, so it must still be this Claude session.
+  // The thread's current selection receives the /compact.
   if (
-    providerThread?.driver !== "claudeAgent" ||
+    providerThread === undefined ||
     providerThread.id !== latestRun.providerThreadId ||
     providerThread.providerInstanceId !== thread.providerInstanceId ||
-    latestRun.providerInstanceId !== thread.providerInstanceId
+    latestRun.providerInstanceId !== thread.providerInstanceId ||
+    !modelSelectionsEqual(latestRun.modelSelection, thread.modelSelection)
   )
     return null;
-  const usages = providerTurns
-    .filter((turn) => turn.providerThreadId === providerThread.id && turn.tokenUsage !== undefined)
-    .map((turn) => turn.tokenUsage!)
-    .toSorted((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
-  if ((usages[0]?.usedTokens ?? 0) < MIN_CONTEXT_TOKENS) return null;
+  const turn = providerTurns.find(
+    (candidate) =>
+      candidate.providerThreadId === providerThread.id &&
+      candidate.nodeId === latestRun.rootNodeId &&
+      candidate.runAttemptId === latestRun.activeAttemptId &&
+      candidate.status === "completed" &&
+      (candidate.nativeThreadRef === undefined ||
+        candidate.nativeThreadRef.nativeId === providerThread.nativeThreadRef?.nativeId) &&
+      !candidate.promptDropped,
+  );
+  // ACP reports occupancy on the provider thread, separately from per-turn billing.
+  const usage =
+    turn?.tokenUsage ??
+    (turn && providerThread.lastRunOrdinal === latestRun.ordinal
+      ? providerThread.contextUsage
+      : null);
+  if (usage) {
+    // Match the critical level in ThreadDetailsUsage when no native threshold is known.
+    const threshold =
+      usage.autoCompactThreshold ??
+      (usage.maxTokens ? Math.ceil(usage.maxTokens * 0.9) : undefined);
+    if (threshold !== undefined && usage.usedTokens >= threshold) {
+      return { runId: latestRun.id, reason: "contextSize" as const, providerThread };
+    }
+  }
+  if (providerThread.driver !== "claudeAgent") return null;
+  if (!turn?.tokenUsage || turn.tokenUsage.usedTokens < MIN_CONTEXT_TOKENS) return null;
   // A request served fully from cache creates no cache entry and reports no
   // TTL, but it still refreshes the cache. Treat it as unknown and skip.
-  const expiresAt = usages[0]?.promptCacheExpiresAt;
+  const expiresAt = turn.tokenUsage.promptCacheExpiresAt;
   const endMs = expiresAt === undefined ? Number.NaN : Date.parse(expiresAt);
   if (!Number.isFinite(endMs) || nowMs >= endMs) return null;
-  return { runId: latestRun.id, startMs: endMs - LEAD_MS, endMs };
+  return {
+    runId: latestRun.id,
+    reason: "beforeCacheExpires" as const,
+    startMs: endMs - LEAD_MS,
+    endMs,
+  };
 }
