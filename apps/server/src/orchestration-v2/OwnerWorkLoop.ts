@@ -26,6 +26,12 @@ import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullReques
 import { terminalPullRequestHead } from "./pullRequestWatch.ts";
 import { attachmentIsPendingUpload } from "./AttachmentClaims.ts";
 import {
+  reduceDeliveryLoop,
+  type DeliveryEvent,
+  type DeliveryReport,
+  type DeliveryResult,
+} from "./DeliveryLoop.ts";
+import {
   blockTask,
   continueReviewedWork,
   rejectFollowUp,
@@ -179,6 +185,16 @@ export class OwnerWorkLoop extends Context.Service<
       readonly dependency: BlockDependency;
     }) => Effect.Effect<WorkResult, OwnerWorkLoopError>;
     readonly list: (callerThreadId: ThreadId) => Effect.Effect<OwnerWorkState, OwnerWorkLoopError>;
+    readonly startLoop: (input: {
+      readonly callerThreadId: ThreadId;
+      readonly itemId: string;
+      readonly maxRounds?: number;
+    }) => Effect.Effect<DeliveryResult, OwnerWorkLoopError>;
+    readonly reportLoop: (input: {
+      readonly callerThreadId: ThreadId;
+      readonly itemId: string;
+      readonly event: DeliveryReport;
+    }) => Effect.Effect<DeliveryResult, OwnerWorkLoopError>;
     /**
      * The pull request watch observed this exact head reach a terminal state (checks settled,
      * merged or closed). Only the reactor's own reads call it; model text never does.
@@ -732,7 +748,49 @@ const make = Effect.gen(function* () {
         ),
       );
 
+  const advanceLoop = Effect.fn("OwnerWorkLoop.advanceLoop")(function* (
+    callerThreadId: ThreadId,
+    itemId: string,
+    event: DeliveryEvent,
+  ) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const result = yield* store.apply(callerThreadId, (state) => {
+      const item = state.items.find((entry) => entry.id === itemId);
+      if (!item) return { ok: false, reason: "unknown_item" } as const;
+      if (item.loopUnreadable) return { ok: false, reason: "loop_unreadable" } as const;
+      if (!isOpen(item)) return { ok: false, reason: "not_active" } as const;
+      const delivery = reduceDeliveryLoop(item.loop ?? null, event, now);
+      if (!delivery.ok) return delivery;
+      const items = state.items.map((entry) =>
+        entry === item ? { ...item, loop: delivery.loop } : entry,
+      );
+      return {
+        ok: true,
+        state: { ...state, items },
+        next: null,
+        duplicate: delivery.duplicate,
+        delivery,
+      } as const;
+    });
+    return result.ok ? result.delivery : result;
+  }, Effect.mapError(toLoopError));
+
   const service = OwnerWorkLoop.of({
+    startLoop: Effect.fn("OwnerWorkLoop.startLoop")(({ callerThreadId, itemId, ...options }) =>
+      advanceLoop(callerThreadId, itemId, { ...options, type: "start" }),
+    ),
+    reportLoop: Effect.fn("OwnerWorkLoop.reportLoop")(({ callerThreadId, itemId, event }) => {
+      // Only trusted user controls may cancel a loop or release an escalation.
+      switch (event.type) {
+        case "code_ready":
+        case "review":
+        case "published":
+        case "ci":
+          return advanceLoop(callerThreadId, itemId, event);
+        default:
+          return Effect.succeed({ ok: false, reason: "unauthorized" } as const);
+      }
+    }),
     continueAssignment: Effect.fn("OwnerWorkLoop.continueAssignment")(function* (input) {
       const result = yield* store
         .apply(input.ownerThreadId, (state) => {

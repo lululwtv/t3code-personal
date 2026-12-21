@@ -2017,6 +2017,8 @@ export const layerWsRpc = (
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const ownerWork = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+      const roadmap = yield* Effect.serviceOption(OwnerWorkStore.OwnerWorkStore);
+      const roadmapError = () => new RoadmapListError({ message: "Could not load the roadmap." });
       // The composer and the paired bridge both arrive here as the authenticated user (#49).
       const dispatchUserCommand = (
         command: Parameters<typeof ThreadMessageIntake.dispatchCommand>[0],
@@ -3259,11 +3261,13 @@ export const layerWsRpc = (
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
         [WS_METHODS.roadmapList]: () =>
-          OwnerWorkStore.OwnerWorkStore.use((store) => store.listRoadmap()).pipe(
-            Effect.provide(OwnerWorkStore.layer),
-            Effect.tapError((error) => Effect.logWarning("Could not load the roadmap", error)),
-            Effect.mapError(() => new RoadmapListError({ message: "Could not load the roadmap." })),
-          ),
+          Option.isSome(roadmap)
+            ? roadmap.value.listRoadmap().pipe(Effect.mapError(roadmapError))
+            : Effect.fail(roadmapError()),
+        [WS_METHODS.roadmapSubscribe]: () =>
+          Option.isSome(roadmap)
+            ? roadmap.value.watchRoadmap.pipe(Stream.mapError(roadmapError))
+            : Stream.fail(roadmapError()),
         [WS_METHODS.ownerQueueList]: ({ threadId }) =>
           Option.match(ownerWork, {
             onNone: () =>

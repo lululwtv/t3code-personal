@@ -70,6 +70,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.projectsMutate]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverProbe]: AuthOrchestrationReadScope,
   [WS_METHODS.roadmapList]: AuthOrchestrationReadScope,
+  [WS_METHODS.roadmapSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.ownerQueueList]: AuthOrchestrationReadScope,
   [WS_METHODS.ownerQueueControl]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverGetConfig]: AuthOrchestrationReadScope,

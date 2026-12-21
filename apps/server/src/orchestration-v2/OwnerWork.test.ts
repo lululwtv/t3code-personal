@@ -7,6 +7,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+import * as Fiber from "effect/Fiber";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
@@ -791,6 +794,157 @@ describe("OwnerWorkStore", () => {
         ),
       ),
     );
+
+  it.effect("commits the delivery loop with its item and recovers it after restart", () =>
+    Effect.gen(function* () {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "delivery-loop-"));
+      const dbPath = NodePath.join(dir, "state.sqlite");
+      try {
+        const expected = yield* Effect.gen(function* () {
+          const store = yield* OwnerWorkStore.OwnerWorkStore;
+          const service = yield* OwnerWorkLoop.OwnerWorkLoop;
+          const sql = yield* SqlClient.SqlClient;
+          const input = { callerThreadId: ThreadId.make(OWNER), itemId: id("a") };
+          const other = { ...input, callerThreadId: ThreadId.make(peer.threadId) };
+          const event = { type: "code_ready", sha: "abc" } as const;
+          ok(yield* store.apply(OWNER, (s) => recordRequest(s, request("a"))));
+          assert.deepEqual(yield* service.startLoop(other), { ok: false, reason: "unknown_item" });
+          const changes = yield* store.changes.pipe(
+            Stream.take(4),
+            Stream.runCollect,
+            Effect.forkChild({ startImmediately: true }),
+          );
+          const started = yield* service.startLoop({ ...input, maxRounds: 0 });
+          if (!started.ok) throw new Error(started.reason);
+          assert.equal(started.loop.stage, "coding");
+          assert.deepEqual(yield* service.reportLoop({ ...other, event }), {
+            ok: false,
+            reason: "unknown_item",
+          });
+          const ready = yield* service.reportLoop({ ...input, event });
+          if (!ready.ok) throw new Error(ready.reason);
+          const review = {
+            type: "review",
+            sha: "abc",
+            verdict: "changes_requested",
+            findings: ["private finding"],
+          } as const;
+          const result = yield* service.reportLoop({ ...input, event: review });
+          if (!result.ok) throw new Error(result.reason);
+          assert.equal(result.loop.stage, "escalated");
+          assert.deepEqual(
+            yield* service.reportLoop({
+              ...input,
+              // @ts-expect-error -- an untyped caller must not be able to release an escalation.
+              event: { type: "resume" },
+            }),
+            { ok: false, reason: "unauthorized" },
+          );
+          assert.deepEqual(yield* service.reportLoop({ ...input, event: review }), {
+            ...result,
+            duplicate: true,
+          });
+          yield* sql`CREATE TRIGGER abort_loop BEFORE UPDATE ON owner_work_loops
+            BEGIN SELECT RAISE(ABORT, 'rollback'); END`;
+          yield* Effect.flip(
+            store.apply(OWNER, (s) => {
+              const paused = ok(
+                holdTask(s, { actor: user, action: "pause", itemId: input.itemId }),
+              );
+              const items = paused.state.items.map((item) => ({ ...item, loop: ready.loop }));
+              return { ...paused, state: { ...paused.state, items } };
+            }),
+          );
+          ok(
+            yield* store.apply(peer.threadId, (s) =>
+              recordRequest(s, { ...request("b"), ownerThreadId: peer.threadId }),
+            ),
+          );
+          assert.deepEqual(yield* Fiber.join(changes), [OWNER, OWNER, OWNER, peer.threadId]);
+          const closed = { ...other, itemId: workItemId(peer.threadId, "b") };
+          yield* sql`DROP TRIGGER abort_loop`;
+          const rejected = { ok: false, reason: "loop_unreadable" } as const;
+          const future = JSON.stringify({ ...result.loop, heldStage: "future_stage" });
+          for (const json of [future, "malformed"]) {
+            yield* sql`INSERT OR REPLACE INTO owner_work_loops (item_id, loop_json)
+              VALUES (${closed.itemId}, ${json})`;
+            assert.deepEqual(yield* service.startLoop(closed), rejected);
+            assert.deepEqual(yield* service.reportLoop({ ...closed, event }), rejected);
+            const rows = yield* store.listRoadmap();
+            assert.include(
+              rows.find((row) => row.id === closed.itemId),
+              {
+                loop: null,
+                loopUnreadable: true,
+              },
+            );
+            ok(
+              yield* store.apply(peer.threadId, (state) => ({
+                ok: true,
+                duplicate: false,
+                next: null,
+                state: {
+                  ...state,
+                  items: state.items.map((item) => ({ ...item, loop: ready.loop })),
+                },
+              })),
+            );
+            const [stored] = yield* sql<{ loop_json: string }>`
+              SELECT loop_json FROM owner_work_loops WHERE item_id = ${closed.itemId}
+            `;
+            assert.equal(stored?.loop_json, json);
+          }
+          yield* sql`DELETE FROM owner_work_loops WHERE item_id = ${closed.itemId}`;
+          ok(
+            yield* store.apply(peer.threadId, (s) =>
+              holdTask(s, { actor: user, action: "cancel", itemId: closed.itemId }),
+            ),
+          );
+          assert.deepEqual(yield* service.startLoop(closed), { ok: false, reason: "not_active" });
+          assert.deepEqual(yield* service.reportLoop({ ...closed, event }), {
+            ok: false,
+            reason: "not_active",
+          });
+          yield* sql`INSERT INTO owner_work_loops (item_id, loop_json)
+            VALUES (${closed.itemId}, 'malformed')`;
+          return result.loop;
+        }).pipe(
+          Effect.provide(
+            OwnerWorkLoop.layerService.pipe(
+              Layer.provideMerge(OwnerWorkStore.layer),
+              Layer.provide(Layer.mock(ThreadManagementService.ThreadManagementService)({})),
+              Layer.provideMerge(SqlitePersistence.layerFromPath(dbPath)),
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+          Effect.scoped,
+        );
+        yield* withDatabase(
+          dbPath,
+          Effect.gen(function* () {
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            const [item] = (yield* store.load(OWNER)).items;
+            assert.equal(item?.status, "active");
+            assert.deepEqual(item?.loop, expected);
+            const rows = yield* store.listRoadmap();
+            const row = rows.find((entry) => entry.id === id("a"));
+            assert.isNull(rows.find((entry) => entry.id !== id("a"))?.loop);
+            assert.isTrue((yield* store.load(peer.threadId)).items[0]?.loopUnreadable);
+            ok(
+              yield* store.apply(peer.threadId, (s) =>
+                recordRequest(s, { ...request("c"), ownerThreadId: peer.threadId }),
+              ),
+            );
+            const { heldStage, ...view } = expected;
+            assert.equal(heldStage, "fixing");
+            assert.deepEqual(row?.loop, { ...view, findings: 1 });
+          }),
+        );
+      } finally {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    }),
+  );
 
   it.effect("settles a read-only claim after a restart and advances in order once", () =>
     Effect.gen(function* () {

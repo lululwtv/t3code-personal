@@ -38,6 +38,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectsMutate]: "orchestration",
   [WS_METHODS.serverProbe]: "server",
   [WS_METHODS.roadmapList]: "server",
+  [WS_METHODS.roadmapSubscribe]: "server",
   [WS_METHODS.ownerQueueList]: "server",
   [WS_METHODS.ownerQueueControl]: "server",
   [WS_METHODS.serverGetConfig]: "server",

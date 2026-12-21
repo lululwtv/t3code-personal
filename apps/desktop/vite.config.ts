@@ -6,6 +6,7 @@ import { persistenceDigest } from "./src/backend/DesktopBackendArtifact.ts";
 import { defaultInclude, defineConfig } from "vite-plus";
 import { Rolldown } from "vite-plus/pack";
 
+import { focusedTestWorkers } from "../../scripts/lib/cli-test-files.ts";
 import { isDesktopRuntimeExternalDependency } from "../../scripts/lib/desktop-external-packages.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 
@@ -200,6 +201,7 @@ export default defineConfig({
     },
   ],
   test: {
+    ...(await focusedTestWorkers),
     // The Windows lane runs workspace suites concurrently; filesystem-heavy
     // desktop integration tests can exceed Vitest's 5 second default there.
     testTimeout: 15_000,
