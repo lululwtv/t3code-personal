@@ -23105,11 +23105,11 @@
   "c0aa533143611b58": "Stalled",
   "294c7eb0f3f44f88": "Work queue",
   "ceb8d4c1f660c312": "Work for this chat.",
-  "56a7c5bc6a8194d1": ["Updated ", {"i": 1, "v": "v"}, " work items."],
+  "56a7c5bc6a8194d1": ["Updated ", { "i": 1, "v": "v" }, " work items."],
   "55d33015030e096d": "Loading work queue…",
   "7d864088043a8231": "No open work items.",
   "74f0db8ef0e07480": "Clear queued",
-  "9086e3f37108b6c1": ["Cancel ", {"i": 1, "v": "v"}, " queued items in this chat?"],
+  "9086e3f37108b6c1": ["Cancel ", { "i": 1, "v": "v" }, " queued items in this chat?"],
   "5381f25cef8b506a": "Confirm clear",
   "6615aeccda296f48": "Message saved. The current work item has no active run.",
   "20b76c88e3800aa9": "View work queue"
