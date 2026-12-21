@@ -11,6 +11,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import { forkParked } from "../serverActivation.ts";
@@ -18,16 +19,16 @@ import * as ServerSettings from "../serverSettings.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 
 /**
- * Beta: when a run completes on a Claude instance set to compact before the
- * cache expires, waits until shortly before its prompt cache expires and sends
- * `/compact` as a visible T3 Code turn. Timers live in
- * memory, so a server restart skips compactions that were still waiting.
+ * Dispatch a visible /compact turn under context pressure or before Claude's
+ * cache expires. Only the latter needs a timer, which lives in memory.
  */
 export const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const sessions = yield* ProviderSessionManagerV2;
   const settings = yield* ServerSettings.ServerSettingsService;
 
   const compactWhenDue = Effect.fn("IdleCompactionService.compactWhenDue")(
@@ -37,12 +38,9 @@ export const make = Effect.gen(function* () {
       while (true) {
         const current = yield* settings.getSettings;
         const thread = yield* projections.getThread(threadId);
-        const claudeInstance = Object.hasOwn(current.providerInstances, thread.providerInstanceId)
-          ? current.providerInstances[thread.providerInstanceId]?.driver === "claudeAgent"
-          : thread.providerInstanceId === "claudeAgent";
+        const mode = resolveIdleCompaction(current, thread.providerInstanceId);
         if (
-          !claudeInstance ||
-          resolveIdleCompaction(current, thread.providerInstanceId) !== "beforeCacheExpires" ||
+          mode === "off" ||
           !resolveProjectProviderInstanceEnabled(
             current,
             thread.projectId,
@@ -68,19 +66,18 @@ export const make = Effect.gen(function* () {
             turnItemStatuses: ["pending", "running", "waiting"],
             // The latest run, active runs that hold background work, and rolled-back runs whose
             // items it ignores.
-            runStatuses: ["preparing", "starting", "running", "rolled_back"],
+            runStatuses: ["queued", "preparing", "starting", "running", "rolled_back"],
             includeLatestRun: true,
             // Without an active provider thread there is no session to compact.
             providerThreadIds: activeProviderThreadIds,
             providerTurnThreadIds: activeProviderThreadIds,
-            latestProviderTurnUsageOnly: true,
+            latestProviderTurnOnly: true,
             runtimeRequestStatuses: ["pending"],
             contextTransferStatuses: ["pending"],
           },
         );
         if (
-          resolveIdleCompaction(current, records.thread.providerInstanceId) !==
-            "beforeCacheExpires" ||
+          records.thread.providerInstanceId !== thread.providerInstanceId ||
           !resolveProjectProviderInstanceEnabled(
             current,
             records.thread.projectId,
@@ -99,12 +96,42 @@ export const make = Effect.gen(function* () {
           runId = latestRun.id;
           continue;
         }
+        const configured = current.providerInstances[thread.providerInstanceId];
+        if (configured && configured.driver !== records.providerThreads[0]?.driver) return;
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
         const window = idleCompactionWindow(records, nowMs);
         if (window?.runId !== runId) return;
-        if (nowMs < window.startMs) {
-          yield* Effect.sleep(Duration.millis(window.startMs - nowMs));
-          continue;
+        if (window.reason === "contextSize") {
+          const { providerThread } = window;
+          if (providerThread.providerSessionId === null) return;
+          const session = yield* sessions.get(providerThread.providerSessionId);
+          if (
+            Option.isNone(session) ||
+            session.value.instanceId !== thread.providerInstanceId ||
+            session.value.driver !== providerThread.driver ||
+            session.value.compactThread === undefined ||
+            (session.value.canCompactThread &&
+              !(yield* session.value.canCompactThread(providerThread)))
+          )
+            return;
+          // Native auto-compaction can finish after the last usage report.
+          const checked = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+            turnItemRunId: runId,
+            turnItemTypes: ["compaction"],
+            turnItemStatuses: ["completed"],
+          });
+          if (
+            checked.turnItems.length > 0 ||
+            checked.thread.activeProviderThreadId !== providerThread.id ||
+            checked.thread.providerInstanceId !== providerThread.providerInstanceId
+          )
+            return;
+        } else {
+          if (mode !== "beforeCacheExpires") return;
+          if (nowMs < window.startMs) {
+            yield* Effect.sleep(Duration.millis(window.startMs - nowMs));
+            continue;
+          }
         }
         yield* orchestrator.dispatch({
           type: "message.dispatch",
@@ -116,7 +143,7 @@ export const make = Effect.gen(function* () {
           attachments: [],
           createdBy: "agent",
           creationSource: "server",
-          idleCompaction: "beforeCacheExpires",
+          idleCompaction: window.reason,
           dispatchMode: { type: "start_immediately" },
         });
         return;
