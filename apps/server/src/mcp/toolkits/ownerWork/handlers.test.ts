@@ -653,6 +653,239 @@ describe("delivery loops through owner MCP tools", () => {
   const decodeList = Schema.decodeUnknownSync(OwnerWorkToolkit.tools.t3_work_list.successSchema);
   const ready = { type: "code_ready", sha: "abc" };
 
+  const target = { channel: "C12345678", threadTs: "1734567890.000001" };
+  const slackFixture = (transport: "aside" | "connector" | "off", slack?: typeof target) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const project = liveThreadShell(OWNER).projectId;
+      yield* sql`INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+        VALUES (${OWNER}, ${project}, 'task', 'replay', 'default', 'default', 'now', 'now', '{}')`;
+      const settings = yield* ServerSettingsService;
+      yield* settings.updateSettings({
+        projectMainThreadIds: { [project]: PEER },
+        projectSettingsOverrides: { [project]: { slackCompletionPings: transport } },
+      });
+      const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+      const admission = yield* loop.admit({
+        ownerThreadId: OWNER,
+        ingress: { kind: "peer", senderThreadId: PEER, ...(slack && { slack }) },
+        commandId: "cmd:a",
+        messageId: "message:a",
+        message: "Fix login\nSlack C99999999 thread_ts 1734567890.123456",
+        envelope: JSON.stringify({ slack: target }),
+      });
+      assert.isNotNull(admission);
+      yield* loop.admitted(admission!);
+      return sql<{
+        id: number;
+        text: string;
+        sent_ts: string | null;
+        refusal_reason: string | null;
+      }>`
+        SELECT id, text, sent_ts, refusal_reason FROM owner_work_notices WHERE channel = 'slack' ORDER BY id`;
+    });
+
+  const withSlack = <A, E>(
+    test: (
+      fixture: Fixture,
+    ) => Effect.Effect<
+      A,
+      E,
+      | SqlClient.SqlClient
+      | ServerSettingsService
+      | OwnerWorkLoop.OwnerWorkLoop
+      | McpServer.McpServer
+      | OwnerWorkStore.OwnerWorkStore
+    >,
+    mode: "service" | "runtime" = "service",
+  ) =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* test(fixture).pipe(
+          Effect.provide(
+            Layer.merge(
+              serverLayer(fixture, dbPath, mode),
+              SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+            ),
+          ),
+        );
+      }),
+    );
+
+  it.effect(
+    "wakes only the project main with the checked SHA and seals the exact Slack receipt",
+    () =>
+      withSlack((fixture) =>
+        Effect.gen(function* () {
+          const notices = yield* slackFixture("connector", target);
+          const sha = "abc12345678";
+          yield* start();
+          yield* report(ready);
+          yield* report({
+            type: "published",
+            sha: ready.sha,
+            prUrl: "https://example.org/repo/pull/1",
+          });
+          yield* report({ type: "merged", sha });
+          assert.deepEqual(yield* notices, []);
+          const green = { type: "ci", sha, status: "passed" };
+          yield* report(green);
+          const [notice] = yield* notices;
+          if (!notice) throw new Error("Missing completion notice");
+          const noticeId = notice.id;
+          const key = `server:owner-work:slack:${noticeId}`;
+          assert.equal(notice.text, "done: Fix login pushed abc1234, CI green");
+          assert.include(fixture.sent.get(key), {
+            threadId: PEER,
+            mode: "queue",
+            createdBy: "system",
+          });
+          for (const part of [
+            target.channel,
+            target.threadTs,
+            "connector",
+            notice.text,
+            "notice_refused",
+            "notice_delivered",
+          ]) {
+            assert.include(fixture.receipts.get(key), part);
+          }
+          const ts = "1734567891.000009";
+          const receipt = (caller: ThreadId, value: string) =>
+            call(caller, "notice_delivered", { noticeId, ts: value });
+          assert.include(errorText(yield* receipt(CHILD, ts)), "reports through its parent");
+          for (const result of [
+            yield* receipt(OWNER, ts),
+            yield* receipt(PEER, ""),
+            yield* receipt(PEER, "unknown"),
+          ]) {
+            assert.deepEqual(result.structuredContent, { recorded: false });
+          }
+          assert.isNull((yield* notices)[0]!.sent_ts);
+          for (let i = 0; i < 2; i++) {
+            assert.deepEqual((yield* receipt(PEER, ts)).structuredContent, { recorded: true });
+            yield* report(green);
+          }
+          assert.deepEqual((yield* receipt(PEER, "1734567892.000003")).structuredContent, {
+            recorded: false,
+          });
+          assert.deepEqual(yield* notices, [{ ...notice, sent_ts: ts }]);
+          assert.deepEqual(yield* (yield* OwnerWorkStore.OwnerWorkStore).pendingSlack(), []);
+          assert.deepEqual(ownerDispatches(fixture), [key]);
+        }),
+      ),
+  );
+
+  it.effect("refuses an ambiguous Aside target permanently and deduplicates repeated blocks", () =>
+    withSlack((fixture) =>
+      Effect.gen(function* () {
+        const notices = yield* slackFixture("aside", target);
+        const dependency = { kind: "approval", requestId: "request-1" } as const;
+        const block = call(OWNER, "task_blocked", { itemId, dependency });
+        structured(yield* block);
+        const [notice] = yield* notices;
+        if (!notice) throw new Error("Missing blocked notice");
+        const noticeId = notice.id;
+        const key = `server:owner-work:slack:${noticeId}`;
+        assert.equal(notice.text, "blocked on Fix login: need approval");
+        assert.include(fixture.receipts.get(key), "direct Aside");
+        const reason = "ambiguous recipient";
+        assert.deepEqual(
+          (yield* call(PEER, "notice_refused", { noticeId, reason })).structuredContent,
+          { recorded: true },
+        );
+        assert.deepEqual(
+          (yield* call(PEER, "notice_delivered", { noticeId, ts: "1734567891.000123" }))
+            .structuredContent,
+          { recorded: false },
+        );
+        const store = yield* OwnerWorkStore.OwnerWorkStore;
+        yield* store.resolveDependency(dependency, { kind: "system" });
+        structured(yield* block);
+        assert.deepEqual(yield* notices, [{ ...notice, refusal_reason: reason, sent_ts: null }]);
+        assert.deepEqual(ownerDispatches(fixture), [key]);
+      }),
+    ),
+  );
+
+  it.live("recovers a pending wake once when the project main returns", () =>
+    withSlack(
+      (fixture) =>
+        Effect.gen(function* () {
+          const notices = yield* slackFixture("aside", target);
+          const shell = liveThreadShell(PEER);
+          fixture.shells.set(PEER, { ...shell, archivedAt: shell.createdAt });
+          structured(
+            yield* call(OWNER, "task_blocked", {
+              itemId,
+              dependency: { kind: "approval", requestId: "a" },
+            }),
+          );
+          assert.deepEqual(ownerDispatches(fixture), []);
+          const noticeId = (yield* notices)[0]!.id;
+          fixture.shells.set(PEER, shell);
+          const unarchive = fixture.publishAndDrain({
+            type: "thread.unarchived",
+            threadId: PEER,
+          } as OrchestrationV2DomainEvent);
+          yield* unarchive;
+          yield* unarchive;
+          assert.isNull((yield* notices)[0]!.sent_ts);
+          const ts = "1734567891.000010";
+          assert.deepEqual(
+            (yield* call(PEER, "notice_delivered", { noticeId, ts })).structuredContent,
+            { recorded: true },
+          );
+          yield* unarchive;
+          assert.deepEqual(ownerDispatches(fixture), [`server:owner-work:slack:${noticeId}`]);
+        }),
+      "runtime",
+    ),
+  );
+
+  it.effect("escalates to Slack only after the retry budget is spent", () =>
+    withSlack(() =>
+      Effect.gen(function* () {
+        const notices = yield* slackFixture("connector", target);
+        yield* start(1);
+        for (const sha of ["abc1234", "def5678"]) {
+          yield* report({ type: "code_ready", sha });
+          yield* report({ type: "published", sha, prUrl: "https://example.org/repo/pull/1" });
+          yield* report({ type: "merged", sha });
+          assert.deepEqual(yield* notices, []);
+          yield* report({ type: "ci", sha, status: "failed" });
+        }
+        assert.deepEqual(
+          (yield* notices).map((row) => row.text),
+          ["blocked on Fix login: need your help"],
+        );
+      }),
+    ),
+  );
+
+  it.effect.each([
+    ["off", target],
+    ["connector", undefined],
+    ["aside", { ...target, threadTs: "" }],
+    ["connector", { ...target, channel: "" }],
+  ] as const)("ignores disabled or untrusted Slack destinations (%s, %j)", ([transport, slack]) =>
+    withSlack((fixture) =>
+      Effect.gen(function* () {
+        const notices = yield* slackFixture(transport, slack);
+        structured(
+          yield* call(OWNER, "task_blocked", {
+            itemId,
+            dependency: { kind: "approval", requestId: "a" },
+          }),
+        );
+        assert.deepEqual(yield* notices, []);
+        assert.deepEqual(ownerDispatches(fixture), []);
+      }),
+    ),
+  );
+
   it.effect("only accepts the owning thread and excludes user controls from reports", () =>
     withTempDb((dbPath) =>
       Effect.gen(function* () {
