@@ -2541,6 +2541,9 @@ describe("OrchestratorMcpService provider resolution", () => {
     { role: "implementation", configured: false, explicit: false },
     { role: "test", configured: false, explicit: false },
     { role: "research", configured: false, explicit: false },
+    { role: "message-writing", configured: false, explicit: false },
+    { role: "message-writing", configured: true, explicit: false },
+    { role: "message-writing", configured: true, explicit: true },
     { role: "review", configured: false, explicit: false },
     { role: "review", configured: true, explicit: false },
     { role: "review", configured: true, explicit: true },
@@ -2549,7 +2552,10 @@ describe("OrchestratorMcpService provider resolution", () => {
     ({ role, configured, explicit }) =>
       Effect.gen(function* () {
         const claude = ProviderInstanceId.make("claudeAgent");
-        const expected = explicit || (!configured && role === "review") ? claude : codexInstanceId;
+        const expected =
+          explicit || (!configured && (role === "review" || role === "message-writing"))
+            ? claude
+            : codexInstanceId;
         const standard = [{ id: "serviceTier", value: "default" }];
         const selection = { instanceId: codexInstanceId, model: "gpt-6.2-sol", options: standard };
         const task = {
@@ -2564,7 +2570,9 @@ describe("OrchestratorMcpService provider resolution", () => {
               ? selection.model
               : role === "review"
                 ? "claude-opus-5-5"
-                : "gpt-6.3-astra",
+                : role === "message-writing"
+                  ? "claude-sonnet-5-5"
+                  : "gpt-6.3-astra",
           status: "running",
           result: null,
         };
@@ -2575,6 +2583,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           ServerSettings.layerTest({
             globalMainThreadId: parentThreadId,
             ...(configured ? { reviewerModel: selection } : {}),
+            ...(configured ? { messageWriterModel: selection } : {}),
           }),
           providerRegistryLayer(
             [codexInstanceId, claude].map((instanceId) =>
@@ -2626,7 +2635,15 @@ describe("OrchestratorMcpService provider resolution", () => {
             instanceId: expected,
             model: task.model,
             ...(configured && !explicit ? { options: standard } : {}),
-            ...(role !== "review"
+            ...(role === "message-writing" && !explicit && !configured
+              ? {
+                  options: [
+                    { id: "effort", value: "low" },
+                    { id: "fastMode", value: false },
+                  ],
+                }
+              : {}),
+            ...(role !== "review" && role !== "message-writing"
               ? {
                   options: [
                     { id: "reasoningEffort", value: role === "research" ? "medium" : "low" },

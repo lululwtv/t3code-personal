@@ -275,6 +275,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
         ["coderModel", gt`Coding and tests`],
         ["reviewerModel", gt`Code review`],
         ["tracerModel", gt`Tracing and investigation`],
+        ["messageWriterModel", gt`Message writing`],
       ] as const
     ).map(([key, title]) => {
       const value = settings[key];

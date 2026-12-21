@@ -3177,7 +3177,9 @@ const make = Effect.gen(function* () {
             ? settings.reviewerModel
             : input.role === "research"
               ? settings.tracerModel
-              : undefined;
+              : input.role === "message-writing"
+                ? settings.messageWriterModel
+                : undefined;
       const title = firstLineTitle(input.title);
       const environmentId =
         input.target === undefined

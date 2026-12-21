@@ -160,6 +160,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         orchestratorModel: { ...defaults.orchestratorModel, model: "other" },
         reviewerModel: { ...defaults.reviewerModel, model: "other" },
         tracerModel: { ...defaults.tracerModel, model: "other" },
+        messageWriterModel: { ...defaults.messageWriterModel, model: "custom-writer" },
         overnightSchedule: { ...defaults.overnightSchedule, minutes: 120 },
       };
       yield* service.updateSettings(yield* decodeServerSettingsPatch(patch));
