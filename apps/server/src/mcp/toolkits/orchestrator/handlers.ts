@@ -162,11 +162,14 @@ const handlers = {
       return yield* service.listThreads(scope, input);
     }),
   ),
-  t3_thread_read: McpToolAccess.readsHistory((input) =>
+  t3_thread_read: McpToolAccess.readsHistory(({ full, ...input }) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.readThread(scope, input);
+      return yield* service.readThread(
+        scope,
+        full ? { limit: 100, maxCharsPerItem: 20_000, ...input } : { ...input, compact: true },
+      );
     }),
   ),
   t3_thread_update: McpToolAccess.writesThreads(

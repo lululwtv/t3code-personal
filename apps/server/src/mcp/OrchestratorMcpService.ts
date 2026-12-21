@@ -180,7 +180,7 @@ const DEFAULT_THREAD_READ_LIMIT = 10;
 const DEFAULT_THREAD_RUN_LIMIT = 10;
 const DEFAULT_THREAD_ITEM_MAX_CHARS = 500;
 const THREAD_READ_TRUNCATED_NOTE =
-  "Some items are cut off (`textTruncated`). For the rest, raise `maxCharsPerItem`, or read again with that `itemId` and `textOffset=nextTextOffset`.";
+  "For textTruncated items, use itemId with textOffset=nextTextOffset or raise maxCharsPerItem.";
 const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 // Claude Code saves MCP results over ~25k tokens to a file instead of showing them. Bytes, not
 // chars: CJK text runs near one token per char, which a char budget lets through at 30k tokens.
@@ -258,7 +258,7 @@ export interface OrchestratorMcpServiceShape {
   ) => Effect.Effect<OrchestratorMcpThreadListResult, OrchestratorMcpFailure>;
   readonly readThread: (
     scope: McpInvocationScope,
-    input: OrchestratorMcpThreadReadInput,
+    input: OrchestratorMcpThreadReadInput & { readonly compact?: boolean },
   ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
   readonly sendToThread: (
     scope: McpInvocationScope,
@@ -1134,7 +1134,7 @@ function threadDetail(
   itemCount: number,
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
-  firstPage: boolean,
+  includePullRequests: boolean,
 ): OrchestratorMcpThreadDetail {
   return {
     threadId: projection.thread.id,
@@ -1151,7 +1151,7 @@ function threadDetail(
     runtimeMode: projection.thread.runtimeMode,
     interactionMode: projection.thread.interactionMode,
     linkedPullRequest: projection.thread.linkedPullRequest ?? null,
-    ...threadPullRequests(projection.thread.pullRequests, firstPage),
+    ...threadPullRequests(projection.thread.pullRequests, includePullRequests),
     titleRegeneration:
       projection.thread.titleRegeneration === undefined ||
       projection.thread.titleRegeneration === null
@@ -3943,7 +3943,7 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadListResult;
     }),
     readThread: Effect.fn("OrchestratorMcpService.readThread")(function* (scope, input) {
-      const runLimit = input.runLimit ?? DEFAULT_THREAD_RUN_LIMIT;
+      const runLimit = input.runLimit ?? (input.compact ? 1 : DEFAULT_THREAD_RUN_LIMIT);
       const { parent, target, shell, runCount } = yield* loadReadableThread(
         scope,
         input.threadId,
@@ -3981,17 +3981,45 @@ const make = Effect.gen(function* () {
         { concurrency: 1 },
       );
       const messagesByThreadId = new Map(sourceMessages);
-      const thread = threadDetail(
-        scope,
-        target,
-        runCount,
-        timeline.totalItems,
-        shell,
-        yield* Clock.currentTimeMillis,
+      const firstPage =
         input.afterPosition === undefined &&
-          input.itemId === undefined &&
-          (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems),
-      );
+        input.itemId === undefined &&
+        (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
+      // The messages view excludes question items, even while a question blocks the run.
+      const questions = firstPage
+        ? target.runtimeRequests
+            .filter((request) => request.kind === "user_input" && request.status === "pending")
+            .slice(0, 5)
+        : [];
+      let pendingQuestions: OrchestratorMcpThreadDetail["pendingQuestions"];
+      if (questions.length > 0) {
+        const { turnItems } = yield* threadManagement
+          .getThreadRecords(shell.id, ["turnItems"], {
+            turnItemNodeIds: questions.map((request) => request.nodeId),
+            turnItemRequestIds: questions.map((request) => request.id),
+            turnItemTypes: ["user_input_request"],
+          })
+          .pipe(Effect.mapError(threadManagementFailure));
+        pendingQuestions = turnItems.flatMap((item) => {
+          if (item.type !== "user_input_request") return [];
+          const text = withoutWebhookUrlToken(item.questions.map((q) => q.question).join("\n"));
+          const end = textPageEnd(text, 0, DEFAULT_THREAD_ITEM_MAX_CHARS);
+          const preview = text.length > end ? text.slice(0, end) + "…" : text;
+          return [{ requestId: item.requestId, preview }];
+        });
+      }
+      const thread = {
+        ...threadDetail(
+          scope,
+          target,
+          runCount,
+          timeline.totalItems,
+          shell,
+          yield* Clock.currentTimeMillis,
+          firstPage && !input.compact,
+        ),
+        ...(pendingQuestions === undefined ? {} : { pendingQuestions }),
+      };
       const recentRuns = target.runs
         .toSorted((left, right) => right.ordinal - left.ordinal)
         .slice(0, runLimit)
