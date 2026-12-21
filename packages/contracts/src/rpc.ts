@@ -445,7 +445,14 @@ import {
   ProviderConsumeResetCreditInput,
   ProviderConsumeResetCreditResult,
 } from "./providerUsageLimits.ts";
-import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
+import {
+  ThreadUsageInput,
+  ThreadUsageTotals,
+  UsagePricing,
+  UsageReadError,
+  UsageSummary,
+  UsageSummaryInput,
+} from "./usage.ts";
 import {
   StorageCleanupReport,
   DatabaseReclaimError,
@@ -691,6 +698,7 @@ export const WS_METHODS = {
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
+  serverGetThreadUsage: "server.getThreadUsage",
   serverRefreshUsageRates: "server.refreshUsageRates",
 
   workflowsSubscribe: "workflows.subscribe",
@@ -943,6 +951,7 @@ const WsOwnerQueueControlRpc = Rpc.make(WS_METHODS.ownerQueueControl, {
   error: Schema.Union([OwnerQueueError, EnvironmentAuthorizationError]),
 });
 
+/** @public */
 export const WsOrchestratorMemorySubscribeRpc = Rpc.make("orchestratorMemory.subscribe", {
   payload: OrchestratorMemorySubscribeInput,
   success: OrchestratorMemoryEvent,
@@ -950,6 +959,7 @@ export const WsOrchestratorMemorySubscribeRpc = Rpc.make("orchestratorMemory.sub
   stream: true,
 });
 
+/** @public */
 export const WsOrchestratorMemoryControlRpc = Rpc.make("orchestratorMemory.control", {
   payload: OrchestratorMemoryControlInput,
   success: OrchestratorMemoryEntry,
@@ -1476,6 +1486,12 @@ const WsServerPrepareTriageRpc = Rpc.make(WS_METHODS.serverPrepareTriage, {
 const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
   payload: UsageSummaryInput,
   success: UsageSummary,
+  error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
+});
+
+const WsServerGetThreadUsageRpc = Rpc.make(WS_METHODS.serverGetThreadUsage, {
+  payload: ThreadUsageInput,
+  success: Schema.Array(ThreadUsageTotals),
   error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
 });
 
@@ -2949,6 +2965,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
+  WsServerGetThreadUsageRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,

@@ -436,7 +436,7 @@ describe("OwnerWork transitions", () => {
     assert.strictEqual(status(b.state, "a"), "active");
   });
 
-  it("completes read-only work only when the run's settled answer carries the evidence", () => {
+  it("completes read-only work when the claiming run completes, even if its answer omits the evidence", () => {
     const b = ok(
       recordRequest(delivered(ok(recordRequest(empty, request("a"))).state), request("b")),
     );
@@ -469,12 +469,12 @@ describe("OwnerWork transitions", () => {
         }),
       ).duplicate,
     );
-    // An answer without the claim drops it; the item continues instead of completing.
+    // An interrupted or failed run settles no answer: the claim drops and the item continues.
     const dropped = ok(
       responseSettled(pending.state, {
         actor: system,
         runId: "run:owner",
-        finalAnswer: "Still checking.",
+        finalAnswer: null,
       }),
     );
     assert.strictEqual(status(dropped.state, "a"), "active");
@@ -483,7 +483,7 @@ describe("OwnerWork transitions", () => {
       responseSettled(pending.state, {
         actor: system,
         runId: "run:owner",
-        finalAnswer: "Reviewed.\naudit shows 0 open findings\n",
+        finalAnswer: "Diagnosis closed.",
       }),
     );
     assert.strictEqual(done.next?.itemId, id("b"));

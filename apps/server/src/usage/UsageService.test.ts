@@ -19,6 +19,8 @@ import {
   type ProviderInstanceConfig,
   ProviderInstanceId,
   SecretProviderId,
+  ThreadUsageInput,
+  ThreadUsageTotals,
   UsageDay,
   type UsageSource,
   type UsageSummary,
@@ -480,6 +482,117 @@ describe("Codex usage history", () => {
 });
 
 describe("UsageService", () => {
+  it.effect("sums thread usage once per completed turn and exposes gaps without context totals", () =>
+    Effect.gen(function* () {
+      const { home, settings } = yield* setup;
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const service = yield* UsageService.make;
+        const threads = ["mixed", "zero", "empty", "deleted", "other"];
+        yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert(
+          threads.map((id) => ({
+            thread_id: id,
+            project_id: "project",
+            title: id,
+            default_provider: "codex",
+            runtime_mode: "full-access",
+            interaction_mode: "default",
+            created_at: "2026-08-01T10:00:00Z",
+            updated_at: "2026-08-01T10:00:00Z",
+            deleted_at: id === "deleted" ? "2026-08-01T10:00:00Z" : null,
+            payload_json: "{}",
+          })),
+        )}`;
+        const main = { usageScope: "main_agent", hasSubagents: false };
+        const complete = {
+          ...main,
+          usageStatus: "complete",
+          hasSubagents: true,
+          inputTokens: 100,
+          cachedInputTokens: 60,
+          cacheCreationTokens: 10,
+          outputTokens: 30,
+          reasoningTokens: 20,
+          otherUsage: { inputTokens: 500, outputTokens: 500 },
+        };
+        const turn = (id: string, ordinal: number, usage?: unknown, status = "completed") => ({
+          provider_turn_id: `${id}-${ordinal}`,
+          thread_id: id,
+          provider_thread_id: id,
+          node_id: id,
+          ordinal,
+          status,
+          payload_json: encodeUnknownJsonString({
+            tokenUsage: { usedTokens: 9999, inputTokens: 9999 },
+            turnTokenUsage: usage,
+          }),
+        });
+        yield* sql`INSERT INTO orchestration_v2_projection_provider_turns ${sql.insert([
+          turn("mixed", 1, complete),
+          turn("mixed", 2, { ...main, usageStatus: "partial", outputTokens: 4 }),
+          turn("mixed", 3),
+          turn("mixed", 4, { ...complete, usageStatus: "unavailable" }),
+          turn("mixed", 5, complete, "running"),
+          turn("mixed", 6, complete, "failed"),
+          turn("mixed", 7, { ...complete, localCommand: true }),
+          turn("empty", 1, { ...complete, localCommand: true }),
+          turn("zero", 1, {
+            ...main,
+            usageStatus: "complete",
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedInputTokens: 0,
+          }),
+          turn("deleted", 1, complete),
+          turn("other", 1, complete),
+        ])}`;
+        const input = Schema.decodeUnknownSync(ThreadUsageInput)({
+          threadIds: ["mixed", "mixed", "empty", "zero", "deleted", "missing"],
+        });
+        const rows = yield* service.readThreadUsage(input);
+        assert.isTrue(Schema.is(Schema.Array(ThreadUsageTotals))(rows));
+        assert.deepStrictEqual(rows, [
+          {
+            threadId: "empty",
+            completedTurns: 0,
+            completeTurns: 0,
+            partialTurns: 0,
+            inputTurns: 0,
+            outputTurns: 0,
+            cachedInputTurns: 0,
+            inputTokens: null,
+            cachedInputTokens: null,
+            outputTokens: null,
+          },
+          {
+            threadId: "mixed",
+            completedTurns: 4,
+            completeTurns: 1,
+            partialTurns: 1,
+            inputTurns: 1,
+            outputTurns: 2,
+            cachedInputTurns: 1,
+            inputTokens: 100,
+            cachedInputTokens: 60,
+            outputTokens: 34,
+          },
+          {
+            threadId: "zero",
+            completedTurns: 1,
+            completeTurns: 1,
+            partialTurns: 0,
+            inputTurns: 1,
+            outputTurns: 1,
+            cachedInputTurns: 1,
+            inputTokens: 0,
+            cachedInputTokens: 0,
+            outputTokens: 0,
+          },
+        ]);
+      }).pipe(Effect.provide(layerService({ prefix: "thread-usage", home, settings })));
+    }),
+  );
+
   it.effect("counts compressed Codex rollouts across refresh, rewrites, and cache restarts", () =>
     Effect.gen(function* () {
       const { home, settings } = yield* setup;

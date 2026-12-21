@@ -473,7 +473,6 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         const coverage = handoffCoverage({
           threadId: input.sourceThreadId,
           coveredRunOrdinals: input.coveredRunOrdinals,
-          items: input.deltaItems,
         });
         const selected = selectHistory({
           messages: input.deltaItems.flatMap((item) => {

@@ -11,6 +11,7 @@ import {
   EnvironmentId,
   MessageId,
   OrchestratorMcpFailure,
+  RUN_STOPPED_BY_USER_REASON,
   type OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
@@ -93,7 +94,7 @@ const scopeOf = (threadId: ThreadId): Invocation.McpInvocationScope => ({
 /** A disposable T3 fixture: thread shells, a receipt-deduped delivery log and a domain event bus. */
 const makeFixture = Effect.gen(function* () {
   const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
-    [OWNER, liveThreadShell(OWNER)],
+    [OWNER, { ...liveThreadShell(OWNER), latestRunCompletedAt: DateTime.makeUnsafe(0) }],
     [PEER, liveThreadShell(PEER)],
     [
       CHILD,
@@ -104,6 +105,8 @@ const makeFixture = Effect.gen(function* () {
     ],
   ]);
   const receipts = new Map<string, string>();
+  /** Commands the orchestrator rejected; like a receipt, a rejection replays for the same ID. */
+  const rejected = new Set<string>();
   /** Exact inputs that reached thread management, keyed by command ID. */
   const sent = new Map<string, unknown>();
   /** Model turns started: one per newly applied command. */
@@ -127,8 +130,11 @@ const makeFixture = Effect.gen(function* () {
     origins: Map<string, string>;
     /** Delegate tasks on the owner, as projections report them. */
     subagents: Array<{ readonly id: string; readonly status: string }>;
+    /** The stop request recorded on a thread's latest run, by thread. */
+    interrupts: Map<ThreadId, string>;
   } = {
     subagents: [],
+    interrupts: new Map(),
     message: null,
     override: null,
     origins: new Map(),
@@ -172,6 +178,13 @@ const makeFixture = Effect.gen(function* () {
     dispatch: (command) =>
       Effect.suspend(() => {
         if (failing.value) return Effect.die("fixture dispatch failure");
+        if (
+          command.type === "thread.mark-unread" &&
+          (rejected.has(command.commandId) || !shells.get(command.threadId)?.latestRunCompletedAt)
+        ) {
+          rejected.add(command.commandId);
+          return Effect.die(`Thread ${command.threadId} has no completed run to mark unread.`);
+        }
         accepted.push(command.commandId);
         if (!receipts.has(command.commandId)) {
           if ("messageId" in command && command.threadId === OWNER)
@@ -274,6 +287,16 @@ const makeFixture = Effect.gen(function* () {
               text: live.finalAnswer,
               messageId: "message:answer",
             },
+            ...(live.interrupts.has(threadId)
+              ? [
+                  {
+                    type: "run_interrupt_request",
+                    threadId,
+                    runId: "run:interrupted",
+                    message: live.interrupts.get(threadId),
+                  },
+                ]
+              : []),
           ],
         } as never;
       }),
@@ -434,19 +457,13 @@ const call = (caller: ThreadId, name: string, args: Record<string, unknown> = {}
     Effect.provideService(McpSchema.McpServerClient, client),
   );
 
-const structured = (result: McpSchema.CallToolResult) => {
+type WorkList = typeof OwnerWorkToolkit.tools.t3_work_list.successSchema.Type;
+
+const structured = <A = typeof OwnerWorkToolkit.tools.task_completed.successSchema.Type>(
+  result: McpSchema.CallToolResult,
+) => {
   assert.isNotTrue(result.isError, JSON.stringify(result));
-  return result.structuredContent as {
-    readonly duplicate: boolean;
-    readonly started: string | null;
-    readonly open: ReadonlyArray<{
-      readonly id: string;
-      readonly status: string;
-      readonly title: string;
-      readonly nextStep: string;
-      readonly waitsOn: string | null;
-    }>;
-  };
+  return result.structuredContent as A;
 };
 const errorText = (result: McpSchema.CallToolResult) => {
   assert.isTrue(result.isError);
@@ -750,7 +767,7 @@ describe("owner work through MCP ingress and dispatch", () => {
             });
           assert.isTrue((yield* block()).isError);
           fixture.permissions.set("grant-a", { kind: "permission", status: "pending" });
-          assert.strictEqual(structured(yield* block()).open[0]?.waitsOn, "access:grant-a");
+          assert.strictEqual(structured(yield* block()).changed.waitsOn, "access:grant-a");
           const grant = (threadId: ThreadId, id: string, decision: string) =>
             PubSub.publish(fixture.events, {
               type: "runtime-request.updated",
@@ -891,7 +908,7 @@ describe("owner work through MCP ingress and dispatch", () => {
       ),
   );
 
-  it.live.each(["active", "archived", "deleted", "missing"] as const)(
+  it.live.each(["running", "completed", "archived", "deleted", "missing"] as const)(
     "recovers a pending escalation and flags its assigning thread, or the owner when it is gone (%s)",
     (assigner) =>
       withTempDb((dbPath) =>
@@ -905,11 +922,21 @@ describe("owner work through MCP ingress and dispatch", () => {
           }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
           const live = fixture.shells.get(PEER)!;
           const gone = DateTime.makeUnsafe("2026-12-11T00:00:00.000Z");
+          const ranOnce = { ...live, activeRunId: null, latestRunCompletedAt: gone };
+          if (assigner === "completed") fixture.shells.set(PEER, ranOnce);
           if (assigner === "archived") fixture.shells.set(PEER, { ...live, archivedAt: gone });
           if (assigner === "deleted") fixture.shells.set(PEER, { ...live, deletedAt: gone });
           if (assigner === "missing") fixture.shells.delete(PEER);
           // Restart: recovery delivers the escalation exactly once and settles it.
           yield* Effect.gen(function* () {
+            if (assigner === "running") {
+              // The assigning thread is still in its first run: nothing can mark it unread yet,
+              // so the escalation waits for that run's end instead of being rejected.
+              yield* settle;
+              assert.lengthOf(yield* (yield* OwnerWorkStore.OwnerWorkStore).pendingDispatches(), 1);
+              fixture.shells.set(PEER, ranOnce);
+              yield* fixture.finish(PEER, "message:assigner");
+            }
             // Five deliveries were already sent; the escalation is the sixth.
             yield* awaitSent(6);
             assert.deepStrictEqual(
@@ -923,8 +950,46 @@ describe("owner work through MCP ingress and dispatch", () => {
           );
           assert.deepStrictEqual(
             flagged.map((command) => [command.type, command.threadId]),
-            [["thread.mark-unread", assigner === "active" ? PEER : OWNER]],
+            [["thread.mark-unread", ["running", "completed"].includes(assigner) ? PEER : OWNER]],
           );
+        }),
+      ),
+  );
+
+  it.live.each(["agent", "user"] as const)(
+    "wakes an assigner whose turn was interrupted once its owner completes, unless the user stopped it (%s)",
+    (stopper) =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          yield* Effect.gen(function* () {
+            yield* send("a", "Check CI");
+            structured(
+              yield* call(OWNER, "task_completed", {
+                itemId: item("a"),
+                evidence: "CI green at abc",
+              }),
+            );
+            fixture.shells.set(PEER, {
+              ...liveThreadShell(PEER, { activeRunId: null }),
+              status: "interrupted",
+              latestRunId: RunId.make("run:interrupted"),
+            });
+            fixture.live.interrupts.set(
+              PEER,
+              stopper === "user" ? RUN_STOPPED_BY_USER_REASON : "Interrupted by the harness",
+            );
+            yield* fixture.finish(OWNER, "message:a");
+            yield* settle;
+            const wake = `server:owner-work:${item("a")}#1@completed`;
+            assert.deepStrictEqual(
+              fixture.turns.filter((id) => id === wake),
+              stopper === "agent" ? [wake] : [],
+            );
+            if (stopper === "agent") {
+              assert.strictEqual((fixture.sent.get(wake) as { threadId: string }).threadId, PEER);
+            }
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
         }),
       ),
   );
@@ -1044,7 +1109,7 @@ describe("owner work through MCP ingress and dispatch", () => {
               message: "x",
               clientRequestId: "s",
             });
-            const listed = structured(yield* call(OWNER, "t3_work_list"));
+            const listed = structured<WorkList>(yield* call(OWNER, "t3_work_list"));
             assert.deepStrictEqual(
               listed.open.map((entry) => entry.id),
               [item("a"), item("b")],
@@ -1073,7 +1138,24 @@ describe("owner work through MCP ingress and dispatch", () => {
                 evidence: "CI green at abc",
               }),
             );
-            assert.strictEqual(done.started, item("b"));
+            assert.deepStrictEqual(done, {
+              changed: {
+                id: item("a"),
+                seq: 1,
+                title: "Fix flaky login test",
+                status: "completed",
+                waitsOn: null,
+              },
+              started: {
+                id: item("b"),
+                seq: 2,
+                title: "Add audit log",
+                status: "active",
+                waitsOn: null,
+              },
+              duplicate: false,
+              counts: { open: 1, blocked: 0, queued: 0 },
+            });
             // A reported mid-turn: B is reserved but not dispatched while A's run is still live.
             yield* settle;
             assert.isFalse(fixture.accepted.includes("command:b"));
@@ -1106,7 +1188,7 @@ describe("owner work through MCP ingress and dispatch", () => {
                 evidence: "CI green at abc",
               }),
             );
-            assert.isTrue(replay.duplicate);
+            assert.deepStrictEqual(replay, { ...done, duplicate: true, started: null });
             assert.deepStrictEqual(ownerDispatches(fixture), []);
             assert.strictEqual(fixture.accepted.filter((id) => id === "command:b").length, 1);
           }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
@@ -1118,11 +1200,11 @@ describe("owner work through MCP ingress and dispatch", () => {
     withTempDb((dbPath) =>
       Effect.gen(function* () {
         const fixture = yield* makeFixture;
-        const runEnded = (runId: string) =>
+        const runEnded = (runId: string, status = "completed") =>
           PubSub.publish(fixture.events, {
             type: "run.updated",
             threadId: OWNER,
-            payload: { id: runId, threadId: OWNER, status: "completed" },
+            payload: { id: runId, threadId: OWNER, status },
           } as unknown as OrchestrationV2DomainEvent);
         yield* Effect.gen(function* () {
           yield* send("a", "Audit the release notes");
@@ -1160,10 +1242,10 @@ describe("owner work through MCP ingress and dispatch", () => {
             }),
           );
           assert.isNull(pending.started);
+          assert.strictEqual(pending.changed.status, "active");
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
-          // The answer omits the claim: dropped, and A continues rather than completing.
-          fixture.live.finalAnswer = "I reviewed some of it.";
-          yield* runEnded("run:message:a");
+          // The claiming run is interrupted: dropped, and A continues rather than completing.
+          yield* runEnded("run:message:a", "interrupted");
           yield* settle;
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
           assert.isFalse(fixture.accepted.includes("command:b"));
@@ -1176,7 +1258,8 @@ describe("owner work through MCP ingress and dispatch", () => {
               readOnly: true,
             }),
           );
-          fixture.live.finalAnswer = "Done.\nrelease notes match the changelog";
+          // A completed run closes the accepted claim even when its answer omits the evidence.
+          fixture.live.finalAnswer = "Diagnosis closed.";
           yield* runEnded("run:message:later");
           yield* settle;
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "completed");
@@ -1243,7 +1326,7 @@ describe("owner work through MCP ingress and dispatch", () => {
             const done = structured(
               yield* call(OWNER, "task_completed", { itemId: item("a"), evidence: "CI green" }),
             );
-            assert.strictEqual(done.started, item("b"));
+            assert.strictEqual(done.started?.id, item("b"));
             // The dispatch failed: B is reserved, not lost, and its turn never reached the owner.
             assert.isFalse(fixture.accepted.includes("command:b"));
             const store = yield* OwnerWorkStore.OwnerWorkStore;
@@ -1438,7 +1521,18 @@ describe("owner work through MCP ingress and dispatch", () => {
             }),
           );
           // A hold never advances: B waits until A completes.
-          assert.isNull(blocked.started);
+          assert.deepStrictEqual(blocked, {
+            changed: {
+              id: item("a"),
+              seq: 1,
+              title: "Task A",
+              status: "blocked",
+              waitsOn: "task:task-1",
+            },
+            started: null,
+            duplicate: false,
+            counts: { open: 2, blocked: 1, queued: 1 },
+          });
           assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
           assert.include(
             errorText(
@@ -1650,16 +1744,13 @@ describe("owner work through MCP ingress and dispatch", () => {
                 dependency: { kind: "pull_request_merge", url },
               }),
             );
-            assert.deepStrictEqual(
-              result.open.find((entry) => entry.id === next),
-              {
-                id: next,
-                title: "PR2",
-                nextStep: "Start PR2 after PR1 merges",
-                status: "blocked",
-                waitsOn: `pr-merge:${url}`,
-              },
-            );
+            assert.deepStrictEqual(result.changed, {
+              id: next,
+              seq: 1,
+              title: "PR2",
+              status: "blocked",
+              waitsOn: `pr-merge:${url}`,
+            });
             assert.isNull(result.started);
             yield* send("unrelated", "Run an independent check");
             assert.strictEqual(yield* statusOf(OWNER, item("unrelated")), "active");
@@ -2044,16 +2135,23 @@ describe("owner work through MCP ingress and dispatch", () => {
           yield* send("b", "Secret plan for B");
           yield* settle;
           // A later queued item's title and body are not readable by A's turn.
-          const listed = structured(yield* call(OWNER, "t3_work_list"))
-            .open as unknown as ReadonlyArray<{
-            readonly id: string;
-            readonly title: string;
-            readonly nextStep: string;
-          }>;
-          const queued = listed.find((entry) => entry.id === item("b"))!;
-          assert.strictEqual(queued.title, QUEUED_TITLE);
-          assert.strictEqual(queued.nextStep, "");
-          assert.notInclude(JSON.stringify(listed), "Secret plan");
+          const active = { id: item("a"), title: "Task A", status: "active", waitsOn: null };
+          const queued = { id: item("b"), title: QUEUED_TITLE, status: "ready", waitsOn: null };
+          assert.deepStrictEqual(structured<WorkList>(yield* call(OWNER, "t3_work_list")), {
+            open: [
+              { ...active, nextStep: "Task A" },
+              { ...queued, nextStep: "" },
+            ],
+          });
+          assert.deepStrictEqual(
+            structured<WorkList>(yield* call(OWNER, "t3_work_list", { compact: true })),
+            {
+              open: [
+                { ...active, seq: 1 },
+                { ...queued, seq: 2 },
+              ],
+            },
+          );
 
           // The user cancels B before delivery; a replay of the same send stays held.
           yield* loop.control({ ownerThreadId: OWNER, ref: item("b"), action: "cancel" });

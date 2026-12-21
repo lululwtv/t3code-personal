@@ -104,6 +104,34 @@ it("requires operate permission for tool updates even alongside a read-only chec
 });
 
 describe("RPC scope middleware", () => {
+  it.effect("requires both diagnostics and orchestration read access for thread usage", () =>
+    Effect.gen(function* () {
+      const method = WS_METHODS.serverGetThreadUsage;
+      const usageGroup = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+        ),
+      );
+      const input = { threadIds: [ThreadId.make("thread")] };
+      const handlers = usageGroup.toLayerHandler(method, () => Effect.succeed([]));
+      const scopes = [AuthDiagnosticsReadScope, AuthOrchestrationReadScope] as const;
+      for (const missing of scopes) {
+        const client = yield* RpcTest.makeClient(usageGroup).pipe(
+          Effect.provide(
+            Layer.merge(handlers, RpcAuthorization.layer(scopes.filter((scope) => scope !== missing))),
+          ),
+        );
+        expect(yield* client[method](input).pipe(Effect.flip)).toMatchObject({
+          requiredPermission: missing,
+        });
+      }
+      const reader = yield* RpcTest.makeClient(usageGroup).pipe(
+        Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(scopes))),
+      );
+      expect(yield* reader[method](input)).toEqual([]);
+    }),
+  );
+
   const tested = [WS_METHODS.serverProbe, WS_METHODS.serverRetryResourceTelemetry] as const;
   const group = WsRpcGroup.omit(
     ...[...WsRpcGroup.requests.keys()].filter(
