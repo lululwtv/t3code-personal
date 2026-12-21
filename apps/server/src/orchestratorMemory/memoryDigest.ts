@@ -55,9 +55,14 @@ export const memoryDigest = (entries: readonly Entry[], now: number, timeZone?: 
       return `${label} ${date}: ${clip(subject, 78)}${ref ? " · " + ref : ""}`;
     }
     const kind = entry.kind === "fact" || entry.kind === "decision" ? ` ${entry.kind}` : "";
-    const reason = entry.statusReason
-      ? ` (${clip(entry.statusReason, entry.dueAt ? 26 : 56)})`
-      : "";
+    const steer = `steered to #${entry.steeredToSeq} on `;
+    const statusReason =
+      entry.steeredAt &&
+      entry.steeredToSeq &&
+      entry.statusReason === steer + entry.steeredAt.slice(0, 10)
+        ? steer + day.format(Date.parse(entry.steeredAt))
+        : entry.statusReason;
+    const reason = statusReason ? ` (${clip(statusReason, entry.dueAt ? 26 : 56)})` : "";
     const prefix = `${label}${kind}${reason}: `;
     const target = entry.recipient ? ` → ${clip(entry.recipient, 22)}` : "";
     const date = entry.dueAt

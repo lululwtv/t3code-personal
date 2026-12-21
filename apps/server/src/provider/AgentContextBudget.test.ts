@@ -179,6 +179,12 @@ it("orders deadlines before newest requests and keeps reasons, conditions and lo
     "#5 done 22 Dec: send deck · abc1234",
     "#6 requested decision: keep the pilot",
   ]);
+  const steered = memory(8, {
+    steeredAt: stamp,
+    steeredToSeq: 9,
+    statusReason: "steered to #9 on 2026-12-21",
+  });
+  expect(memoryDigest([steered], now, "Asia/Singapore")).toContain("steered to #9 on 22 Dec");
 });
 
 it("limits each group and excludes dismissed, future and older resolutions", () => {
