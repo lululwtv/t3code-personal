@@ -678,6 +678,7 @@ function makeCodexReplayTurn(input: {
 function codexReplayPreamble(input: {
   readonly nativeThreadId: string;
   readonly nativeTurnId: string;
+  readonly userAgent?: string;
   readonly prompt: string;
   readonly sentPrompt?: string;
   readonly effort?: string;
@@ -712,7 +713,7 @@ function codexReplayPreamble(input: {
       frame: {
         id: 1,
         result: {
-          userAgent: "T3 Code/0.156.1",
+          userAgent: input.userAgent ?? "T3 Code/0.156.1",
           codexHome: "/tmp/codex-home",
           platformFamily: "unix",
           platformOs: "macos",
@@ -4211,6 +4212,117 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect("omits unchanged owner work on resume and restores it after compaction or reset", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "owner-work";
+      const turns = [
+        { text: "next: build", send: true },
+        { text: "next: build", send: false, resume: true },
+        { text: "next: verify", send: true, compact: true },
+        { text: "next: verify", send: true },
+        { text: "next: verify", send: false },
+        { text: "next: verify", send: true, fresh: true },
+        { text: "next: publish", send: true, interrupted: true },
+        { text: "next: publish", send: true },
+      ];
+      const prompt = "work";
+      const entries = codexReplayPreamble({
+        nativeThreadId,
+        nativeTurnId: "first",
+        prompt,
+        userAgent: "T3 Code/0.171.0",
+      }).slice(0, 5);
+      for (const [i, turn] of turns.entries()) {
+        const id = i + 3;
+        const turnId = `owner-turn-${i}`;
+        const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId,
+          codexInput: turn.resume ? [] : [{ type: "text", text: prompt }],
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          appContext: turn.send ? [{ key: "t3_owner_work", text: turn.text }] : [],
+        });
+        entries.push(
+          { type: "expect_outbound", label: turnId, frame: { id, method: "turn/start", params } },
+          {
+            type: "emit_inbound",
+            label: turnId,
+            frame: {
+              id,
+              result: { turn: makeCodexReplayTurn({ id: turnId, status: "inProgress" }) },
+            },
+          },
+        );
+        if (turn.compact) {
+          entries.push({
+            type: "emit_inbound",
+            label: "compact",
+            frame: {
+              method: "item/completed",
+              params: {
+                threadId: nativeThreadId,
+                turnId,
+                item: { type: "contextCompaction", id: "compact" },
+              },
+            },
+          });
+        }
+        entries.push({
+          type: "emit_inbound",
+          label: "done",
+          frame: {
+            method: "turn/completed",
+            params: {
+              threadId: nativeThreadId,
+              turn: makeCodexReplayTurn({
+                id: turnId,
+                status: turn.interrupted ? "interrupted" : "completed",
+              }),
+            },
+          },
+        });
+      }
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({ scenario: "owner-work", entries }),
+      );
+      for (const [i, turn] of turns.entries()) {
+        const { message, ...input } = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(`owner-attempt-${i}`),
+          text: prompt,
+        });
+        const common = {
+          ...input,
+          runOrdinal: i + 1,
+          providerTurnOrdinal: i + 1,
+          nativeThreadHasTurns: i > 0 && !turn.fresh,
+          appContext: [
+            {
+              key: "t3_owner_work",
+              text: turn.text,
+              updatedAt: DateTime.formatIso(DateTime.makeUnsafe(i)),
+            },
+          ],
+        };
+        if (turn.resume)
+          yield* harness.runtime.resumeTurn!({ ...common, messageId: message.messageId });
+        else yield* harness.runtime.startTurn({ ...common, message });
+        yield* harness.awaitTerminal(i + 1);
+      }
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("preserves T3 context on the wire and restores it after compaction", () =>
     Effect.gen(function* () {
       const nativeThreadId = "context-thread";
@@ -4378,23 +4490,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         modelSelection: CODEX_TEST_MODEL_SELECTION,
         hasT3Mcp: true,
       });
-      const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" }).map(
-        (entry) =>
-          entry.type === "emit_inbound" && entry.label === "initialize"
-            ? {
-                ...entry,
-                frame: {
-                  id: 1,
-                  result: {
-                    userAgent: "T3 Code/0.171.0",
-                    codexHome: "/tmp/codex-home",
-                    platformFamily: "unix",
-                    platformOs: "macos",
-                  },
-                },
-              }
-            : entry,
-      );
+      const entries = codexReplayPreamble({
+        nativeThreadId,
+        nativeTurnId,
+        prompt: "work",
+        userAgent: "T3 Code/0.171.0",
+      });
       const transcript = makeCodexReplayTranscript({
         scenario: "kept-context",
         entries: [
