@@ -22848,5 +22848,9 @@
   "eb25e783391a191f": "CI failed",
   "f4d9737c582d5afc": "Delivery stages",
   "639011b3ee061c09": "Delivery loop unreadable",
-  "c9d135c8a26c9bb2": "CI fix rounds"
+  "c9d135c8a26c9bb2": "CI fix rounds",
+  "440323fb86dc88a6": "Push to main",
+  "3cfb8bf4deb0d26b": "Delivery",
+  "9b4cee1bdf41a042": "Delivery mode",
+  "8e7ffc78736e4f68": "New delivery loops wait for pull request approval or push directly to main."
 }

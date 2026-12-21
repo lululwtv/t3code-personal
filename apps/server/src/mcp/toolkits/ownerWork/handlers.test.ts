@@ -52,6 +52,7 @@ import {
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import * as ServerConfig from "../../../config.ts";
+import { ServerSettingsService } from "../../../serverSettings.ts";
 import { sweepStalePendingAttachments } from "../../../attachmentStore.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as Invocation from "../../McpInvocationContext.ts";
@@ -436,6 +437,7 @@ const serverLayer = (fixture: Fixture, dbPath: string, loop: "service" | "runtim
   ).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(ownerWork),
+    Layer.provideMerge(ServerSettingsService.layerTest()),
     Layer.provideMerge(store),
     Layer.provide(
       Layer.mergeAll(
@@ -649,6 +651,8 @@ describe("delivery loops through owner MCP tools", () => {
           const initial = decodeLoop((yield* start()).structuredContent);
           assert.deepStrictEqual(initial, {
             stage: "coding",
+            deliveryMode: "pr",
+            publishedSha: null,
             round: 0,
             fixRounds: 0,
             maxRounds: 3,
@@ -663,6 +667,8 @@ describe("delivery loops through owner MCP tools", () => {
           const listed = decodeList((yield* call(OWNER, "t3_work_list")).structuredContent);
           assert.deepStrictEqual(listed.open[0]?.loop, {
             stage: result.stage,
+            deliveryMode: "pr",
+            publishedSha: null,
             round: 1,
             headSha: ready.sha,
             requiredStep: result.requiredStep,
@@ -698,6 +704,64 @@ describe("delivery loops through owner MCP tools", () => {
             assert.strictEqual(decoded.stage, stage);
             assert.strictEqual(decoded.requiredStep, "Next action");
           }
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+      }),
+    ),
+  );
+
+  it.effect("waits for a PR merge and checks the SHA on main through the owner tools", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          yield* send("a", "Task A");
+          yield* start();
+          yield* report(ready);
+          const published = { type: "published", sha: ready.sha };
+          const merged = { type: "merged", sha: "main-sha" };
+          const prUrl = "https://example.org/repo/pull/1";
+          assert.include(errorText(yield* report(published)), "with prUrl");
+          assert.include(errorText(yield* report(merged)), "before reporting merged");
+          const waiting = decodeLoop((yield* report({ ...published, prUrl })).structuredContent);
+          assert.include(waiting, { deliveryMode: "pr", stage: "publishing", prUrl });
+          const listed = decodeList((yield* call(OWNER, "t3_work_list")).structuredContent);
+          assert.include(listed.open[0]?.loop, { deliveryMode: "pr", prUrl });
+          const ci = decodeLoop((yield* report(merged)).structuredContent);
+          assert.include(ci, { stage: "ci", publishedSha: merged.sha });
+          const passed = { type: "ci", sha: ready.sha, status: "passed" };
+          assert.include(errorText(yield* report(passed)), "SHA on main");
+          const done = yield* report({ ...passed, sha: merged.sha });
+          assert.equal(decodeLoop(done.structuredContent).stage, "done");
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+      }),
+    ),
+  );
+
+  it.effect("pins direct delivery to the owner's project at start and rejects PR reports", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          const settings = yield* ServerSettingsService;
+          const project = fixture.shells.get(OWNER)!.projectId;
+          yield* settings.updateSettings({
+            projectSettingsOverrides: { [project]: { deliveryMode: "direct" } },
+          });
+          yield* send("a", "Task A");
+          assert.equal(decodeLoop((yield* start()).structuredContent).deliveryMode, "direct");
+          yield* settings.updateSettings({ projectSettingsOverrides: { [project]: null } });
+          assert.equal(decodeLoop((yield* start()).structuredContent).deliveryMode, "direct");
+          yield* report(ready);
+          const published = { type: "published", sha: ready.sha };
+          assert.include(
+            errorText(yield* report({ ...published, prUrl: "https://example.org/repo/pull/1" })),
+            "without prUrl",
+          );
+          assert.include(errorText(yield* report({ type: "merged", sha: "x" })), "skips merged");
+          const ci = decodeLoop((yield* report(published)).structuredContent);
+          assert.include(ci, { stage: "ci", publishedSha: ready.sha, deliveryMode: "direct" });
+          const done = yield* report({ type: "ci", sha: ready.sha, status: "passed" });
+          assert.equal(decodeLoop(done.structuredContent).stage, "done");
         }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
       }),
     ),
@@ -2037,6 +2101,7 @@ describe("owner work through MCP ingress and dispatch", () => {
             });
           });
         const layer = OwnerWorkLoop.layerService.pipe(
+          Layer.provide(ServerSettingsService.layerTest()),
           Layer.provideMerge(
             OwnerWorkStore.layer.pipe(
               Layer.provide(SqlitePersistence.layerFromPath(dbPath)),
@@ -2168,6 +2233,7 @@ describe("owner work through MCP ingress and dispatch", () => {
           ),
         );
         const layer = OwnerWorkLoop.layerService.pipe(
+          Layer.provide(ServerSettingsService.layerTest()),
           Layer.provideMerge(gatedStore),
           Layer.provideMerge(
             Layer.mergeAll(

@@ -4,13 +4,14 @@ import {
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
-  type ServerSettings,
+  ServerSettings,
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as Cause from "effect/Cause";
-import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
+import { resolveProjectSettings, resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
+import * as Schema from "effect/Schema";
 
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import {
@@ -24,6 +25,11 @@ import {
   selectScopedSettingsEnvironments,
 } from "./scopedSettings";
 import { resolveSettingsScope } from "./settingsScope";
+
+const decodeSettings = Schema.decodeSync(ServerSettings);
+const settingsJson = Schema.fromJsonString(ServerSettings);
+const encodeSettingsJson = Schema.encodeSync(settingsJson);
+const decodeSettingsJson = Schema.decodeSync(settingsJson);
 
 function environment(
   id: string,
@@ -267,6 +273,32 @@ describe("scoped settings writes", () => {
       environmentId: server.environmentId,
       input: { patch: { enableProviderUpdateChecks: false } },
     });
+  });
+
+  it("round-trips a checkout delivery mode without changing other settings", () => {
+    const other = ProjectId.make("other");
+    const initial = decodeSettings({
+      idleCompaction: "onReturn",
+      defaultAutoPull: true,
+      enableAgentBrowserAccess: false,
+      projectSettingsOverrides: {
+        [projectId]: { defaultRuntimeMode: "full-access", threadTitleInstructions: "Short" },
+        [other]: { deliveryMode: "pr", removeAgentCreditsOnMerge: true },
+      },
+    });
+    expect(resolveProjectSettings(initial, projectId).settings.deliveryMode).toBe("pr");
+    const target = environment("Server", { settings: initial });
+    const plan = planScopedSettingsPatch(checkout, [target], { deliveryMode: "direct" });
+    const saved = applyServerSettingsPatch(initial, plan.serverWrites[0]!.patch);
+    const restored = decodeSettingsJson(encodeSettingsJson(saved));
+    expect(restored).toEqual({
+      ...initial,
+      projectSettingsOverrides: {
+        ...initial.projectSettingsOverrides,
+        [projectId]: { ...initial.projectSettingsOverrides[projectId], deliveryMode: "direct" },
+      },
+    });
+    expect(resolveProjectSettings(restored, projectId).settings.deliveryMode).toBe("direct");
   });
 
   it("writes project overrides into each member's entry on its environment", () => {

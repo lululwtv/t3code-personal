@@ -34,7 +34,12 @@ const REJECTIONS = {
   invalid_max_rounds: "Set maxRounds to a non-negative safe integer.",
   missing_sha: "Provide a nonblank commit SHA.",
   unchanged_sha: "Submit a new commit SHA after fixing the failure.",
-  stale_sha: "That SHA is not the current head SHA. Report code_ready for new commits first.",
+  stale_sha: "Use the current head SHA for publication and the SHA on main for CI.",
+  missing_pr_url:
+    "Report published with prUrl set to the HTTP or HTTPS pull request URL for this head.",
+  unexpected_pr_url: "Direct delivery requires published without prUrl.",
+  unexpected_merge: "Direct delivery skips merged. Report published after pushing to main.",
+  pr_not_published: "Report published with prUrl before reporting merged.",
   unreviewed_sha: "Check the publishable SHA in `t3_work_list`.",
   missing_findings: "Check the required step in `t3_work_list`.",
   missing_evidence: "Completion needs evidence for the acceptance condition.",
@@ -51,6 +56,9 @@ const REJECTIONS = {
 const visible = (item: WorkItem) => item.revision > 0 || isDeferredWork(item);
 
 const loopSummary = (loop: DeliveryLoop, step: string = requiredStep(loop)) => ({
+  deliveryMode: loop.deliveryMode,
+  ...(loop.prUrl && { prUrl: loop.prUrl }),
+  publishedSha: loop.publishedSha,
   stage: loop.stage,
   round: loop.round,
   headSha: loop.headSha,

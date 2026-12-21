@@ -21945,5 +21945,9 @@
   "eb25e783391a191f": "CI 실패",
   "f4d9737c582d5afc": "배포 단계",
   "639011b3ee061c09": "배포 루프를 읽을 수 없음",
-  "c9d135c8a26c9bb2": "CI sourceControlClients.definitions.flatMap정 횟sourceControlClients.definitions.flatMap"
+  "c9d135c8a26c9bb2": "CI sourceControlClients.definitions.flatMap정 횟sourceControlClients.definitions.flatMap",
+  "440323fb86dc88a6": "main에 직접 푸시",
+  "3cfb8bf4deb0d26b": "배포",
+  "9b4cee1bdf41a042": "배포 방식",
+  "8e7ffc78736e4f68": "새 배포 작업은 풀 리퀘스트 승인을 기다리거나 main에 직접 푸시합니다."
 }

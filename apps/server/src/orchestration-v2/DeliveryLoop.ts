@@ -1,10 +1,17 @@
-import { DeliveryLoopView } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  DeliveryLoopView,
+  type DeliveryMode,
+  ServerSettings,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 const { headSha, publishedSha, ci, round, fixRounds, maxRounds, updatedAt } =
   DeliveryLoopView.fields;
 export const DeliveryLoop = Schema.Struct({
+  deliveryMode: ServerSettings.fields.deliveryMode,
+  prUrl: Schema.optionalKey(Schema.String),
   stage: DeliveryLoopView.fields.stage.pipe(
     Schema.decodeTo(
       Schema.Literals(["coding", "publishing", "ci", "done", "escalated", "cancelled"]),
@@ -38,8 +45,9 @@ export const DeliveryLoop = Schema.Struct({
 export type DeliveryLoop = typeof DeliveryLoop.Type;
 
 export type DeliveryEvent =
-  | { readonly type: "start"; readonly maxRounds?: number }
-  | { readonly type: "code_ready" | "published"; readonly sha: string }
+  | { readonly type: "start"; readonly maxRounds?: number; readonly deliveryMode?: DeliveryMode }
+  | { readonly type: "code_ready" | "merged"; readonly sha: string }
+  | { readonly type: "published"; readonly sha: string; readonly prUrl?: string }
   | {
       readonly type: "ci";
       readonly sha: string;
@@ -52,14 +60,19 @@ export type DeliveryReport = Extract<DeliveryEvent, { readonly sha: string }>;
 
 const steps = {
   coding: "Report the code SHA when ready to publish.",
-  publishing: "Publish the current head SHA.",
-  ci: "Report CI for the published SHA.",
   escalated: "Wait for the user to resume or cancel.",
   done: "Delivery complete.",
   cancelled: "Delivery cancelled.",
 } as const;
 
-export const requiredStep = (loop: DeliveryLoop) => steps[loop.stage];
+export function requiredStep(loop: DeliveryLoop) {
+  if (loop.stage === "ci") return `Report CI for ${loop.publishedSha} on main.`;
+  if (loop.stage !== "publishing") return steps[loop.stage];
+  if (loop.deliveryMode === "direct") return `Push ${loop.headSha} to main by fast-forward.`;
+  return loop.prUrl
+    ? `Watch ${loop.prUrl} with watch_pull_request. Wait for external approval, merge, then report merged with the SHA on main.`
+    : `Open a PR for ${loop.headSha} and wait for external approval. Report published with prUrl.`;
+}
 
 export type DeliveryResult =
   | {
@@ -81,6 +94,10 @@ export type DeliveryResult =
         | "invalid_max_rounds"
         | "missing_sha"
         | "unchanged_sha"
+        | "missing_pr_url"
+        | "unexpected_pr_url"
+        | "unexpected_merge"
+        | "pr_not_published"
         | "stale_sha";
     };
 
@@ -109,6 +126,7 @@ export function reduceDeliveryLoop(
         : { ok: false, reason: "loop_exists" };
     return accepted({
       stage: "coding",
+      deliveryMode: event.deliveryMode ?? DEFAULT_SERVER_SETTINGS.deliveryMode,
       heldStage: null,
       round: 0,
       fixRounds: 0,
@@ -136,12 +154,13 @@ export function reduceDeliveryLoop(
       }
       if (stage !== "escalated" || !loop.heldStage) return wrongStage;
       return accepted({ ...loop, stage: loop.heldStage, heldStage: null, fixRounds: 0, updatedAt });
-    case "code_ready":
+    case "code_ready": {
       if (stage === "publishing" && headSha === event.sha) return duplicate();
       if (stage !== "coding" && stage !== "publishing") return wrongStage;
       if (event.sha === headSha) return { ok: false, reason: "unchanged_sha" };
+      const { prUrl: _previousPr, ...current } = loop;
       return accepted({
-        ...loop,
+        ...current,
         stage: "publishing",
         round: loop.round + 1,
         headSha: event.sha,
@@ -149,13 +168,30 @@ export function reduceDeliveryLoop(
         ci: null,
         updatedAt,
       });
+    }
     case "published":
       if (event.sha !== headSha) return { ok: false, reason: "stale_sha" };
+      if (loop.deliveryMode === "pr") {
+        const prUrl = event.prUrl?.trim();
+        if (!prUrl || !/^https?:\/\/\S+$/i.test(prUrl) || !URL.canParse(prUrl)) {
+          return { ok: false, reason: "missing_pr_url" };
+        }
+        if (loop.prUrl === prUrl) return duplicate();
+        if (stage !== "publishing" || loop.prUrl) return wrongStage;
+        return accepted({ ...loop, prUrl, updatedAt });
+      }
+      if (event.prUrl !== undefined) return { ok: false, reason: "unexpected_pr_url" };
+      if (loop.publishedSha === event.sha) return duplicate();
+      if (stage !== "publishing") return wrongStage;
+      return accepted({ ...loop, stage: "ci", publishedSha: event.sha, updatedAt });
+    case "merged":
+      if (loop.deliveryMode === "direct") return { ok: false, reason: "unexpected_merge" };
+      if (!loop.prUrl) return { ok: false, reason: "pr_not_published" };
       if (loop.publishedSha === event.sha) return duplicate();
       if (stage !== "publishing") return wrongStage;
       return accepted({ ...loop, stage: "ci", publishedSha: event.sha, updatedAt });
     case "ci": {
-      if (event.sha !== headSha) return { ok: false, reason: "stale_sha" };
+      if (event.sha !== (loop.publishedSha ?? headSha)) return { ok: false, reason: "stale_sha" };
       const ci = { status: event.status, url: event.url ?? null };
       if (loop.ci?.status === ci.status && loop.ci.url === ci.url) return duplicate();
       if (stage !== "ci") return wrongStage;

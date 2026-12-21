@@ -23137,5 +23137,9 @@
   "eb25e783391a191f": "Falha na CI",
   "f4d9737c582d5afc": "Etapas de entrega",
   "639011b3ee061c09": "Não foi possível ler o ciclo de entrega",
-  "c9d135c8a26c9bb2": "Rodadas de correção de CI"
+  "c9d135c8a26c9bb2": "Rodadas de correção de CI",
+  "440323fb86dc88a6": "Enviar para main",
+  "3cfb8bf4deb0d26b": "Entrega",
+  "9b4cee1bdf41a042": "Modo de entrega",
+  "8e7ffc78736e4f68": "Os novos ciclos de entrega aguardam a aprovação do pull request ou enviam as alterações diretamente para main."
 }

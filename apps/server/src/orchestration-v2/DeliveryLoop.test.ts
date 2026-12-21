@@ -7,9 +7,11 @@ import {
   DeliveryLoop,
 } from "./DeliveryLoop.ts";
 
-const start = { type: "start" } as const;
+const start = { type: "start", deliveryMode: "direct" } as const;
 const ready = { type: "code_ready", sha: "a" } as const;
 const published = { type: "published", sha: "a" } as const;
+const opened = { ...published, prUrl: "https://example.org/repo/pull/1" };
+const merged = { type: "merged", sha: "merge" } as const;
 const passed = { type: "ci", sha: "a", status: "passed", url: "https://example.org/run" } as const;
 const failed = { ...passed, status: "failed" } as const;
 const resume = { type: "resume" } as const;
@@ -30,14 +32,31 @@ const done = advance(ci, passed);
 const retry = advance(ci, failed);
 const escalated = advance({ ...ci, maxRounds: 0 }, failed);
 const cancelled = advance(coding, cancel);
+const pr = advance(advance(null, { type: "start" }), ready);
+const waiting = advance(pr, opened);
+const mergedCi = advance(waiting, merged);
 
 describe("delivery loop", () => {
   it("publishes the current head and finishes on passing CI", () => {
+    assert.include(requiredStep(publishing), "Push a to main");
     assert.include(coding, { stage: "coding", round: 0, maxRounds: 3, fixRounds: 0 });
     assert.include(publishing, { stage: "publishing", round: 1, headSha: "a" });
     assert.include(ci, { stage: "ci", publishedSha: "a" });
     assert.equal(done.stage, "done");
     assert.deepEqual(done.ci, { status: "passed", url: passed.url });
+  });
+  it("defaults to a PR, waits for approval and checks the merge commit on main", () => {
+    assert.equal(pr.deliveryMode, "pr");
+    assert.include(requiredStep(pr), "Open a PR for a");
+    assert.include(waiting, { stage: "publishing", prUrl: opened.prUrl, publishedSha: null });
+    assert.include(requiredStep(waiting), opened.prUrl);
+    assert.include(mergedCi, { stage: "ci", headSha: "a", publishedSha: "merge" });
+    assert.include(requiredStep(mergedCi), "merge");
+    assert.equal(advance(mergedCi, { ...passed, sha: merged.sha }).stage, "done");
+    const next = advance(advance(mergedCi, { ...failed, sha: merged.sha }), { ...ready, sha: "b" });
+    assert.isUndefined(next.prUrl);
+    assert.isNull(next.publishedSha);
+    assert.include(requiredStep(next), "Open a PR for b");
   });
   it("requires a replacement head after failed CI and forgets the previous publication", () => {
     assert.include(retry, { stage: "coding", fixRounds: 1 });
@@ -66,6 +85,8 @@ describe("delivery loop", () => {
   });
   it("loads legacy review, fix and escalation rows without reopening a review", () => {
     const decode = Schema.decodeUnknownSync(DeliveryLoop);
+    const { deliveryMode: _mode, ...old } = pr;
+    assert.deepEqual(decode(old), pr);
     const legacy = { ...publishing, findings: ["old"], verdict: null, reviewedSha: null };
     assert.deepEqual(decode({ ...legacy, stage: "reviewing" }), publishing);
     assert.equal(decode({ ...legacy, stage: "fixing" }).stage, "coding");
@@ -79,6 +100,8 @@ describe("delivery loop", () => {
     [null, start],
     [coding, ready],
     [publishing, published],
+    [pr, opened],
+    [waiting, merged],
     [ci, passed],
     [ci, failed],
     [coding, cancel],
@@ -103,6 +126,16 @@ describe("delivery loop", () => {
     [coding, published, "stale_sha"],
     [publishing, { ...published, sha: "other" }, "stale_sha"],
     [publishing, passed, "wrong_stage"],
+    [publishing, opened, "unexpected_pr_url"],
+    [publishing, merged, "unexpected_merge"],
+    [pr, published, "missing_pr_url"],
+    [pr, { ...opened, prUrl: " " }, "missing_pr_url"],
+    [pr, { ...opened, prUrl: "invalid" }, "missing_pr_url"],
+    [pr, merged, "pr_not_published"],
+    [pr, { ...opened, sha: "other" }, "stale_sha"],
+    [waiting, passed, "wrong_stage"],
+    [waiting, { ...opened, prUrl: "https://example.org/repo/pull/2" }, "wrong_stage"],
+    [mergedCi, passed, "stale_sha"],
     [ci, ready, "wrong_stage"],
     [ci, { ...failed, sha: "old" }, "stale_sha"],
     [done, failed, "wrong_stage"],

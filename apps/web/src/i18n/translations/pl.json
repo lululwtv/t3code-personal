@@ -24763,5 +24763,9 @@
   "eb25e783391a191f": "Błąd CI",
   "f4d9737c582d5afc": "Etapy dostarczania",
   "639011b3ee061c09": "Nie można odczytać cyklu dostarczania",
-  "c9d135c8a26c9bb2": "Rundy poprawek CI"
+  "c9d135c8a26c9bb2": "Rundy poprawek CI",
+  "440323fb86dc88a6": "Wyślij do main",
+  "3cfb8bf4deb0d26b": "Dostarczanie",
+  "9b4cee1bdf41a042": "Tryb dostarczania",
+  "8e7ffc78736e4f68": "Nowe cykle dostarczania czekają na zatwierdzenie żądania scalenia lub wysyłają zmiany bezpośrednio do main."
 }

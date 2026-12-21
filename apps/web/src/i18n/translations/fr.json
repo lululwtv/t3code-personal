@@ -23224,5 +23224,9 @@
   "eb25e783391a191f": "Échec de la CI",
   "f4d9737c582d5afc": "Étapes de livraison",
   "639011b3ee061c09": "Cycle de livraison illisible",
-  "c9d135c8a26c9bb2": "Cycles de correction CI"
+  "c9d135c8a26c9bb2": "Cycles de correction CI",
+  "440323fb86dc88a6": "Pousser vers main",
+  "3cfb8bf4deb0d26b": "Livraison",
+  "9b4cee1bdf41a042": "Mode de livraison",
+  "8e7ffc78736e4f68": "Les nouveaux cycles de livraison attendent l’approbation de la pull request ou poussent directement vers main."
 }

@@ -190,6 +190,7 @@ it.effect("resolves a published loop on restart and never writes a closed entry 
           ...item,
           loop: {
             stage: "done",
+            deliveryMode: "direct",
             headSha: sha,
             publishedSha: sha,
             reviewedSha: sha,

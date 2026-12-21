@@ -22970,5 +22970,9 @@
   "eb25e783391a191f": "CI misslyckades",
   "f4d9737c582d5afc": "Leveranssteg",
   "639011b3ee061c09": "Leveranscykeln kan inte läsas",
-  "c9d135c8a26c9bb2": "CI-rättningsomgångar"
+  "c9d135c8a26c9bb2": "CI-rättningsomgångar",
+  "440323fb86dc88a6": "Pusha till main",
+  "3cfb8bf4deb0d26b": "Leverans",
+  "9b4cee1bdf41a042": "Leveranssätt",
+  "8e7ffc78736e4f68": "Nya leveranscykler väntar på att en pull request godkänns eller pushar direkt till main."
 }

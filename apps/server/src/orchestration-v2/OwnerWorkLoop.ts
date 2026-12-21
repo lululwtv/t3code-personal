@@ -10,6 +10,7 @@ import {
   type RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -23,6 +24,7 @@ import { writeHeldPendingAttachments } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
 import { terminalPullRequestHead } from "./pullRequestWatch.ts";
 import { attachmentIsPendingUpload } from "./AttachmentClaims.ts";
@@ -264,7 +266,7 @@ export const dispatchPrompt = (state: OwnerWorkState, dispatch: WorkDispatch) =>
   const loop = item?.loop;
   const summary = loop
     ? [
-        `Loop: ${loop.stage}, head ${loop.headSha?.slice(0, 8) ?? "none"}.`,
+        `Loop: ${loop.stage}, head ${loop.headSha?.slice(0, 8) ?? "none"}, delivery mode ${loop.deliveryMode}.`,
         `Next step: ${requiredStep(loop)}`,
       ]
     : [];
@@ -329,6 +331,7 @@ const pendingUploadIds = (envelope: string): ReadonlyArray<string> => {
 const make = Effect.gen(function* () {
   const store = yield* OwnerWorkStore.OwnerWorkStore;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const settings = yield* ServerSettingsService;
   const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
 
   const writeRetention = (key: string, attachmentIds: ReadonlyArray<string>) =>
@@ -803,14 +806,29 @@ const make = Effect.gen(function* () {
   }, Effect.mapError(toLoopError));
 
   const service = OwnerWorkLoop.of({
-    startLoop: Effect.fn("OwnerWorkLoop.startLoop")(({ callerThreadId, itemId, ...options }) =>
-      advanceLoop(callerThreadId, itemId, { ...options, type: "start" }),
-    ),
+    startLoop: Effect.fn("OwnerWorkLoop.startLoop")(function* ({
+      callerThreadId,
+      itemId,
+      ...options
+    }) {
+      const shell = yield* threads
+        .getThreadShell(callerThreadId)
+        .pipe(Effect.mapError(toLoopError));
+      if (!shell) return { ok: false, reason: "unknown_item" } as const;
+      const current = yield* settings.getSettings.pipe(Effect.mapError(toLoopError));
+      const { deliveryMode } = resolveProjectSettings(current, shell.projectId).settings;
+      return yield* advanceLoop(callerThreadId, itemId, {
+        ...options,
+        type: "start",
+        deliveryMode,
+      });
+    }),
     reportLoop: Effect.fn("OwnerWorkLoop.reportLoop")(({ callerThreadId, itemId, event }) => {
       // Only trusted user controls may cancel a loop or release an escalation.
       switch (event.type) {
         case "code_ready":
         case "published":
+        case "merged":
         case "ci":
           return advanceLoop(callerThreadId, itemId, event);
         default:

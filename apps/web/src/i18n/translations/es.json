@@ -23121,5 +23121,9 @@
   "eb25e783391a191f": "CI fallida",
   "f4d9737c582d5afc": "Etapas de entrega",
   "639011b3ee061c09": "No se puede leer el ciclo de entrega",
-  "c9d135c8a26c9bb2": "Rondas de corrección de CI"
+  "c9d135c8a26c9bb2": "Rondas de corrección de CI",
+  "440323fb86dc88a6": "Enviar a main",
+  "3cfb8bf4deb0d26b": "Entrega",
+  "9b4cee1bdf41a042": "Modo de entrega",
+  "8e7ffc78736e4f68": "Los nuevos ciclos de entrega esperan la aprobación de la solicitud de cambios o envían los cambios directamente a main."
 }

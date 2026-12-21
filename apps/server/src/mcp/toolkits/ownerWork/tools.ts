@@ -1,4 +1,4 @@
-import { DeliveryLoopView, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { DeliveryLoopView, DeliveryMode, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
@@ -17,6 +17,9 @@ const shared = {
 const ItemId = Schema.String;
 
 const LoopSummary = Schema.Struct({
+  deliveryMode: DeliveryMode,
+  prUrl: Schema.optionalKey(Schema.String),
+  publishedSha: DeliveryLoopView.fields.publishedSha,
   stage: DeliveryLoopView.fields.stage,
   round: DeliveryLoopView.fields.round,
   headSha: DeliveryLoopView.fields.headSha,
@@ -31,7 +34,12 @@ const LoopResult = Schema.Struct({
 
 const LoopEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("code_ready"), sha: Schema.String }),
-  Schema.Struct({ type: Schema.Literal("published"), sha: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("published"),
+    sha: Schema.String,
+    prUrl: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({ type: Schema.Literal("merged"), sha: Schema.String }),
   Schema.Struct({
     type: Schema.Literal("ci"),
     sha: Schema.String,
@@ -92,7 +100,7 @@ export const OwnerWorkToolkit = Toolkit.make(
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("loop_report", {
     ...shared,
-    description: "Report code, publication or CI for an exact SHA.",
+    description: "Report code, publication, merge or CI for an exact SHA.",
     parameters: Schema.Struct({ itemId: ItemId, event: LoopEvent }),
     success: LoopResult,
   })
