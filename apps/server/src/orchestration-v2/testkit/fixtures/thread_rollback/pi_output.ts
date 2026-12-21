@@ -62,7 +62,11 @@ export function assertPiThreadRollbackOutput(
 
   const [providerThread] = projection.providerThreads;
   assert.lengthOf(projection.providerThreads, 1);
-  assert.equal(providerThread?.nativeThreadRef?.nativeId, "/pi-sessions/session-2.jsonl");
+  // Replays map the recorded /pi-sessions root to the adapter's managed session directory.
+  assert.match(
+    providerThread?.nativeThreadRef?.nativeId ?? "",
+    /\/providers\/pi\/[0-9a-f]+\/sessions\/[0-9a-f]+\/session-2\.jsonl$/,
+  );
   assert.lengthOf(
     outboundOfType(transcript, "switch_session"),
     0,

@@ -54,9 +54,10 @@ export function assertPiProviderThreadResumeOutput(
     PROVIDER_THREAD_RESUME_SECOND_PROMPT,
   ]);
   assert.lengthOf(projection.providerThreads, 1, "resume must keep one provider thread");
-  assert.equal(
-    projection.providerThreads[0]?.nativeThreadRef?.nativeId,
-    "/pi-sessions/session-1.jsonl",
+  // Replays map the recorded /pi-sessions root to the adapter's managed session directory.
+  assert.match(
+    projection.providerThreads[0]?.nativeThreadRef?.nativeId ?? "",
+    /\/providers\/pi\/[0-9a-f]+\/sessions\/[0-9a-f]+\/session-1\.jsonl$/,
   );
   const answers = projection.turnItems.flatMap((item) =>
     item.type === "assistant_message" ? [item.text] : [],
