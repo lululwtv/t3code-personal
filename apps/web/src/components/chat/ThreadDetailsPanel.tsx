@@ -7,7 +7,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 
 import type { ComposerThreadTarget, DraftId } from "../../composerDraftStore";
@@ -32,6 +32,7 @@ import {
 } from "./ThreadDetailsUsage";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
 import { CoordinatorDashboard } from "./CoordinatorDashboard";
+import { OrchestratorMemoryPanel } from "./OrchestratorMemoryPanel";
 import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
 import {
@@ -314,6 +315,13 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 <CoordinatorDashboard
                   environmentId={props.environmentId}
                   threadId={props.threadId}
+                  projectId={props.projectId}
+                />
+              )}
+              {!props.draftId && props.isServerThread && (
+                <OrchestratorMemoryPanel
+                  key={scopedThreadKey(activeThreadRef)}
+                  thread={activeThreadRef}
                   projectId={props.projectId}
                 />
               )}
