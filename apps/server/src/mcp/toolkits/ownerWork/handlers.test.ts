@@ -106,6 +106,7 @@ const makeFixture = Effect.gen(function* () {
   /** Every accepted command, including receipt replays. */
   const accepted: Array<string> = [];
   const failing = { value: false };
+  const interrupting = { value: false };
   /**
    * The owner's provider state as projections report it: the live run is the one the latest
    * delivered message started, its trusted tool receipts, and its settled final answer.
@@ -312,6 +313,7 @@ const makeFixture = Effect.gen(function* () {
             },
           },
           Effect.suspend(() => {
+            if (interrupting.value && input.ownerWakeRunId) return Effect.interrupt;
             if (failing.value && input.ownerWakeRunId) {
               return Effect.fail(
                 new OrchestratorMcpFailure({
@@ -369,6 +371,7 @@ const makeFixture = Effect.gen(function* () {
     turns,
     accepted,
     failing,
+    interrupting,
     events,
     threads,
     orchestrator,
@@ -554,6 +557,33 @@ describe("owner work through MCP ingress and dispatch", () => {
         }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
       }),
     ),
+  );
+
+  it.live.each([false, true])(
+    "settles an interrupted follow-up by its receipt without a restart (applied %s)",
+    (applied) =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          const wake = { ownerWakeRunId: "run:message:a", mode: "queue" };
+          yield* Effect.gen(function* () {
+            yield* send("a", "Fix A");
+            yield* fixture.finish(OWNER, "message:a");
+            yield* awaitSent(2);
+            fixture.interrupting.value = true;
+            if (applied) fixture.receipts.set("command:cut", "Fix A now");
+            yield* Effect.exit(send("cut", "Fix A now", wake));
+            fixture.interrupting.value = false;
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            assert.deepStrictEqual(yield* store.pendingDispatches(), []);
+            assert.strictEqual((yield* store.load(OWNER)).items[0]?.revision, applied ? 2 : 1);
+            if (!applied) {
+              structured(yield* send("retry", "Apply A", wake));
+              assert.strictEqual(fixture.live.message, "message:retry");
+            }
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        }),
+      ),
   );
 
   it.live.each([false, true])(

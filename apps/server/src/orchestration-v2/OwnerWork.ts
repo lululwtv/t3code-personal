@@ -438,12 +438,15 @@ export function runEnded(
   if (history.some((entry) => entry.endedRunId === input.runId)) return unchanged(state);
   const sender = item.source?.sender;
   const reviewer = sender && sender !== "user" ? sender.threadId : undefined;
-  const attempts = history.filter((entry) =>
-    delivery.kind === "review"
-      ? entry.revision === item.revision && entry.kind === "review"
-      : (entry.followUp !== undefined && entry.status === "sent") ||
-        (entry.kind === "prompt" && entry.endedRunId !== undefined),
-  ).length;
+  // A user resume of a stalled item starts a fresh retry budget after its escalation.
+  const attempts = history
+    .slice(history.findLastIndex((entry) => entry.kind === "escalate") + 1)
+    .filter((entry) =>
+      delivery.kind === "review"
+        ? entry.revision === item.revision && entry.kind === "review"
+        : (entry.followUp !== undefined && entry.status === "sent") ||
+          (entry.kind === "prompt" && entry.endedRunId !== undefined),
+    ).length;
   const stalled = attempts >= MAX_RESUMES;
   if (!stalled && reviewer === undefined) {
     const started = start(state, item, "prompt", false, { endedRunId: input.runId });
@@ -457,7 +460,7 @@ export function runEnded(
     kind: stalled ? "escalate" : "review",
     status: "pending",
     endedRunId: input.runId,
-    ...(!stalled && reviewer !== undefined && { reviewer }),
+    ...(reviewer !== undefined && { reviewer }),
   };
   return changed(
     {

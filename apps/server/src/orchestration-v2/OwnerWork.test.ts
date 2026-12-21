@@ -119,6 +119,32 @@ describe("OwnerWork transitions", () => {
     }
   });
 
+  it("escalates a stalled assignment to its assigning thread and resets retries on resume", () => {
+    const sender = { threadId: peer.threadId };
+    let state = delivered(
+      ok(recordRequest(empty, { ...request("a", peer), source: { ...source("a"), sender } })).state,
+    );
+    const endRun = (runId: string) => {
+      const delivery = state.dispatches.at(-1)!;
+      const userMessageId =
+        delivery.followUp?.messageId ??
+        (delivery.kind === "source" ? "a" : `owner-work-message:${delivery.id}`);
+      return ok(runEnded(state, { dispatchId: delivery.id, runId, userMessageId }));
+    };
+    for (const runId of ["r1", "r2"]) {
+      const review = endRun(runId);
+      assert.strictEqual(review.next?.kind, "review");
+      const fix = { ...source(`fix-${runId}`), sender };
+      state = delivered(ok(continueReviewedWork(delivered(review.state), runId, fix)).state);
+    }
+    const escalated = endRun("r3");
+    assert.strictEqual(escalated.next?.kind, "escalate");
+    assert.strictEqual(escalated.next?.reviewer, peer.threadId);
+    const resume = { itemId: id("a"), actor: user, action: "resume" } as const;
+    state = delivered(ok(holdTask(delivered(escalated.state), resume)).state);
+    assert.strictEqual(endRun("r4").next?.kind, "review");
+  });
+
   it("keeps a precise blocker parked and cannot revive it with the old run end", () => {
     const state = delivered(ok(recordRequest(empty, request("a"))).state);
     const end = { dispatchId: `${id("a")}#1`, runId: "wait", userMessageId: prompt("a") };

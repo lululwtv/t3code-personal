@@ -146,6 +146,8 @@ export class OwnerWorkLoop extends Context.Service<
     }) => Effect.Effect<Admission, OwnerWorkLoopError>;
     /** The admitting send failed; the item was never delivered. */
     readonly withdraw: (admission: Admission) => Effect.Effect<void>;
+    /** The admitting follow-up was interrupted; its command receipt decides whether it applied. */
+    readonly interrupted: (admission: Admission) => Effect.Effect<void>;
     /** A trusted user's pause, cancel or resume. `ref` is `#seq` or an item ID. */
     readonly control: (input: {
       readonly ownerThreadId: ThreadId;
@@ -710,6 +712,17 @@ const make = Effect.gen(function* () {
     } satisfies WorkDependency;
   });
 
+  const reconcileFollowUp = (dispatch: WorkDispatch, followUp: WorkSource) =>
+    threads
+      .hasReceipt(CommandId.make(followUp.commandId))
+      .pipe(
+        Effect.flatMap((applied) =>
+          store.apply(dispatch.ownerThreadId, (state) =>
+            applied ? dispatchSent(state, dispatch.id) : rejectFollowUp(state, dispatch.id),
+          ),
+        ),
+      );
+
   const service = OwnerWorkLoop.of({
     continueAssignment: Effect.fn("OwnerWorkLoop.continueAssignment")(function* (input) {
       const result = yield* store
@@ -858,6 +871,19 @@ const make = Effect.gen(function* () {
           logged("Owner work withdrawal failed"),
         ),
     ),
+    interrupted: Effect.fn("OwnerWorkLoop.interrupted")((admission) =>
+      store.load(admission.ownerThreadId).pipe(
+        Effect.flatMap((state) => {
+          const dispatch = state.dispatches.find((entry) => entry.id === admission.startDispatchId);
+          return dispatch?.followUp
+            ? reconcileFollowUp(dispatch, dispatch.followUp).pipe(
+                Effect.andThen(retain(admission.ownerThreadId)),
+              )
+            : Effect.void;
+        }),
+        logged("Owner work interrupted follow-up reconciliation failed"),
+      ),
+    ),
     control: Effect.fn("OwnerWorkLoop.control")((input) =>
       run(input.ownerThreadId, (state) => {
         const item = resolveItemRef(state, input.ref);
@@ -940,11 +966,7 @@ const make = Effect.gen(function* () {
   // Snapshot before exposing the service, so startup never rolls back a live caller's claim.
   const reconcileFollowUps = Effect.gen(function* () {
     for (const dispatch of yield* store.pendingDispatches()) {
-      if (!dispatch.followUp) continue;
-      const applied = yield* threads.hasReceipt(CommandId.make(dispatch.followUp.commandId));
-      yield* store.apply(dispatch.ownerThreadId, (state) =>
-        applied ? dispatchSent(state, dispatch.id) : rejectFollowUp(state, dispatch.id),
-      );
+      if (dispatch.followUp) yield* reconcileFollowUp(dispatch, dispatch.followUp);
     }
   }).pipe(logged("Owner work follow-up reconciliation failed"));
 

@@ -40,8 +40,8 @@ const withdrawOnFailure =
   (work: OwnerWorkLoop.OwnerWorkLoop["Service"], admission: OwnerWorkLoop.Admission) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
-      Effect.tapCause((cause) =>
-        Cause.hasInterrupts(cause) ? Effect.void : work.withdraw(admission),
+      Effect.onError((cause) =>
+        Cause.hasInterrupts(cause) ? work.interrupted(admission) : work.withdraw(admission),
       ),
     );
 
