@@ -79,6 +79,7 @@ import {
   PaletteIcon,
   RotateCcwIcon,
   SettingsIcon,
+  MapIcon,
   MonitorIcon,
   PinIcon,
   PinOffIcon,
@@ -1926,6 +1927,17 @@ function OpenCommandPaletteDialog(props: {
       },
     });
   }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:roadmap",
+    searchTerms: ["roadmap", "delivery", "loops", "progress", "tasks"],
+    title: gt`Open roadmap`,
+    icon: <MapIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({ to: "/roadmap" });
+    },
+  });
 
   actionItems.push({
     kind: "action",
