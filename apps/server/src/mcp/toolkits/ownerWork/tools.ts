@@ -16,18 +16,21 @@ const shared = {
 
 const ItemId = Schema.String;
 
-const WorkItemView = Schema.Struct({
+const itemFields = {
   id: Schema.String,
   title: Schema.String,
-  nextStep: Schema.String,
   status: Schema.String,
   waitsOn: Schema.NullOr(Schema.String),
-});
+};
 
-const Transition = Schema.Struct({
+const WorkItemView = Schema.Struct({ ...itemFields, nextStep: Schema.String });
+const CompactItem = Schema.Struct({ ...itemFields, seq: Schema.Number });
+
+const CompactTransition = Schema.Struct({
   duplicate: Schema.Boolean,
-  started: Schema.NullOr(Schema.String),
-  open: Schema.Array(WorkItemView),
+  changed: CompactItem,
+  started: Schema.NullOr(CompactItem),
+  counts: Schema.Struct({ open: Schema.Number, blocked: Schema.Number, queued: Schema.Number }),
 });
 
 const Dependency = Schema.Union([
@@ -43,8 +46,9 @@ const Dependency = Schema.Union([
 export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("t3_work_list", {
     ...shared,
-    description: "List open work.",
-    success: Schema.Struct({ open: Schema.Array(WorkItemView) }),
+    description: "Full list. compact omits next steps.",
+    parameters: Schema.Struct({ compact: Schema.optional(Schema.Boolean) }),
+    success: Schema.Struct({ open: Schema.Array(Schema.Union([WorkItemView, CompactItem])) }),
   })
     .annotate(Tool.Readonly, true)
     .annotate(Tool.Destructive, false)
@@ -53,21 +57,20 @@ export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("task_completed", {
     ...shared,
     description:
-      "Quote own tool output or set readOnly and repeat evidence verbatim in final answer. End turn for next item.",
+      "Quote own tool output or repeat readOnly evidence verbatim in final. End turn. Full list: t3_work_list.",
     parameters: Schema.Struct({
       itemId: ItemId,
       evidence: Schema.String,
       readOnly: Schema.optional(Schema.Boolean),
     }),
-    success: Transition,
+    success: CompactTransition,
   })
     .annotate(Tool.Destructive, false)
     .annotate(Tool.Idempotent, true)
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("task_blocked", {
     ...shared,
-    description:
-      "Park item or keyed task. Access ref is permission ID. Watched PR checks/closure or merge.",
+    description: "Park item/task. Watch PRs first. Full list: t3_work_list.",
     parameters: Schema.Struct({
       itemId: Schema.optional(ItemId),
       task: Schema.optional(
@@ -79,7 +82,7 @@ export const OwnerWorkToolkit = Toolkit.make(
       ),
       dependency: Dependency,
     }),
-    success: Transition,
+    success: CompactTransition,
   })
     .annotate(Tool.Destructive, false)
     .annotate(Tool.Idempotent, true)

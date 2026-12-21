@@ -1,4 +1,5 @@
 import { pipe } from "effect/Function";
+import { OWNER_WORK_CONTEXT_KEY } from "../OwnerWorkStore.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
 import {
@@ -2372,6 +2373,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),
         );
         const threadsAwaitingContextRestore = yield* Ref.make(new Set<string>());
+        // Keep the full snapshot for steers and legacy compaction recovery. Only a completed
+        // turn proves that the native conversation contains the offered checkpoint.
+        const deliveredOwnerWork = new Map<
+          string,
+          { threadId: ThreadId; providerThreadId: ProviderThreadId; text: string }
+        >();
         const skillTracker = new AutoInvokedSkillTracker();
         // Codex 0.171 began keeping additionalContext in the compacted history; restoring it there duplicates it.
         let compactionKeepsAdditionalContext = false;
@@ -6150,6 +6157,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         yield* client.handleServerNotification("thread/closed", (payload) =>
           Effect.gen(function* () {
             const closing = threadClosings.get(payload.threadId);
+            deliveredOwnerWork.delete(payload.threadId);
             threadClosings.delete(payload.threadId);
             pinnedStdioMcpServers.delete(payload.threadId);
             if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
@@ -6359,6 +6367,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         yield* client.handleServerNotification("item/completed", (payload) =>
           Effect.gen(function* () {
             if (payload.item.type === "contextCompaction") {
+              deliveredOwnerWork.delete(payload.threadId);
               // Native skill items are outside additionalContext and have no retention receipt.
               skillTracker.reset(payload.threadId);
               yield* Ref.update(threadsAwaitingContextRestore, (current) =>
@@ -8280,6 +8289,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               (yield* Ref.get(interruptingNativeTurns)).has(payload.turn.id)
                 ? "interrupted"
                 : nativeStatus;
+            const checkpoint = (yield* Ref.get(additionalContextByThread)).get(payload.threadId)?.[
+              OWNER_WORK_CONTEXT_KEY
+            ];
+            if (
+              checkpoint !== undefined &&
+              status === "completed" &&
+              !compacted &&
+              !context.pendingSteers?.size &&
+              context.subagent === null
+            ) {
+              deliveredOwnerWork.set(payload.threadId, {
+                threadId: context.input.threadId,
+                providerThreadId: context.providerThread.id,
+                text: checkpoint.value,
+              });
+            }
             // Codex can acknowledge turn/start before recording the user message.
             const promptDropped =
               nativeStatus === "interrupted" &&
@@ -8618,6 +8643,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               else next.delete(threadId);
               return next;
             });
+            const delivered = deliveredOwnerWork.get(threadId);
+            deliveredOwnerWork.delete(threadId);
+            let request = turnStartParams;
+            if (
+              delivered?.threadId === turnInput.threadId &&
+              delivered.providerThreadId === turnInput.providerThread.id &&
+              turnInput.nativeThreadHasTurns !== false &&
+              !turnInput.inlineContextLength &&
+              turnStartParams.additionalContext?.[OWNER_WORK_CONTEXT_KEY]?.value === delivered.text
+            ) {
+              const { additionalContext, ...params } = turnStartParams;
+              const { [OWNER_WORK_CONTEXT_KEY]: _unchanged, ...other } = additionalContext;
+              request =
+                Object.keys(other).length === 0 ? params : { ...params, additionalContext: other };
+            }
             // Completion can remove the old context while turn/start is in flight.
             const previousTurns = new Map([
               ...(yield* Ref.get(settledTurns)),
@@ -8625,7 +8665,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ]);
             pendingTurn.startSent = true;
             const started = yield* client
-              .request("turn/start", turnStartParams)
+              .request("turn/start", request)
               .pipe(withAppServerDeadline("turn/start"));
             const previousTurn =
               previousTurns.get(started.turn.id) ??
@@ -9192,6 +9232,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           injectHistory: Effect.fn("CodexAdapterV2.injectHistory")(
             function* (input) {
               const threadId = yield* getNativeThreadId(input.providerThread);
+              deliveredOwnerWork.delete(threadId);
               return yield* client
                 .request("thread/inject_items", {
                   threadId,
@@ -9311,8 +9352,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // turn/steer takes no additionalContext, so notes the thread has not been sent go
               // as quoted user input, the way restoreAdditionalContext resends them.
               const sentContext = (yield* Ref.get(additionalContextByThread)).get(threadId);
+              const compacted = (yield* Ref.get(threadsAwaitingContextRestore)).has(threadId);
               const unsentNotes = (turnInput.appContext ?? []).filter(
-                (entry) => sentContext?.[entry.key]?.value !== entry.text,
+                (entry) =>
+                  (compacted && entry.key === OWNER_WORK_CONTEXT_KEY) ||
+                  sentContext?.[entry.key]?.value !== entry.text,
               );
               // Register before sending: Codex can record the steer before it answers the request.
               const clientUserMessageId = turnInput.message.messageId;
@@ -9399,6 +9443,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             function* (unloadInput) {
               const nativeThreadId = yield* getNativeThreadId(unloadInput.providerThread);
               sessionApprovals.delete(nativeThreadId);
+              deliveredOwnerWork.delete(nativeThreadId);
               // Archive also unloads, inline and without thread/closed; resumeNativeThread
               // unarchives it on the next turn.
               if (unloadInput.archive === true) {
@@ -10295,6 +10340,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ),
               );
               turnTokenUsageByThread.delete(threadId);
+              deliveredOwnerWork.delete(threadId);
               skillTracker.reset(threadId);
               return {
                 providerThread: {
