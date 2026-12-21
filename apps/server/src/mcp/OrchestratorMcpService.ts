@@ -118,6 +118,7 @@ import {
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
+import { delegatedCompletionReport } from "../orchestration-v2/delegatedCompletion.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -2147,8 +2148,12 @@ const make = Effect.gen(function* () {
         run,
       ).text;
     const derivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
+    const report = delegatedCompletionReport(derivedResult);
     const latestTerminalSummary =
       latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
+    const latest = delegatedCompletionReport(
+      latestTerminalSummary === derivedResult ? null : latestTerminalSummary,
+    );
     const resultTransfers = childControls.contextTransfers.filter(
       (transfer) =>
         transfer.type === "subagent_result" &&
@@ -2193,12 +2198,13 @@ const make = Effect.gen(function* () {
       model: modelSelection.model,
       executedModel: runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
-      summary: derivedResult,
+      summary: report.summary,
+      ...(report.completion === undefined ? {} : { completion: report.completion }),
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
       latestTerminalStatus:
         terminalStatus !== null && isTerminalTaskStatus(terminalStatus) ? terminalStatus : null,
-      latestTerminalSummary: latestTerminalSummary === derivedResult ? null : latestTerminalSummary,
+      latestTerminalSummary: latest.completion ? latest.notice : latest.summary,
       latestTerminalResultContextTransferId:
         latestTerminalResultContextTransferId === resultContextTransferId
           ? null
@@ -2341,6 +2347,7 @@ const make = Effect.gen(function* () {
           ? task.status
           : "completed";
     const terminal = isTerminalTaskStatus(status);
+    const report = delegatedCompletionReport(task.result);
     if (
       acknowledgeTerminal &&
       terminal &&
@@ -2391,13 +2398,14 @@ const make = Effect.gen(function* () {
       providerInstanceId: task.providerInstanceId,
       model: task.model,
       executedModel: task.executedModel ?? null,
-      summary: task.result,
+      summary: report.summary,
+      ...(report.completion === undefined ? {} : { completion: report.completion }),
       resultContextTransferId: null,
       latestTerminalRunId: null,
       latestTerminalStatus: terminal
         ? (status as OrchestratorMcpDelegateTaskResult["latestTerminalStatus"])
         : null,
-      latestTerminalSummary: terminal ? task.result : null,
+      latestTerminalSummary: terminal ? report.summary : null,
       latestTerminalResultContextTransferId: null,
       // Its questions and approvals are answered in the environment it runs in.
       hasPendingQuestion: false,
@@ -3339,7 +3347,7 @@ const make = Effect.gen(function* () {
               parentRunId: parentRun.id,
               parentNodeId,
               task: taskPrompt(input),
-              ...(title === undefined ? {} : { title }),
+              title: title ?? firstLineTitle(input.task)?.slice(0, 512),
               modelSelection: target.modelSelection,
               runtimeMode,
               interactionMode,

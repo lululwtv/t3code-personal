@@ -1673,7 +1673,7 @@ it.effect("a task's result is its own run's whole last reply, not a later run's"
       expect(result.isError, JSON.stringify(result.content)).toBe(false);
       const { taskId } = result.structuredContent as { taskId: NodeId };
       // The role reaches the thread there, as it does a child here.
-      expect(yield* Ref.get(thread.message)).toBe(
+      expect(yield* Ref.get(thread.message)).toContain(
         "Act as the review sub-agent for this task.\n\nReview the diff.",
       );
 

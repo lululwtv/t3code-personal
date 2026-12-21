@@ -5,6 +5,13 @@ import {
   OrchestrationV2SearchThreadsInput,
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
+import {
+  OrchestratorMemoryControlInput,
+  OrchestratorMemoryEntry,
+  OrchestratorMemoryError,
+  OrchestratorMemoryEvent,
+  OrchestratorMemorySubscribeInput,
+} from "./orchestratorMemory.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   AgentMcpServers,
@@ -934,6 +941,19 @@ const WsOwnerQueueControlRpc = Rpc.make(WS_METHODS.ownerQueueControl, {
   payload: Schema.Struct({ threadId: ThreadId, action: OwnerQueueAction }),
   success: Schema.Struct({ affected: Schema.Number }),
   error: Schema.Union([OwnerQueueError, EnvironmentAuthorizationError]),
+});
+
+export const WsOrchestratorMemorySubscribeRpc = Rpc.make("orchestratorMemory.subscribe", {
+  payload: OrchestratorMemorySubscribeInput,
+  success: OrchestratorMemoryEvent,
+  error: Schema.Union([OrchestratorMemoryError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+export const WsOrchestratorMemoryControlRpc = Rpc.make("orchestratorMemory.control", {
+  payload: OrchestratorMemoryControlInput,
+  success: OrchestratorMemoryEntry,
+  error: Schema.Union([OrchestratorMemoryError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {

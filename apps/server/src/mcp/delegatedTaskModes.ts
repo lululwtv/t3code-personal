@@ -149,8 +149,10 @@ export function taskPrompt(input: OrchestratorMcpDelegateTaskInput): string {
       ? input.task
       : `Act as the ${input.role} sub-agent for this task.\n\n${input.task}`;
   const message = withHandoverContext(brief, input.handoverContext);
-  if (!input.senderContext) return message;
-  return `${message}\n\nSender context supplied by the delegating agent. Verify against the original conversation and user authorization before any send.\n${JSON.stringify(input.senderContext)}`;
+  const sender = input.senderContext
+    ? `\n\nSender context supplied by the delegating agent. Verify against the original conversation and user authorization before any send.\n${JSON.stringify(input.senderContext)}`
+    : "";
+  return `${message}${sender}\n\nUnless an exact format is required, start your final answer with one bare JSON line under 950 characters for the parent. Fill {"status":"completed","commitShas":[],"issueUrls":[],"prUrls":[],"blockers":[],"links":[],"summary":"outcome in 320 characters or less"}. Use completed, partial, blocked or failed and arrays of strings. Put details below.`;
 }
 
 export function withHandoverContext(

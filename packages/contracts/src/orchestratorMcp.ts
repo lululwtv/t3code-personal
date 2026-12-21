@@ -257,6 +257,19 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
     "Model the provider reported running, or null when unavailable. Can differ from the requested `model`.",
 });
 
+const reportUrls = Schema.Array(Schema.String.check(Schema.isPattern(/^https?:\/\/[^\s]+$/)));
+
+// The child's reported outcome is separate from the server's run status.
+export const OrchestratorMcpDelegateCompletion = Schema.Struct({
+  status: Schema.Literals(["completed", "partial", "blocked", "failed"]),
+  commitShas: Schema.Array(Schema.String.check(Schema.isPattern(/^[a-f\d]{7,64}$/i))),
+  issueUrls: reportUrls,
+  prUrls: reportUrls,
+  blockers: Schema.Array(TrimmedNonEmptyString),
+  links: Schema.Array(TrimmedNonEmptyString),
+  summary: TrimmedNonEmptyString.check(Schema.isMaxLength(320)),
+});
+
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
@@ -283,6 +296,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),
+  completion: Schema.optional(OrchestratorMcpDelegateCompletion),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:
