@@ -7,7 +7,7 @@ export default defineConfig({
     tasks: {
       // A local tsbuildinfo is leftover build state, not a typecheck input.
       typecheck: {
-        command: "effect-tsgo tsrs --noEmit",
+        command: "node ../../scripts/typecheck.ts -- effect-tsgo tsrs --noEmit",
         cache: { input: [{ auto: true }, "!*.tsbuildinfo"] },
       },
       test: {

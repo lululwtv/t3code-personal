@@ -9,7 +9,7 @@
     }
   },
   "scripts": {
-    "typecheck": "effect-tsgo tsrs --noEmit"
+    "typecheck": "node ../../scripts/typecheck.ts -- effect-tsgo tsrs --noEmit"
   },
   "dependencies": {
     "@t3tools/source-control-azure-devops": "workspace:*",

@@ -50,7 +50,7 @@
     "generate:nitro": "cd modules/t3-highlights && nitrogen",
     "eas-build-on-success": "node scripts/upload-sourcemaps.mts build",
     "test": "vp test run --project unit --project react",
-    "typecheck": "effect-tsgo tsrs --noEmit"
+    "typecheck": "node ../../scripts/typecheck.ts -- effect-tsgo tsrs --noEmit"
   },
   "dependencies": {
     "@clerk/expo": "catalog:",
