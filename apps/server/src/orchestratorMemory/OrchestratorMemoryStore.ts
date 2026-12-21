@@ -1,0 +1,264 @@
+import {
+  type MessageId,
+  OrchestratorMemoryEntry as Entry,
+  OrchestratorMemoryError,
+  OrchestratorMemorySave,
+  type OrchestratorMemoryStatus,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import type { Fragment } from "effect/sql/Statement";
+import { PersistenceSqlError } from "../persistence/Errors.ts";
+
+interface Target {
+  readonly ownerThreadId: ThreadId;
+  readonly seq: number;
+  readonly expectedUpdatedAt?: string;
+}
+export interface SaveInput extends OrchestratorMemorySave {
+  readonly ownerThreadId: ThreadId;
+  readonly actor: Entry["createdBy"];
+  readonly sourceMessageId?: MessageId | null;
+  readonly expectedUpdatedAt?: string;
+  /** A citation verified against a human message in this thread by the caller. */
+  readonly citedUserMessageId?: MessageId;
+}
+type Resolution = SaveInput &
+  Target & {
+    readonly status: "done" | "superseded" | "cancelled" | "dismissed";
+  };
+interface Capture {
+  readonly ownerThreadId: ThreadId;
+  readonly sourceMessageId: MessageId;
+  readonly subject: string;
+}
+type Mutation =
+  | { type: "capture"; input: Capture }
+  | { type: "save"; input: SaveInput }
+  | { type: "resolve"; input: Resolution }
+  | {
+      type: "steer";
+      input: Target & { steeredToSeq: number; steeredAt: string; statusReason: string };
+    }
+  | { type: "reopen"; input: Target & { actor: Entry["createdBy"] } };
+
+const invalid = (message: string) => new OrchestratorMemoryError({ message });
+const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(Entry));
+const encode = Schema.encodeEffect(Schema.fromJsonString(Entry));
+const readSave = Schema.decodeUnknownEffect(OrchestratorMemorySave);
+const closed = (status: OrchestratorMemoryStatus) =>
+  status !== "requested" && status !== "in_progress" && status !== "deferred";
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const changes = yield* PubSub.unbounded<ThreadId>();
+  const write = Effect.fn("OrchestratorMemoryStore.write")(
+    function* (op: Mutation) {
+      const { ownerThreadId: owner } = op.input;
+      const seq = "seq" in op.input ? op.input.seq : undefined;
+      const source = "sourceMessageId" in op.input ? (op.input.sourceMessageId ?? null) : null;
+      const [row] = yield* sql<{ payload_json: string; auto_captured: number }>`
+      SELECT payload_json, auto_captured FROM orchestrator_memory WHERE owner_thread_id = ${owner}
+      AND ${seq === undefined ? sql`source_message_id = ${source}` : sql`seq = ${seq}`}`;
+      const old = row && (yield* decode(row.payload_json));
+      if (old && op.type === "capture") return old;
+      if (
+        !old &&
+        op.type !== "capture" &&
+        (op.type !== "save" || (seq !== undefined && op.input.status && closed(op.input.status)))
+      ) {
+        return yield* invalid("Unknown memory entry.");
+      }
+      if (
+        "expectedUpdatedAt" in op.input &&
+        op.input.expectedUpdatedAt !== undefined &&
+        old?.updatedAt !== op.input.expectedUpdatedAt
+      )
+        return yield* invalid("Memory entry changed. Reload it.");
+
+      const now = yield* Clock.currentTimeMillis;
+      const stamp = DateTime.formatIso(
+        DateTime.makeUnsafe(Math.max(now, old ? Date.parse(old.updatedAt) + 1 : now)),
+      );
+      const actor = "actor" in op.input ? op.input.actor : "system";
+      const patch = yield* readSave(op.input).pipe(
+        Effect.mapError(() => invalid("Invalid memory fields.")),
+      );
+      if (patch.dueAt && Date.parse(patch.dueAt) <= now)
+        return yield* invalid("dueAt must be in the future.");
+      let entry: Entry;
+      if (old) {
+        entry = old;
+      } else {
+        if (!patch.subject) return yield* invalid("A new memory needs a subject.");
+        const [next] = yield* sql<{ id: string; seq: number }>`
+        SELECT lower(hex(randomblob(16))) AS id, coalesce(max(seq), 0) + 1 AS seq
+        FROM orchestrator_memory WHERE owner_thread_id = ${owner}`;
+        if (!next) return yield* invalid("Could not allocate memory entry.");
+        entry = {
+          ...next,
+          ownerThreadId: owner,
+          sourceMessageId: source,
+          createdBy: actor,
+          createdAt: stamp,
+          updatedAt: stamp,
+          resolvedAt: null,
+          kind: "request",
+          subject: patch.subject,
+          action: "",
+          recipient: null,
+          project: null,
+          condition: null,
+          dueAt: null,
+          status: "requested",
+          statusReason: null,
+          links: {},
+          evidence: null,
+          steeredAt: null,
+          steeredToSeq: null,
+        };
+      }
+      if (op.type === "reopen") {
+        if (actor !== "user" || !closed(entry.status))
+          return yield* invalid("Only a user can reopen a closed entry.");
+        const { supersededBySeq: _, ...links } = entry.links;
+        entry = {
+          ...entry,
+          status: "requested",
+          statusReason: null,
+          evidence: null,
+          resolvedAt: null,
+          links,
+        };
+      } else if (op.type === "steer") {
+        if (entry.status !== "requested" && entry.status !== "in_progress")
+          return yield* invalid("Cannot steer this entry.");
+        const { steeredAt, steeredToSeq, statusReason } = op.input;
+        entry = { ...entry, steeredAt, steeredToSeq, statusReason };
+      } else {
+        entry = {
+          ...entry,
+          ...patch,
+          links: { ...entry.links, ...patch.links },
+          ...(patch.dueAt && { dueAt: DateTime.formatIso(DateTime.makeUnsafe(patch.dueAt)) }),
+        };
+        if (old && closed(old.status) && !Equal.equals(old, entry))
+          return yield* invalid("Closed entries require user reopen.");
+        if (entry.status === "done" && !entry.evidence)
+          return yield* invalid("Done needs evidence.");
+        if (
+          entry.status === "superseded" &&
+          !entry.evidence &&
+          (!entry.links.supersededBySeq || entry.links.supersededBySeq === entry.seq)
+        ) {
+          return yield* invalid("Superseded needs a replacement or evidence.");
+        }
+        if (
+          entry.status === "cancelled" &&
+          actor !== "user" &&
+          !(
+            actor === "agent" &&
+            "citedUserMessageId" in op.input &&
+            op.input.citedUserMessageId &&
+            entry.evidence?.ref === op.input.citedUserMessageId
+          )
+        ) {
+          return yield* invalid("Cancellation needs the user's message as evidence.");
+        }
+        if (
+          entry.status === "dismissed" &&
+          old?.status !== "dismissed" &&
+          row?.auto_captured !== 1
+        ) {
+          return yield* invalid("Only an unclassified auto-capture can be dismissed.");
+        }
+      }
+      if (old && Equal.equals(old, entry) && !(row?.auto_captured && op.type === "save"))
+        return old;
+      entry = { ...entry, updatedAt: stamp, resolvedAt: closed(entry.status) ? stamp : null };
+      const payload = yield* encode(entry).pipe(
+        Effect.mapError(() => invalid("Invalid memory entry.")),
+      );
+      const armed = entry.dueAt !== null && !closed(entry.status);
+      const reset = !armed || entry.dueAt !== old?.dueAt || op.type === "reopen";
+      const auto = op.type === "capture" || (op.type === "steer" && row?.auto_captured === 1);
+      yield* sql`
+      INSERT INTO orchestrator_memory
+        (id, owner_thread_id, seq, source_message_id, auto_captured, status, due_at, wake_status, payload_json)
+      VALUES (${entry.id}, ${owner}, ${entry.seq}, ${entry.sourceMessageId}, ${Number(auto)},
+        ${entry.status}, ${entry.dueAt}, ${armed ? "armed" : null}, ${payload})
+      ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, status = excluded.status,
+        due_at = excluded.due_at, auto_captured = excluded.auto_captured,
+        wake_status = CASE WHEN ${Number(reset)} THEN excluded.wake_status ELSE wake_status END,
+        woken_at = CASE WHEN ${Number(reset)} THEN NULL ELSE woken_at END`;
+      yield* sql.afterCommit(PubSub.publish(changes, owner).pipe(Effect.asVoid));
+      return entry;
+    },
+    sql.withTransaction,
+    Effect.mapError((cause) =>
+      Schema.is(OrchestratorMemoryError)(cause)
+        ? cause
+        : new PersistenceSqlError({ operation: "writeMemory", cause }),
+    ),
+  );
+
+  const read = Effect.fn("OrchestratorMemoryStore.read")(
+    function* (where: Fragment) {
+      const rows = yield* sql<{
+        payload_json: string;
+      }>`SELECT payload_json FROM orchestrator_memory WHERE ${where}`;
+      return yield* Effect.forEach(rows, (row) => decode(row.payload_json));
+    },
+    Effect.mapError((cause) => new PersistenceSqlError({ operation: "readMemory", cause })),
+  );
+
+  return {
+    changes,
+    captureRequest: (input: Capture) => write({ type: "capture", input }),
+    save: (input: SaveInput) => write({ type: "save", input }),
+    resolve: (input: Resolution) => write({ type: "resolve", input }),
+    reopen: (input: Target & { actor: Entry["createdBy"] }) => write({ type: "reopen", input }),
+    annotateSteer: (input: Extract<Mutation, { type: "steer" }>["input"]) =>
+      write({ type: "steer", input }),
+    list: Effect.fn("OrchestratorMemoryStore.list")(function* (
+      threadId: ThreadId,
+      options: { query?: string; statuses?: readonly OrchestratorMemoryStatus[] } = {},
+    ) {
+      if (options.statuses?.length === 0) return [];
+      const filter = options.statuses ? sql`AND ${sql.in("status", options.statuses)}` : sql``;
+      const entries = yield* read(sql`owner_thread_id = ${threadId} ${filter} ORDER BY seq`);
+      const query = options.query?.trim().toLowerCase();
+      return !query
+        ? entries
+        : entries.filter((e) =>
+            [
+              e.subject,
+              e.action,
+              e.recipient,
+              e.project,
+              e.condition,
+              e.statusReason,
+              e.evidence?.ref,
+              e.evidence?.note,
+            ].some((text) => text?.toLowerCase().includes(query)),
+          );
+    }),
+    openDue: (now: string) =>
+      read(sql`status IN ('requested', 'in_progress', 'deferred')
+      AND due_at <= ${DateTime.formatIso(DateTime.makeUnsafe(now))} AND wake_status IN ('armed','claimed') ORDER BY due_at, id`),
+  };
+});
+
+export class OrchestratorMemoryStore extends Context.Service<
+  OrchestratorMemoryStore,
+  Effect.Success<typeof make>
+>()("t3/orchestratorMemory/OrchestratorMemoryStore") {}
+export const layer = Layer.effect(OrchestratorMemoryStore, make);

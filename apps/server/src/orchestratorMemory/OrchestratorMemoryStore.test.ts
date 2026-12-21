@@ -1,0 +1,152 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import { MessageId, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as Memory from "./OrchestratorMemoryStore.ts";
+
+const ownerThreadId = ThreadId.make("owner");
+const request = {
+  ownerThreadId,
+  sourceMessageId: MessageId.make("m1"),
+  subject: "Change Atlantis",
+};
+const target = { ownerThreadId, seq: 1, actor: "agent" } as const;
+const testLayer = Memory.layer.pipe(Layer.provideMerge(Sqlite.layerMemory));
+
+it.effect("deduplicates capture across restarts and allocates seq per owner", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* fs.makeTempDirectoryScoped();
+    const database = Memory.layer.pipe(Layer.provide(Sqlite.layerFromPath(`${dir}/memory.sqlite`)));
+    const first = yield* Effect.gen(function* () {
+      const store = yield* Memory.OrchestratorMemoryStore;
+      yield* store.captureRequest(request);
+      return yield* store.save({ ...request, actor: "agent", project: "Atlantis", kind: "intent" });
+    }).pipe(Effect.provide(database));
+    yield* Effect.gen(function* () {
+      const store = yield* Memory.OrchestratorMemoryStore;
+      assert.deepEqual(yield* store.captureRequest(request), first);
+      assert.equal(
+        (yield* store.captureRequest({ ...request, sourceMessageId: MessageId.make("m2") })).seq,
+        2,
+      );
+      assert.equal(
+        (yield* store.captureRequest({ ...request, ownerThreadId: ThreadId.make("other") })).seq,
+        1,
+      );
+      assert.equal((yield* store.list(ownerThreadId)).length, 2);
+    }).pipe(Effect.provide(database));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("notifies only after the outer commit, never on rollback or replay", () =>
+  Effect.gen(function* () {
+    const store = yield* Memory.OrchestratorMemoryStore;
+    const sql = yield* SqlClient.SqlClient;
+    const subscription = yield* PubSub.subscribe(store.changes);
+    const transaction = store.captureRequest(request).pipe(
+      Effect.tap(() =>
+        Effect.gen(function* () {
+          assert.isTrue(yield* PubSub.isEmpty(store.changes));
+        }),
+      ),
+    );
+    yield* Effect.flip(
+      sql.withTransaction(transaction.pipe(Effect.andThen(Effect.fail("rollback")))),
+    );
+    assert.deepEqual(yield* store.list(ownerThreadId), []);
+    assert.isTrue(yield* PubSub.isEmpty(store.changes));
+    yield* sql.withTransaction(transaction);
+    assert.equal(yield* PubSub.take(subscription), ownerThreadId);
+    yield* store.captureRequest(request);
+    assert.isTrue(yield* PubSub.isEmpty(store.changes));
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("enforces resolution evidence, dismissal, actor and stale edit rules", () =>
+  Effect.gen(function* () {
+    const store = yield* Memory.OrchestratorMemoryStore;
+    const first = yield* store.captureRequest(request);
+    const reject = Effect.fnUntraced(function* (effect: ReturnType<typeof store.save>) {
+      assert.equal((yield* Effect.flip(effect))._tag, "OrchestratorMemoryError");
+    });
+    yield* reject(store.resolve({ ...target, status: "done" }));
+    yield* reject(
+      store.resolve({ ...target, status: "done", evidence: { kind: "sha", ref: " " } }),
+    );
+    yield* reject(store.resolve({ ...target, status: "superseded" }));
+    yield* reject(store.resolve({ ...target, status: "cancelled" }));
+    yield* reject(
+      store.save({
+        ...target,
+        status: "cancelled",
+        evidence: { kind: "response", ref: "uncited" },
+      }),
+    );
+    yield* reject(store.save({ ...target, subject: "x".repeat(161) }));
+    yield* reject(store.save({ ...target, dueAt: "2026-12-22T13:00:00" }));
+    yield* reject(store.save({ ...target, dueAt: "2026-02-30T13:00:00+08:00" }));
+    yield* store.resolve({ ...target, status: "dismissed" });
+    yield* reject(store.reopen(target));
+    const reopen = store.reopen({ ...target, actor: "user" });
+    yield* reopen;
+    yield* reject(store.save({ ...target, expectedUpdatedAt: first.updatedAt, subject: "stale" }));
+    yield* reject(store.save({ ...target, status: "dismissed" }));
+    const done = yield* store.resolve({
+      ...target,
+      status: "done",
+      evidence: { kind: "sha", ref: "abc1234" },
+    });
+    assert.isNotNull(done.resolvedAt);
+    yield* reject(store.save({ ...target, subject: "changed" }));
+    yield* reject(store.save({ ...target, status: "requested" }));
+    assert.isNull((yield* reopen).evidence);
+    yield* store.captureRequest({ ...request, sourceMessageId: MessageId.make("m2") });
+    yield* store.resolve({ ...target, status: "superseded", links: { supersededBySeq: 2 } });
+    assert.isUndefined((yield* reopen).links.supersededBySeq);
+    yield* store.resolve({ ...target, status: "cancelled", actor: "user" });
+    yield* reopen;
+    const citedUserMessageId = MessageId.make("cancel");
+    yield* store.resolve({
+      ...target,
+      status: "cancelled",
+      citedUserMessageId,
+      evidence: { kind: "response", ref: citedUserMessageId },
+    });
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("steering leaves work open, offset deadlines re-arm and closing disarms", () =>
+  Effect.gen(function* () {
+    const store = yield* Memory.OrchestratorMemoryStore;
+    yield* store.captureRequest(request);
+    yield* store.save({ ...target, status: "in_progress", dueAt: "2026-12-22T13:00:00+08:00" });
+    const due = "2026-12-22T05:00:00.000Z";
+    const steered = yield* store.annotateSteer({
+      ...target,
+      steeredAt: "2026-12-21T00:00:00Z",
+      steeredToSeq: 2,
+      statusReason: "steered to #2",
+    });
+    assert.equal(steered.status, "in_progress");
+    assert.deepEqual(yield* store.openDue(due), [steered]);
+    assert.deepEqual(yield* store.list(ownerThreadId, { statuses: [] }), []);
+    assert.deepEqual(
+      yield* store.list(ownerThreadId, { query: "ATLANTIS", statuses: ["in_progress"] }),
+      [steered],
+    );
+    yield* store.save({ ...target, dueAt: "2026-12-23T05:00:00Z", status: "deferred" });
+    assert.deepEqual(yield* store.openDue(due), []);
+    yield* store.resolve({
+      ...target,
+      status: "superseded",
+      evidence: { kind: "task", ref: "replaced" },
+    });
+    assert.deepEqual(yield* store.openDue("2026-12-24T00:00:00Z"), []);
+  }).pipe(Effect.provide(testLayer)),
+);

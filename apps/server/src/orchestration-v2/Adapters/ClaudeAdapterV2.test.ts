@@ -5715,15 +5715,15 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             ? content.map((block) => (block.type === "text" ? block.text : ""))
             : [String(content)];
         };
-        const assertSkills = (blocks: ReadonlyArray<string>, userText: string) => {
+        const assertSkills = (
+          blocks: ReadonlyArray<string>,
+          userText: string,
+          expected: ReadonlyArray<string>,
+        ) => {
           const all = blocks.join("\n");
           for (const name of ["swe", "delegate", "missing", "other"]) {
             const count = all.split(`synthetic body of ${name}`).length - 1;
-            assert.strictEqual(
-              count,
-              (loaded as ReadonlyArray<string>).includes(name) ? 1 : 0,
-              name,
-            );
+            assert.strictEqual(count, expected.includes(name) ? 1 : 0, name);
           }
           assert.isTrue(blocks.at(-1)?.endsWith(userText), blocks.at(-1));
         };
@@ -5733,7 +5733,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           message: { ...turnInput.message, createdBy },
         });
         assert.strictEqual(harness.offeredMessages.length, 1);
-        assertSkills(blocksOf(0), last);
+        assertSkills(blocksOf(0), last, loaded);
         if (text.startsWith("/compact")) {
           assert.strictEqual(harness.offeredMessages[0]?.message.content, "/compact");
         }
@@ -5757,7 +5757,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           },
         });
         assert.strictEqual(harness.offeredMessages.length, 2);
-        assertSkills(blocksOf(1), "Also check the tests.");
+        assertSkills(blocksOf(1), "Also check the tests.", []);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -5768,6 +5768,84 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ),
         ),
       ),
+  );
+
+  it.effect("auto-invoked skills follow edits and retained prompts across compaction", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skill-session-" });
+      const directory = `${homePath}/skills/swe`;
+      yield* fs.makeDirectory(directory, { recursive: true });
+      const write = (body: string) =>
+        fs.writeFileString(`${directory}/SKILL.md`, `---\nname: swe\n---\n${body}\n`);
+      yield* write("first body");
+      const harness = yield* makeWakeHarnessWithOptions({
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath },
+        autoInvokedSkills: ["swe"],
+      });
+      const send = Effect.fnUntraced(function* (index: number, keep?: boolean) {
+        yield* harness.runtime.startTurn({
+          ...makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`skills-${index}`),
+            text: "Continue.",
+            attachments: [],
+            runtimePolicy: { ...CLAUDE_TEST_RUNTIME_POLICY, cwd: homePath },
+          }),
+          ownerSkills: true,
+        });
+        const content = JSON.stringify(harness.offeredMessages[index]?.message.content);
+        if (keep !== undefined) {
+          const uuid = "00000000-0000-4000-8000-000000000802";
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "system",
+              subtype: "compact_boundary",
+              uuid,
+              session_id: WAKE_NATIVE_SESSION,
+              compact_metadata: {
+                trigger: "auto",
+                pre_tokens: 1500,
+                post_tokens: 400,
+                ...(keep
+                  ? {
+                      preserved_messages: { anchor_uuid: uuid, uuids: [harness.promptUuid(index)] },
+                    }
+                  : {}),
+              },
+            }),
+          );
+        }
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: `00000000-0000-4000-8000-00000000090${index}`,
+            result: "Done.",
+          }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+        return content;
+      });
+      assert.include(yield* send(0), "first body");
+      assert.notInclude(yield* send(1), "first body");
+      yield* write("edited body");
+      assert.include(yield* send(2, true), "edited body");
+      const pointer = yield* send(3);
+      assert.include(pointer, "Skill tool with swe");
+      assert.notInclude(pointer, "edited body");
+      assert.notInclude(yield* send(4, false), "Skill tool");
+      assert.include(yield* send(5), "edited body");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
   );
 
   it.effect.each([
@@ -5914,7 +5992,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           for (const name of ["swe", "delegate"]) {
             assert.strictEqual(
               all.includes(`synthetic body of ${name}`),
-              loaded.includes(name),
+              index === 0 && loaded.includes(name),
               `${name} in message ${index}`,
             );
           }

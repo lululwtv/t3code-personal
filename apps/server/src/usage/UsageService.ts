@@ -9,6 +9,8 @@ import {
   type UsageAccessRequest,
   USAGE_CONTRACT_VERSION,
   type ServerSettings as ServerSettingsValue,
+  type ThreadUsageInput,
+  type ThreadUsageTotals,
   type UsageProviderKind,
   type UsageSource,
   type UsagePricing,
@@ -17,6 +19,7 @@ import {
   UsageReadError,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -32,6 +35,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -302,11 +306,15 @@ export class UsageService extends Context.Service<
   UsageService,
   {
     readonly readSummary: (input: UsageSummaryInput) => Effect.Effect<UsageSummary, UsageReadError>;
+    readonly readThreadUsage: (
+      input: ThreadUsageInput,
+    ) => Effect.Effect<ReadonlyArray<ThreadUsageTotals>, UsageReadError>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
   }
 >()("t3/usage/UsageService") {}
 
 export const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const serviceScope = yield* Effect.scope;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -2390,7 +2398,43 @@ export const make = Effect.gen(function* () {
     return summary;
   });
 
-  return { readSummary, refreshRates, awaitPersisted } as const;
+  const readThreadUsage = Effect.fn("UsageService.readThreadUsage")(function* ({
+    threadIds,
+  }: ThreadUsageInput) {
+    // The projection has one row per provider turn, even after repeated lifecycle events.
+    return yield* sql<ThreadUsageTotals>`
+      WITH turns AS (
+        SELECT thread.thread_id, turn.provider_turn_id,
+          CASE WHEN json_extract(turn.payload_json, '$.turnTokenUsage.usageScope') = 'main_agent'
+            AND json_extract(turn.payload_json, '$.turnTokenUsage.usageStatus') IN ('complete', 'partial')
+            THEN json_extract(turn.payload_json, '$.turnTokenUsage')
+          END AS usage
+        FROM orchestration_v2_projection_threads AS thread
+        LEFT JOIN orchestration_v2_projection_provider_turns AS turn
+          ON turn.thread_id = thread.thread_id AND turn.status = 'completed'
+          AND json_extract(turn.payload_json, '$.turnTokenUsage.localCommand') IS NOT 1
+        WHERE thread.deleted_at IS NULL AND thread.thread_id IN ${sql.in(threadIds)}
+      )
+      SELECT thread_id AS "threadId", count(provider_turn_id) AS "completedTurns",
+        count(*) FILTER (WHERE json_extract(usage, '$.usageStatus') = 'complete') AS "completeTurns",
+        count(*) FILTER (WHERE json_extract(usage, '$.usageStatus') = 'partial') AS "partialTurns",
+        count(json_extract(usage, '$.inputTokens')) AS "inputTurns",
+        count(json_extract(usage, '$.outputTokens')) AS "outputTurns",
+        count(json_extract(usage, '$.cachedInputTokens')) AS "cachedInputTurns",
+        sum(json_extract(usage, '$.inputTokens')) AS "inputTokens",
+        sum(json_extract(usage, '$.cachedInputTokens')) AS "cachedInputTokens",
+        sum(json_extract(usage, '$.outputTokens')) AS "outputTokens"
+      FROM turns GROUP BY thread_id ORDER BY thread_id
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.mapError(
+        (cause) =>
+          new UsageReadError({ reason: "scanFailed", detail: "Could not read thread usage.", cause }),
+      ),
+    );
+  });
+
+  return { readSummary, readThreadUsage, refreshRates, awaitPersisted } as const;
 });
 
 const encodeRevisionPayload = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));

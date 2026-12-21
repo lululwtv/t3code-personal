@@ -81,6 +81,9 @@ import * as TerminalHandlers from "./toolkits/terminal/handlers.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
+import * as MemoryHandlers from "./toolkits/memory/handlers.ts";
+import { MemoryToolkit } from "./toolkits/memory/tools.ts";
+import * as OrchestratorMemoryStore from "../orchestratorMemory/OrchestratorMemoryStore.ts";
 import * as OwnerWorkHandlers from "./toolkits/ownerWork/handlers.ts";
 import { OwnerWorkToolkit } from "./toolkits/ownerWork/tools.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
@@ -1687,6 +1690,9 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  toolkitRegistration(MemoryToolkit, MemoryHandlers.layer).pipe(
+    Layer.provide(OrchestratorMemoryStore.layer),
+  ),
   toolkitRegistration(OwnerWorkToolkit, OwnerWorkHandlers.layer),
 );
 

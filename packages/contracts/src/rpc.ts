@@ -5,6 +5,13 @@ import {
   OrchestrationV2SearchThreadsInput,
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
+import {
+  OrchestratorMemoryControlInput,
+  OrchestratorMemoryEntry,
+  OrchestratorMemoryError,
+  OrchestratorMemoryEvent,
+  OrchestratorMemorySubscribeInput,
+} from "./orchestratorMemory.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   AgentMcpServers,
@@ -438,7 +445,14 @@ import {
   ProviderConsumeResetCreditInput,
   ProviderConsumeResetCreditResult,
 } from "./providerUsageLimits.ts";
-import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
+import {
+  ThreadUsageInput,
+  ThreadUsageTotals,
+  UsagePricing,
+  UsageReadError,
+  UsageSummary,
+  UsageSummaryInput,
+} from "./usage.ts";
 import {
   StorageCleanupReport,
   DatabaseReclaimError,
@@ -684,6 +698,7 @@ export const WS_METHODS = {
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
+  serverGetThreadUsage: "server.getThreadUsage",
   serverRefreshUsageRates: "server.refreshUsageRates",
 
   workflowsSubscribe: "workflows.subscribe",
@@ -934,6 +949,19 @@ const WsOwnerQueueControlRpc = Rpc.make(WS_METHODS.ownerQueueControl, {
   payload: Schema.Struct({ threadId: ThreadId, action: OwnerQueueAction }),
   success: Schema.Struct({ affected: Schema.Number }),
   error: Schema.Union([OwnerQueueError, EnvironmentAuthorizationError]),
+});
+
+export const WsOrchestratorMemorySubscribeRpc = Rpc.make("orchestratorMemory.subscribe", {
+  payload: OrchestratorMemorySubscribeInput,
+  success: OrchestratorMemoryEvent,
+  error: Schema.Union([OrchestratorMemoryError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+export const WsOrchestratorMemoryControlRpc = Rpc.make("orchestratorMemory.control", {
+  payload: OrchestratorMemoryControlInput,
+  success: OrchestratorMemoryEntry,
+  error: Schema.Union([OrchestratorMemoryError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
@@ -1456,6 +1484,12 @@ const WsServerPrepareTriageRpc = Rpc.make(WS_METHODS.serverPrepareTriage, {
 const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
   payload: UsageSummaryInput,
   success: UsageSummary,
+  error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
+});
+
+const WsServerGetThreadUsageRpc = Rpc.make(WS_METHODS.serverGetThreadUsage, {
+  payload: ThreadUsageInput,
+  success: Schema.Array(ThreadUsageTotals),
   error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
 });
 
@@ -2929,6 +2963,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
+  WsServerGetThreadUsageRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,

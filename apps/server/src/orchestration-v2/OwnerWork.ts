@@ -66,7 +66,7 @@ export interface WorkItem {
   readonly completedRunId: string | null;
   /** `receipt`: matched a trusted tool or command receipt. `response`: the run's settled answer. */
   readonly completionProof: CompletionProof | null;
-  /** A read-only completion claimed by this run, decided when that run's final answer settles. */
+  /** A read-only completion claimed by this run, closed when that run completes with an answer. */
   readonly pendingRunId: string | null;
   /** Bumped each time the item (re)starts; 0 means it never started. */
   readonly revision: number;
@@ -558,7 +558,7 @@ export const MIN_EVIDENCE_LENGTH = 8;
  * The only transition to a different item: success, then the oldest ready item starts.
  * `run` is the caller's live run resolved by the server; it must be at or after this delivered
  * revision. `receipt` says whether the server found the evidence in that run's trusted receipts.
- * Without one, a `readOnly` claim waits for the run's settled final answer (`responseSettled`).
+ * Without one, a `readOnly` claim waits for the run to complete (`responseSettled`).
  */
 export function taskCompleted(
   state: OwnerWorkState,
@@ -599,8 +599,9 @@ export function taskCompleted(
 }
 
 /**
- * The run that claimed a read-only completion finished normally. Its settled final answer must
- * carry the claimed evidence; otherwise the claim is dropped and the item stays active.
+ * The run that claimed a read-only completion ended. A settled final answer means it completed
+ * normally, so the accepted claim closes the item; an interrupted or failed run (no answer) drops
+ * the claim and the item stays active.
  */
 export function responseSettled(
   state: OwnerWorkState,
@@ -616,7 +617,7 @@ export function responseSettled(
     return unchanged(state);
   }
   const claim = item.evidence ?? "";
-  if (claim.length >= MIN_EVIDENCE_LENGTH && input.finalAnswer?.includes(claim) === true) {
+  if (claim.length >= MIN_EVIDENCE_LENGTH && input.finalAnswer !== null) {
     return finish(state, item, { evidence: claim, runId: input.runId, proof: "response" });
   }
   return changed(replace(state, { ...item, evidence: null, pendingRunId: null }));
