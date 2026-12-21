@@ -1822,6 +1822,8 @@ it.effect(
 
 it.effect.each([
   { resume: "native resume", supportsNativeResume: true, minutes: 2 },
+  { resume: "exclusive native resume", exclusive: true, supportsNativeResume: true, minutes: 1 },
+  { resume: "exclusive without resume", exclusive: true, supportsNativeResume: false, minutes: 30 },
   { resume: "no native resume", supportsNativeResume: false, minutes: 30 },
   {
     resume: "turn resume but no restart resume",
@@ -1831,11 +1833,11 @@ it.effect.each([
   },
 ])(
   "ProviderSessionManagerV2 releases an idle session with $resume after $minutes minutes",
-  ({ supportsNativeResume, canResumeAfterRestart, minutes }) =>
+  ({ supportsNativeResume, canResumeAfterRestart, exclusive, minutes }) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const capabilities = {
-        ...CodexCapabilities,
+        ...(exclusive ? ExclusiveCapabilities : CodexCapabilities),
         turns: { ...CodexCapabilities.turns, supportsNativeResume },
       };
       yield* Effect.gen(function* () {
