@@ -1,6 +1,13 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
-import { compactThreadFields, OrchestratorToolkit } from "./tools.ts";
+import {
+  OrchestratorMcpFailure,
+  type EnvironmentId,
+  type OrchestratorMcpThreadReadInput,
+  type OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts";
+import { compactThreadFields, OrchestratorToolkit, threadReadLimits } from "./tools.ts";
+import * as Cache from "effect/Cache";
 import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
@@ -9,7 +16,12 @@ import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import { validateRemotePrompt, withHandoverContext } from "../../delegatedTaskModes.ts";
-import { readCaller } from "../../threadAccess.ts";
+import {
+  readCaller,
+  readableDelegatedTaskId,
+  threadNotFound,
+  unavailable,
+} from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
@@ -165,16 +177,6 @@ const handlers = {
       return { ...page, threads: page.threads.map((row) => Struct.pick(row, compactThreadFields)) };
     }),
   ),
-  t3_thread_read: McpToolAccess.readsHistory(({ full, ...input }) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.readThread(
-        scope,
-        full ? { limit: 100, maxCharsPerItem: 20_000, ...input } : { ...input, compact: true },
-      );
-    }),
-  ),
   t3_thread_update: McpToolAccess.writesThreads(
     (input) => [input.threadId],
     (input) =>
@@ -292,6 +294,107 @@ const handlers = {
         return yield* service.interruptThread(scope, input);
       }),
   ),
-} satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
+} satisfies Omit<McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>, "t3_thread_read">;
 
-export const layer = McpToolAccess.toLayer(OrchestratorToolkit, handlers);
+const make = Effect.gen(function* () {
+  const budgets = yield* Cache.make({
+    capacity: 4096,
+    timeToLive: "6 hours",
+    lookup: (_key: string) =>
+      Effect.sync(() => ({ bytes: 0, reads: 0, lock: Semaphore.makeUnsafe(1) })),
+  });
+  const read = Effect.fn("t3_thread_read")(function* (
+    { full, ...input }: OrchestratorMcpThreadReadInput & { readonly full?: boolean | undefined },
+    remote?: { environmentId: EnvironmentId; page: OrchestratorMcpThreadReadResult },
+  ) {
+    const { scope, caller, threads } = yield* readCaller();
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const limit = Math.min(
+      input.limit ?? (full ? threadReadLimits.limit : 10),
+      threadReadLimits.limit,
+    );
+    const maxCharsPerItem = Math.min(
+      input.maxCharsPerItem ?? (full ? threadReadLimits.maxCharsPerItem : 500),
+      threadReadLimits.maxCharsPerItem,
+    );
+    const page = Effect.gen(function* () {
+      if (remote) return remote.page;
+      const result = yield* service.readThread(scope, {
+        ...input,
+        compact: !full,
+        limit,
+        maxCharsPerItem,
+      });
+      const clamped = [];
+      if (input.limit !== undefined && input.limit > limit) clamped.push(`limit=${limit}`);
+      if (input.maxCharsPerItem !== undefined && input.maxCharsPerItem > maxCharsPerItem)
+        clamped.push(`maxCharsPerItem=${maxCharsPerItem}`);
+      if (clamped.length > 0) {
+        return {
+          ...result,
+          note: `Clamped ${clamped.join(", ")}. Page with beforePosition=earlierPosition or afterPosition=nextPosition; for text use itemId and textOffset=nextTextOffset.`,
+        };
+      }
+      return maxCharsPerItem === threadReadLimits.maxCharsPerItem && result.note
+        ? { ...result, note: "For textTruncated items, use itemId with textOffset=nextTextOffset." }
+        : result;
+    });
+    // Provider sessions span turns. Background work belongs to the last run that launched it.
+    const runId = caller?.activeRunId ?? caller?.latestRunId;
+    if (!caller || !runId) return yield* page;
+    const target =
+      remote?.page.thread.threadId ?? readableDelegatedTaskId(input.threadId) ?? input.threadId;
+    const budget = yield* Cache.get(
+      budgets,
+      [caller.id, runId, remote?.environmentId ?? scope.environmentId, target].join("\0"),
+    );
+    return yield* budget.lock.withPermits(1)(
+      Effect.gen(function* () {
+        if (budget.bytes >= 150_000) {
+          // Never acknowledge a child result the caller will not receive.
+          const note = `Already read this thread ${budget.reads} times (${budget.bytes} bytes) this run. Budget exhausted, including full. Use what you have or ask a narrower question.`;
+          if (remote) {
+            const { thread } = remote.page;
+            return {
+              thread: Struct.pick(thread, ["threadId", "status", "link"]),
+              latestPosition: thread.itemCount > 0 ? thread.itemCount - 1 : null,
+              note,
+            };
+          }
+          const shell = yield* threads.getThreadShell(target).pipe(Effect.mapError(unavailable));
+          if (shell === null || shell.deletedAt !== null) {
+            return yield* threadNotFound(
+              threads,
+              scope,
+              target,
+              `Thread ${target} is no longer available.`,
+            );
+          }
+          return {
+            thread: {
+              threadId: target,
+              status: OrchestratorMcpService.threadStatus(shell),
+              link: McpInvocationContext.threadLinkFor(scope, target),
+            },
+            latestPosition: shell.visibleItemCount > 0 ? shell.visibleItemCount - 1 : null,
+            note,
+          };
+        }
+        const result = yield* page;
+        budget.bytes += OrchestratorMcpService.jsonBytes(result);
+        budget.reads++;
+        return result;
+      }),
+    );
+  });
+  return {
+    ...handlers,
+    t3_thread_read: McpToolAccess.afterForwarding(
+      McpToolAccess.readsHistory((input) => read(input)),
+      (input, environmentId, result) =>
+        "items" in result ? read(input, { environmentId, page: result }) : Effect.succeed(result),
+    ),
+  } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
+});
+
+export const layer = McpToolAccess.toLayer(OrchestratorToolkit, make);

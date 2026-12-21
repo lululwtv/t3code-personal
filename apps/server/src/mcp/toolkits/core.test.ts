@@ -944,6 +944,138 @@ it.effect(
     ),
 );
 
+const threadReadLayer = (threads: Partial<ThreadManagement.ThreadManagementServiceShape>) =>
+  layerOrchestratorToolkit.pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(NodeCrypto.layer),
+    Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)(threads)),
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+    Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
+    Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+    Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+    Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+    Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+    Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+    Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+    Layer.provide(
+      Layer.merge(Layer.mock(RemoteDelegation.RemoteDelegation)({}), HandoffTestkit.layerUnused),
+    ),
+  );
+
+it.effect(
+  "clamps thread pages and shares one byte budget across full and compact reads per run and target",
+  () => {
+    const target = ThreadId.make("history");
+    let activeRunId = RunId.make("first");
+    let count = 40;
+    const shell = (id: ThreadId) => ({
+      ...McpToolAccessTestkit.liveThreadShell(id, { activeRunId }),
+      visibleItemCount: count,
+    });
+    const rows = Array.from({ length: 40 }, (_, position): OrchestrationV2ProjectedTurnItem => {
+      const id = TurnItemId.make(`activity-${position}`);
+      return {
+        position,
+        visibility: "local",
+        sourceThreadId: target,
+        sourceItemId: id,
+        item: {
+          id,
+          threadId: target,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: position,
+          status: "completed",
+          title: null,
+          startedAt: null,
+          completedAt: null,
+          updatedAt: shell(target).updatedAt,
+          type: "reasoning",
+          streaming: false,
+          text: position % 5 === 0 ? "界".repeat(2000) : "Done.",
+        },
+      };
+    });
+    let pages = 0;
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const read = (args: Record<string, unknown>) =>
+        server
+          .callTool({
+            name: "t3_thread_read",
+            arguments: { threadId: target, view: "activity", ...args },
+          })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, client),
+            Effect.map((result) => result.structuredContent),
+          );
+      const clamped = yield* decodeThreadReadResult(
+        yield* read({ limit: 100, maxCharsPerItem: 2000 }),
+      );
+      expect(clamped.items).toHaveLength(20);
+      expect(clamped.items[0]?.nextTextOffset).toBe(1500);
+      expect(clamped.note).toContain("Clamped limit=20, maxCharsPerItem=1500");
+      expect(clamped.note).toContain("beforePosition=earlierPosition");
+      expect(clamped.note).toContain("textOffset=nextTextOffset");
+      const full = yield* decodeThreadReadResult(
+        yield* read({ full: true, beforePosition: clamped.earlierPosition }),
+      );
+      expect(full.items).toHaveLength(20);
+      expect(full.items[0]?.text).toHaveLength(1500);
+      yield* Effect.all(
+        Array.from({ length: 10 }, () => read({ full: true })),
+        { concurrency: "unbounded" },
+      );
+      expect(pages).toBe(6);
+      count++;
+      for (const args of [
+        {},
+        { full: true },
+        { itemId: rows[0]!.sourceItemId, textOffset: 1500 },
+      ]) {
+        expect(yield* read(args)).toMatchObject({
+          thread: { threadId: target, status: "running" },
+          latestPosition: 40,
+          note: expect.stringMatching(/6 times \(1\d{5} bytes\) this run/),
+        });
+      }
+      expect(pages).toBe(6);
+      expect(yield* read({ threadId })).toHaveProperty("items");
+      activeRunId = RunId.make("second");
+      const fresh = yield* decodeThreadReadResult(yield* read({}));
+      expect(fresh.items).toHaveLength(10);
+      expect(fresh.items[0]?.text).toHaveLength(500);
+    }).pipe(
+      Effect.provide(
+        threadReadLayer({
+          getThreadShell: (id) => Effect.succeed(shell(id)),
+          getThreadRecords: (id) =>
+            Effect.succeed(McpToolAccessTestkit.idleThreadProjection(shell(id))),
+          getProjectThreadRecords: ({ threadId: id }) =>
+            Effect.succeed(McpToolAccessTestkit.idleThreadProjection(shell(id))),
+          getRunCount: () => Effect.succeed(0),
+          getTimelinePage: (_, options) => {
+            pages++;
+            const end = Math.min(options.beforePosition ?? rows.length, rows.length);
+            return Effect.succeed({
+              items: rows.slice(end - options.limit, end),
+              totalItems: count,
+              hasMore: false,
+              hasEarlier: end > options.limit,
+            });
+          },
+        }),
+      ),
+    );
+  },
+);
+
 it.effect("discovers workflow stop targets and requires orchestration capability", () => {
   const threadId = ThreadId.make("workflow-parent");
   const shell = McpToolAccessTestkit.liveThreadShell(threadId);
@@ -1010,39 +1142,18 @@ it.effect("discovers workflow stop targets and requires orchestration capability
     expect(stopped).toEqual([{ threadId: "workflow-parent", subagentId: "workflow-coordinator" }]);
   }).pipe(
     Effect.provide(
-      layerOrchestratorToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
-            getProjectThreadRecords: () =>
-              Effect.succeed(McpToolAccessTestkit.idleThreadProjection(shell)),
-            getRunCount: () => Effect.succeed(1),
-            getTimelinePage: () =>
-              Effect.succeed({ items: [row], totalItems: 1, hasMore: false, hasEarlier: false }),
-            stopWorkflow: (input) =>
-              Effect.sync(() => {
-                stopped.push(input);
-              }),
+      threadReadLayer({
+        getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
+        getProjectThreadRecords: () =>
+          Effect.succeed(McpToolAccessTestkit.idleThreadProjection(shell)),
+        getRunCount: () => Effect.succeed(1),
+        getTimelinePage: () =>
+          Effect.succeed({ items: [row], totalItems: 1, hasMore: false, hasEarlier: false }),
+        stopWorkflow: (input) =>
+          Effect.sync(() => {
+            stopped.push(input);
           }),
-        ),
-        Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
-        Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
-        Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
-        Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
-        Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
-        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
-        Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-        Layer.provide(
-          Layer.merge(
-            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-            HandoffTestkit.layerUnused,
-          ),
-        ),
-      ),
+      }),
     ),
   );
 });

@@ -879,7 +879,7 @@ describe("orchestrator MCP toolkit", () => {
           expect(newer.items).toEqual([last]);
           const full = yield* page({ full: true });
           expect(full.recentRuns.length).toBeGreaterThan(1);
-          expect(full.items.at(-1)?.text).toBe(result.slice(0, 20_000));
+          expect(full.items.at(-1)?.text).toBe(result.slice(0, 1_500));
           const rest = yield* page({
             itemId: last.itemId,
             textOffset: last.nextTextOffset,

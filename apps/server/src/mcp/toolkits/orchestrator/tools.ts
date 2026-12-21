@@ -262,13 +262,28 @@ const ThreadListTool = Tool.make("t3_thread_list", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
 
+export const threadReadLimits = { limit: 20, maxCharsPerItem: 1_500 };
+
 const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
-    "Latest 10 messages or activity, 500 chars each. full: larger page + metadata. Older: beforePosition=earlierPosition. Forward: afterPosition=-1 then nextPosition. Child results mark delivery. Cite link verbatim.",
+    "Latest 10 messages/activity × 500 chars. full: more + metadata. Run budget. Older: beforePosition=earlierPosition. Forward: afterPosition=-1 then nextPosition. Child results mark delivery. Cite link verbatim.",
   parameters: OrchestratorMcpThreadReadInput.mapFields(
-    Struct.assign({ full: Schema.optional(Schema.Boolean) }),
+    Struct.assign({
+      limit: OrchestratorMcpThreadReadInput.fields.limit.annotate({ description: "Max 20." }),
+      maxCharsPerItem: OrchestratorMcpThreadReadInput.fields.maxCharsPerItem.annotate({
+        description: "Max 1500.",
+      }),
+      full: Schema.optional(Schema.Boolean),
+    }),
   ),
-  success: OrchestratorMcpThreadReadResult,
+  success: Schema.Union([
+    OrchestratorMcpThreadReadResult,
+    Schema.Struct({
+      thread: OrchestratorMcpThreadListItem.mapFields(Struct.pick(["threadId", "status", "link"])),
+      latestPosition: Schema.NullOr(Schema.Int),
+      note: Schema.String,
+    }),
+  ]),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
