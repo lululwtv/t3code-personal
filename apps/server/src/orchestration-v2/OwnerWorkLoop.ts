@@ -567,25 +567,20 @@ const make = Effect.gen(function* () {
       if (dispatch.followUp) return false;
       let target = ThreadId.make(dispatch.reviewer ?? dispatch.ownerThreadId);
       let shell = yield* threads.getThreadShell(target);
-      // Only a thread with a completed run can be marked unread: an assigning thread still in its
-      // first run is flagged when that run ends (its run end recovers pending dispatches).
-      if (
-        dispatch.kind === "escalate" &&
-        dispatch.reviewer &&
-        isLive(shell) &&
-        !shell.latestRunCompletedAt &&
-        shell.activeRunId !== null
-      )
-        return false;
-      // An escalation must reach someone: a gone or never-run assigning thread falls back to
-      // flagging the owner.
-      if (
-        dispatch.kind === "escalate" &&
-        dispatch.reviewer &&
-        (!isLive(shell) || !shell.latestRunCompletedAt)
-      ) {
-        target = ThreadId.make(dispatch.ownerThreadId);
-        shell = yield* threads.getThreadShell(target);
+      if (dispatch.kind === "escalate" && dispatch.reviewer) {
+        const lastRunCompletion = isLive(shell)
+          ? (shell.latestRunCompletedAt ??
+            (Option.isSome(projections)
+              ? yield* projections.value.getLastRunCompletion(target)
+              : null))
+          : null;
+        if (lastRunCompletion === null) {
+          // A first run's end recovers the pending escalation. A gone or never-run assigner
+          // cannot be flagged, so route the escalation to its owner.
+          if (isLive(shell) && shell.activeRunId !== null) return false;
+          target = ThreadId.make(dispatch.ownerThreadId);
+          shell = yield* threads.getThreadShell(target);
+        }
       }
       if (!isLive(shell)) return false;
       if (target !== dispatch.ownerThreadId) {
