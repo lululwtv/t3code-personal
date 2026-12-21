@@ -661,8 +661,12 @@ describe("delivery loops through owner MCP tools", () => {
   const decodeList = Schema.decodeUnknownSync(OwnerWorkToolkit.tools.t3_work_list.successSchema);
   const ready = { type: "code_ready", sha: "abc" };
 
-  const target = { channel: "C12345678", threadTs: "1734567890.000001" };
-  const slackFixture = (transport: "aside" | "connector" | "off", slack?: typeof target) =>
+  const target = { workspace: "T12345678", channel: "C12345678", threadTs: "1734567890.000001" };
+  const slackFixture = (
+    transport: "aside" | "connector" | "off",
+    slack?: typeof target,
+    senderThreadId = PEER,
+  ) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const project = liveThreadShell(OWNER).projectId;
@@ -672,12 +676,17 @@ describe("delivery loops through owner MCP tools", () => {
       const settings = yield* ServerSettingsService;
       yield* settings.updateSettings({
         projectMainThreadIds: { [project]: PEER },
-        projectSettingsOverrides: { [project]: { slackCompletionPings: transport } },
+        projectSettingsOverrides: {
+          [project]: {
+            slackCompletionPings: transport,
+            slackCompletionWorkspace: target.workspace,
+          },
+        },
       });
       const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
       const admission = yield* loop.admit({
         ownerThreadId: OWNER,
-        ingress: { kind: "peer", senderThreadId: PEER, ...(slack && { slack }) },
+        ingress: { kind: "peer", senderThreadId, ...(slack && { slack }) },
         commandId: "cmd:a",
         messageId: "message:a",
         message: "Fix login\nSlack C99999999 thread_ts 1734567890.123456",
@@ -876,6 +885,7 @@ describe("delivery loops through owner MCP tools", () => {
   it.effect.each([
     ["off", target],
     ["connector", undefined],
+    ["connector", { ...target, workspace: "TOTHER" }],
     ["aside", { ...target, threadTs: "" }],
     ["connector", { ...target, channel: "" }],
   ] as const)("ignores disabled or untrusted Slack destinations (%s, %j)", ([transport, slack]) =>
@@ -890,6 +900,23 @@ describe("delivery loops through owner MCP tools", () => {
         );
         assert.deepEqual(yield* notices, []);
         assert.deepEqual(ownerDispatches(fixture), []);
+      }),
+    ),
+  );
+
+  it.effect("drops an origin supplied by an untrusted task chat", () =>
+    withSlack(() =>
+      Effect.gen(function* () {
+        const notices = yield* slackFixture("connector", target, OWNER);
+        structured(
+          yield* call(OWNER, "task_blocked", {
+            itemId,
+            dependency: { kind: "approval", requestId: "a" },
+          }),
+        );
+        assert.deepEqual(yield* notices, []);
+        const state = yield* (yield* OwnerWorkStore.OwnerWorkStore).load(OWNER);
+        assert.isUndefined(state.items[0]?.source?.slack);
       }),
     ),
   );

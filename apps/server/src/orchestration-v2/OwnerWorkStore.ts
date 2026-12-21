@@ -33,6 +33,7 @@ import {
 } from "./OwnerWork.ts";
 
 interface ItemRow {
+  readonly slack_workspace: string | null;
   readonly slack_channel: string | null;
   readonly slack_thread_ts: string | null;
   readonly loop_json: string | null;
@@ -139,9 +140,14 @@ const toItem = (row: ItemRow, dependency: WorkDependency | null): WorkItem => ({
               ? "user"
               : { threadId: row.source_sender },
           envelope: row.source_envelope,
-          ...(row.slack_channel &&
+          ...(row.slack_workspace &&
+            row.slack_channel &&
             row.slack_thread_ts && {
-              slack: { channel: row.slack_channel, threadTs: row.slack_thread_ts },
+              slack: {
+                workspace: row.slack_workspace,
+                channel: row.slack_channel,
+                threadTs: row.slack_thread_ts,
+              },
             }),
         },
 });
@@ -170,6 +176,7 @@ interface SlackWake {
   readonly projectId: ProjectId;
   readonly channel: string;
   readonly threadTs: string;
+  readonly workspace: string;
   readonly transport: "aside" | "connector";
   readonly text: string;
 }
@@ -292,7 +299,7 @@ const make = Effect.gen(function* () {
             item_id, owner_thread_id, source_id, seq, title, next_step, status, held_status,
             dependency_json, dependency_key, evidence, completed_run_id,
             completion_proof, pending_run_id, revision,
-            source_command_id, source_message_id, source_sender, source_envelope, slack_channel, slack_thread_ts,
+            source_command_id, source_message_id, source_sender, source_envelope, slack_workspace, slack_channel, slack_thread_ts,
             accepted_at, created_at, updated_at
           ) VALUES (
             ${item.id}, ${item.ownerThreadId}, ${item.sourceId}, ${item.seq}, ${item.title},
@@ -301,7 +308,7 @@ const make = Effect.gen(function* () {
             ${item.pendingRunId}, ${item.revision}, ${item.source?.commandId ?? null},
             ${item.source?.messageId ?? null}, ${senderColumn(item.source)},
             ${item.source?.envelope ?? null},
-            ${item.source?.slack?.channel ?? null}, ${item.source?.slack?.threadTs ?? null},
+            ${item.source?.slack?.workspace ?? null}, ${item.source?.slack?.channel ?? null}, ${item.source?.slack?.threadTs ?? null},
             ${item.status === "completed" ? now : null}, ${now}, ${now}
           )
           ON CONFLICT (item_id) DO UPDATE SET
@@ -358,7 +365,12 @@ const make = Effect.gen(function* () {
           if (!owner) continue;
           const transport = resolveProjectSettings(settings, owner.project_id).settings
             .slackCompletionPings;
-          if (transport === "off") continue;
+          if (
+            transport === "off" ||
+            item.source?.slack?.workspace !==
+              resolveProjectSettings(settings, owner.project_id).settings.slackCompletionWorkspace
+          )
+            continue;
           yield* sql`
             INSERT INTO owner_work_notices (channel, item_id, transition, sha, text, created_at, slack_project_id, slack_transport)
             VALUES ('slack', ${item.id}, ${slack.transition}, ${slack.sha}, ${slack.text}, ${now}, ${owner.project_id}, ${transport})
@@ -492,7 +504,7 @@ const make = Effect.gen(function* () {
     pendingSlack: Effect.fn("OwnerWorkStore.pendingSlack")(function* (owner) {
       return yield* sql<SlackWake>`
         SELECT n.id, n.text, n.slack_transport AS transport, n.slack_project_id AS projectId,
-          w.slack_channel AS channel, w.slack_thread_ts AS threadTs
+          w.slack_workspace AS workspace, w.slack_channel AS channel, w.slack_thread_ts AS threadTs
         FROM latest_owner_work_notices n JOIN owner_work_items w USING (item_id)
         WHERE n.channel = 'slack' AND n.wake_thread_id IS NULL AND n.sent_ts IS NULL AND n.refusal_reason IS NULL
           ${owner === undefined ? sql`` : sql`AND w.owner_thread_id = ${owner}`}

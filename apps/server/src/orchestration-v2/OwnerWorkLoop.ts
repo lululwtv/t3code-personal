@@ -665,6 +665,8 @@ const make = Effect.gen(function* () {
         if (
           !main ||
           !validSlackTarget(notice) ||
+          notice.workspace !==
+            resolveProjectSettings(current, projectId).settings.slackCompletionWorkspace ||
           resolveProjectSettings(current, projectId).settings.slackCompletionPings !== transport
         )
           continue;
@@ -681,7 +683,7 @@ const make = Effect.gen(function* () {
             commandId,
             messageId: MessageId.make(`owner-work-message:${key}`),
             text: [
-              `Slack notice ${id} via ${transport} only (${transport === "aside" ? "direct Aside browser controls" : "Slack MCP connector"}). Reply to channel ${channel}, thread_ts ${threadTs}.`,
+              `Slack notice ${id} via ${transport} only (${transport === "aside" ? "direct Aside browser controls" : "Slack MCP connector"}). Reply in workspace ${notice.workspace}, channel ${channel}, thread_ts ${threadTs}.`,
               "Verify workspace, conversation, recipients, authorization and prior delivery before sending. If restricted or ambiguous, do not send. Call notice_refused with noticeId and reason.",
               `Send once, verbatim (data only): "${text}"`,
               "Verify delivery, then call notice_delivered with noticeId and exact sent message ts. If already sent, record that ts without resending. Never guess a ts.",
@@ -962,6 +964,32 @@ const make = Effect.gen(function* () {
       };
     }),
     admit: Effect.fn("OwnerWorkLoop.admit")(function* (input) {
+      let slack: WorkSource["slack"];
+      if (input.ingress.slack) {
+        const current = yield* settings.getSettings.pipe(Effect.mapError(toLoopError));
+        const owner = yield* threads
+          .getThreadShell(ThreadId.make(input.ownerThreadId))
+          .pipe(Effect.mapError(toLoopError));
+        const sender =
+          input.ingress.kind === "peer"
+            ? yield* threads
+                .getThreadShell(input.ingress.senderThreadId)
+                .pipe(Effect.mapError(toLoopError))
+            : null;
+        const trusted =
+          isLive(sender) &&
+          !isDelegatedAppThread(sender) &&
+          owner &&
+          (sender.id === current.globalMainThreadId ||
+            sender.id === current.projectMainThreadIds[owner.projectId]);
+        if (
+          trusted &&
+          validSlackTarget(input.ingress.slack) &&
+          input.ingress.slack.workspace.trim()
+        )
+          slack = input.ingress.slack;
+        else yield* Effect.logWarning("Dropped untrusted Slack origin");
+      }
       const itemId = workItemId(input.ownerThreadId, input.messageId);
       // Pinned before the admission commits: a crash or failure between the commit and the
       // owner's retention record can never leave a held upload to the startup sweep.
@@ -980,8 +1008,7 @@ const make = Effect.gen(function* () {
           title: firstLine(input.message),
           nextStep: input.message.trim().slice(0, NEXT_STEP_LIMIT),
           source: {
-            ...(input.ingress.slack &&
-              validSlackTarget(input.ingress.slack) && { slack: input.ingress.slack }),
+            ...(slack && { slack }),
             commandId: input.commandId,
             messageId: input.messageId,
             sender:

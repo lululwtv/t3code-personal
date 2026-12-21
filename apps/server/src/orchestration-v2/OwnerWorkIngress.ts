@@ -136,6 +136,7 @@ export const withPeerIngress = <A, E, R>(
   input: {
     readonly senderThreadId: ThreadId | undefined;
     readonly senderIsDelegate: boolean;
+    readonly slackOrigin?: NonNullable<OwnerWorkLoop.WorkIngress["slack"]> | undefined;
     readonly ownerWakeRunId?: string | undefined;
     readonly target: Parameters<typeof isDelegatedAppThread>[0];
     readonly targetThreadId: ThreadId;
@@ -159,7 +160,11 @@ export const withPeerIngress = <A, E, R>(
     input.message.trim() === ""
   ) {
     return input.ownerWakeRunId === undefined
-      ? send
+      ? input.slackOrigin
+        ? Effect.logWarning("Dropped Slack origin on ineligible peer ingress").pipe(
+            Effect.andThen(send),
+          )
+        : send
       : Effect.fail(
           new OwnerWorkLoop.OwnerWorkLoopError({
             message: "Owner wakes require an assigning thread and a queued send.",
@@ -192,7 +197,11 @@ export const withPeerIngress = <A, E, R>(
       Effect.flatMap((envelope) =>
         work.admit({
           ownerThreadId: input.targetThreadId,
-          ingress: { kind: "peer", senderThreadId },
+          ingress: {
+            kind: "peer",
+            senderThreadId,
+            ...(input.slackOrigin && { slack: input.slackOrigin }),
+          },
           commandId: input.commandId,
           messageId: input.messageId,
           message: input.message,

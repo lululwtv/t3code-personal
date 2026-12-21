@@ -613,6 +613,16 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
+  slackOrigin: Schema.optional(
+    Schema.Struct({
+      workspace: Schema.String,
+      channel: Schema.String,
+      threadTs: Schema.String,
+    }).annotate({
+      description:
+        "For Slack work, routing mains pass the source workspace ID, channel and thread timestamp.",
+    }),
+  ),
   ownerWakeRunId: Schema.optional(RunId),
   handoverContext: Schema.optional(OrchestratorMcpHandoverContext),
   environmentId: OrchestratorMcpEnvironmentTarget,

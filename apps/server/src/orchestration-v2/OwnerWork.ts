@@ -35,7 +35,11 @@ export type WorkItemStatus =
 
 /** The message that admitted an item, kept so its first delivery can be replayed exactly. */
 export interface WorkSource {
-  readonly slack?: { readonly channel: string; readonly threadTs: string };
+  readonly slack?: {
+    readonly workspace: string;
+    readonly channel: string;
+    readonly threadTs: string;
+  };
   readonly commandId: string;
   readonly messageId: string;
   /** `user` or the sending peer thread. */

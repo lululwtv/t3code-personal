@@ -1245,6 +1245,7 @@ const SlackCompletionPings = Schema.Literals(["off", "aside", "connector"]);
 export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "deliveryMode",
   "slackCompletionPings",
+  "slackCompletionWorkspace",
   "worktreeCleanup",
   "defaultModelSelection",
   "defaultRuntimeMode",
@@ -1287,6 +1288,7 @@ export type ProjectProviderInstanceOverride = typeof ProjectProviderInstanceOver
 export const ProjectSettingsOverrides = Schema.Struct({
   deliveryMode: Schema.optionalKey(DeliveryMode),
   slackCompletionPings: Schema.optionalKey(SlackCompletionPings),
+  slackCompletionWorkspace: Schema.optionalKey(Schema.String),
   worktreeCleanup: Schema.optionalKey(WorktreeCleanup),
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
@@ -1563,6 +1565,7 @@ export const ServerSettings = Schema.Struct({
   slackCompletionPings: SlackCompletionPings.pipe(
     Schema.withDecodingDefault(Effect.succeed("off")),
   ),
+  slackCompletionWorkspace: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   defaultProjectScripts: Schema.Array(ProjectScript).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -2305,6 +2308,7 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultAutoPull: Schema.optionalKey(Schema.Boolean),
   deliveryMode: Schema.optionalKey(DeliveryMode),
   slackCompletionPings: Schema.optionalKey(SlackCompletionPings),
+  slackCompletionWorkspace: Schema.optionalKey(Schema.String),
   defaultProjectScripts: Schema.optionalKey(Schema.Array(ProjectScript)),
   projectScriptOverrides: Schema.optionalKey(
     Schema.Record(ProjectId, Schema.NullOr(Schema.Array(ProjectScript))),
