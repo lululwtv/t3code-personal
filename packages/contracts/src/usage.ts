@@ -4,6 +4,7 @@ import {
   ForwardCompatibleArray,
   NonBlankString,
   NonNegativeInt,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
@@ -157,6 +158,33 @@ export const UsageSummaryInput = Schema.Struct({
   ifRevision: Schema.optional(TrimmedNonEmptyString),
 });
 export type UsageSummaryInput = typeof UsageSummaryInput.Type;
+
+export const ThreadUsageInput = Schema.Struct({
+  threadIds: Schema.Array(ThreadId.check(Schema.isMaxLength(512))).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(100),
+  ),
+});
+export type ThreadUsageInput = typeof ThreadUsageInput.Type;
+
+/**
+ * One row per distinct, non-deleted thread. Counts exclude local commands and unfinished turns.
+ * Sums include known partial counters and are null when never reported. Input includes cache
+ * reads and writes, output includes reasoning. Missing turns = completed − complete − partial.
+ */
+export const ThreadUsageTotals = Schema.Struct({
+  threadId: ThreadId,
+  completedTurns: NonNegativeInt,
+  completeTurns: NonNegativeInt,
+  partialTurns: NonNegativeInt,
+  inputTurns: NonNegativeInt,
+  outputTurns: NonNegativeInt,
+  cachedInputTurns: NonNegativeInt,
+  inputTokens: Schema.NullOr(NonNegativeInt),
+  cachedInputTokens: Schema.NullOr(NonNegativeInt),
+  outputTokens: Schema.NullOr(NonNegativeInt),
+});
+export type ThreadUsageTotals = typeof ThreadUsageTotals.Type;
 
 /** An enabled provider whose usage files T3 has not been allowed to read yet. Nothing was read. */
 export const UsageAccessRequest = Schema.Struct({
