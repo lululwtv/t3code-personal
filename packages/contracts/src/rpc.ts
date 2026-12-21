@@ -951,6 +951,7 @@ const WsOwnerQueueControlRpc = Rpc.make(WS_METHODS.ownerQueueControl, {
   error: Schema.Union([OwnerQueueError, EnvironmentAuthorizationError]),
 });
 
+/** @public */
 export const WsOrchestratorMemorySubscribeRpc = Rpc.make("orchestratorMemory.subscribe", {
   payload: OrchestratorMemorySubscribeInput,
   success: OrchestratorMemoryEvent,
@@ -958,6 +959,7 @@ export const WsOrchestratorMemorySubscribeRpc = Rpc.make("orchestratorMemory.sub
   stream: true,
 });
 
+/** @public */
 export const WsOrchestratorMemoryControlRpc = Rpc.make("orchestratorMemory.control", {
   payload: OrchestratorMemoryControlInput,
   success: OrchestratorMemoryEntry,
