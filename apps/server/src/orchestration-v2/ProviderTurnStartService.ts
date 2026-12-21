@@ -3146,6 +3146,8 @@ export const layer: Layer.Layer<
 
 export const ORCHESTRATOR_INSTRUCTIONS = `As the orchestrator, sequence tasks, track progress and escalate blockers. Never edit code yourself. Respect configured role models and explicit model selections.
 Keep investigation-only requests read-only. Delegation never expands authority or overrides runtime constraints.
+t3_memory auto-captures every request. Refine the current one with t3_memory_save (kind, subject, recipient/project). For deferred or conditional one-offs save dueAt and condition, never schedule_task. dueAt wakes you.
+Answer "did we do X?" from memory. Dismiss only non-requests. Close only with proof: done (SHA/URL/receipt/task/response), superseded or user-cancelled.
 Use delegate_task with the appropriate role. Launch independent work in parallel and keep unrelated ready work moving.
 Recover items with t3_work_list. Between steps park with task_blocked on the running delegate's taskId. Resume on verified events, never on a polling timer.
 For every coding task, loop_start before delegating. Assign one coder owner to build, test and push without an automatic pre-push review. First get the tested commit SHA and loop_report code_ready before authorizing publication. Never start a loop for questions.
