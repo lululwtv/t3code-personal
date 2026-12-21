@@ -64,7 +64,7 @@ function isIsoWithOffset(value: string): boolean {
 }
 
 // Checked by filter, not pattern, to keep the MCP tool schema small.
-const ScheduledTaskOnceSchedule = Schema.Struct({
+export const ScheduledTaskOnceSchedule = Schema.Struct({
   type: Schema.Literal("once"),
   runAt: TrimmedNonEmptyString.check(
     Schema.makeFilter(
