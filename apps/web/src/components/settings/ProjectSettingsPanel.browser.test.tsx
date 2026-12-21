@@ -20,6 +20,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
 import * as Cause from "effect/Cause";
@@ -233,6 +234,14 @@ async function mountPanel(search: Omit<SettingsScopeSearch, "project"> = {}) {
     path: "settings",
     validateSearch: validateSettingsRouteSearch,
     search: { middlewares: [retainSettingsScope] },
+    component: () => (
+      <SettingsScopeProvider
+        search={settingsRoute.useSearch()}
+        onChange={(next) => void router.navigate({ to: "/settings/projects", search: () => next })}
+      >
+        <Outlet />
+      </SettingsScopeProvider>
+    ),
   });
   const projectsRoute = createRoute({
     getParentRoute: () => settingsRoute,
