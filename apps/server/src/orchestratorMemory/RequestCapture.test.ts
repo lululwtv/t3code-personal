@@ -1,0 +1,194 @@
+import { assert, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  EventId,
+  MessageId,
+  type OrchestrationV2ConversationMessage,
+  ProjectId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as ApplicationEvents from "../persistence/OrchestrationEventStore.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as Memory from "./OrchestratorMemoryStore.ts";
+import * as RequestCapture from "./RequestCapture.ts";
+
+const ownerThreadId = ThreadId.make("main");
+const project = ThreadId.make("project-main");
+const testLayer = Layer.merge(RequestCapture.layer, Memory.layer).pipe(
+  Layer.provide(ApplicationEvents.layer),
+  Layer.provide(
+    ServerSettings.layerTest({
+      globalMainThreadId: ownerThreadId,
+      projectMainThreadIds: { [ProjectId.make("project")]: project },
+    }),
+  ),
+  Layer.provideMerge(Sqlite.layerMemory),
+);
+
+const submit = Effect.fn("test.submit")(function* (
+  id: string,
+  fields: Partial<OrchestrationV2ConversationMessage> = {},
+) {
+  const events = yield* EventStore.EventStoreV2;
+  const sql = yield* SqlClient.SqlClient;
+  const now = yield* DateTime.now;
+  const threadId = fields.threadId ?? ownerThreadId;
+  yield* sql.withTransaction(
+    events.append({
+      events: [
+        {
+          id: EventId.make(id),
+          type: "message.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: MessageId.make(id),
+            threadId,
+            role: "user",
+            createdBy: "user",
+            creationSource: "web",
+            text: "change Atlantis",
+            runId: null,
+            nodeId: null,
+            streaming: false,
+            attachments: [],
+            createdAt: now,
+            updatedAt: now,
+            ...fields,
+          },
+        },
+      ],
+    }),
+  );
+});
+
+it.effect(
+  "captures accepted user messages once on their owning main and rolls back with intake",
+  () =>
+    Effect.gen(function* () {
+      const memory = yield* Memory.OrchestratorMemoryStore;
+      const sql = yield* SqlClient.SqlClient;
+      yield* Effect.flip(
+        sql.withTransaction(submit("aborted").pipe(Effect.andThen(Effect.fail("abort")))),
+      );
+      yield* submit("one", { text: "  change   \nAtlantis " + "x".repeat(180) });
+      yield* submit("retry", { id: MessageId.make("one") });
+      yield* submit("two", {
+        threadId: project,
+        creationSource: "mobile",
+        text: "[T3 Code: agent] hi",
+      });
+      const [first, ...rest] = yield* memory.list(ownerThreadId);
+      assert.deepEqual(rest, []);
+      assert.include(first, {
+        kind: "request",
+        createdBy: "system",
+        sourceMessageId: MessageId.make("one"),
+        status: "requested",
+        subject: "change Atlantis " + "x".repeat(144),
+        steeredAt: null,
+      });
+      assert.deepEqual(
+        (yield* memory.list(project)).map((entry) => entry.subject),
+        ["[T3 Code: agent] hi"],
+      );
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("commits messages and other steers when a memory statement fails", () =>
+  Effect.gen(function* () {
+    const memory = yield* Memory.OrchestratorMemoryStore;
+    const events = yield* EventStore.EventStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TEMP TRIGGER fail_memory BEFORE INSERT ON orchestrator_memory
+      WHEN NEW.source_message_id = 'failed'
+      BEGIN SELECT RAISE(ABORT, 'injected memory failure'); END
+    `;
+    yield* submit("failed");
+    const stored = yield* events.read({ threadId: ownerThreadId }).pipe(Stream.runCollect);
+    assert.deepEqual(stored.map(({ event }) => event.id), ["failed"]);
+    assert.deepEqual(yield* memory.list(ownerThreadId), []);
+
+    yield* memory.save({ ownerThreadId, actor: "agent", subject: "first" });
+    yield* memory.save({ ownerThreadId, actor: "agent", subject: "second" });
+    yield* sql`
+      CREATE TEMP TRIGGER fail_steer BEFORE UPDATE ON orchestrator_memory
+      WHEN OLD.seq = 1
+      BEGIN SELECT RAISE(ABORT, 'injected steer failure'); END
+    `;
+    yield* submit("next");
+    const entries = yield* memory.list(ownerThreadId);
+    assert.deepEqual(
+      entries.map((entry) => entry.steeredToSeq),
+      [null, 3, null],
+    );
+    assert.equal(entries[2]?.sourceMessageId, "next");
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("ignores automation, peers, tool messages, non-owners and controls", () =>
+  Effect.gen(function* () {
+    const memory = yield* Memory.OrchestratorMemoryStore;
+    const task = ThreadId.make("task");
+    yield* submit("other", { threadId: task });
+    yield* submit("agent", { createdBy: "agent", text: "[Telegram] from the user" });
+    yield* submit("peer", { senderThreadId: task });
+    yield* submit("linked", {
+      linkedSender: { threadId: task, environmentId: EnvironmentId.make("other"), title: "peer" },
+    });
+    yield* submit("tool", { creationSource: "mcp" });
+    yield* submit("scheduled", { scheduledTaskId: ScheduledTaskId.make("schedule") });
+    yield* submit("wake", { creationSource: "server", createdBy: "system" });
+    yield* submit("slash", { text: "  /compact" });
+    yield* submit("control", { text: " !work pause 1" });
+    assert.deepEqual(yield* memory.list(task), []);
+    assert.deepEqual(yield* memory.list(ownerThreadId), []);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("records only the first steer until a save and never changes a status", () =>
+  Effect.gen(function* () {
+    const memory = yield* Memory.OrchestratorMemoryStore;
+    const base = { ownerThreadId, actor: "agent" } as const;
+    yield* submit("first");
+    yield* memory.save({ ...base, seq: 1, status: "in_progress" });
+    yield* memory.save({ ...base, subject: "later", status: "deferred" });
+    yield* memory.save({
+      ...base,
+      subject: "answered",
+      status: "done",
+      evidence: { kind: "response", ref: "answer" },
+    });
+    yield* submit("second");
+    yield* submit("third");
+    const entries = yield* memory.list(ownerThreadId);
+    assert.deepEqual(
+      entries.map((entry) => [entry.status, entry.steeredToSeq]),
+      [
+        ["in_progress", 4],
+        ["deferred", null],
+        ["done", null],
+        ["requested", 5],
+        ["requested", null],
+      ],
+    );
+    assert.equal(entries[0]?.statusReason, "steered to #4 on 1970-01-01");
+    yield* memory.save({ ...base, seq: 1, action: "edit" });
+    yield* submit("duplicate", { id: MessageId.make("third") });
+    assert.equal((yield* memory.list(ownerThreadId))[0]?.steeredToSeq, 4);
+    yield* submit("fourth");
+    const after = yield* memory.list(ownerThreadId);
+    assert.equal(after[0]?.steeredToSeq, 6);
+    assert.equal(after[0]?.status, "in_progress");
+    assert.deepEqual(after[3], entries[3]);
+  }).pipe(Effect.provide(testLayer)),
+);

@@ -2,6 +2,7 @@ import { ThreadId, type RoadmapEvent, type ProjectId, type RoadmapItem } from "@
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
@@ -9,7 +10,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import { PersistenceDecodeError, PersistenceSqlError } from "../persistence/Errors.ts";
-import { DeliveryLoop, type DeliveryResult } from "./DeliveryLoop.ts";
+import { DeliveryLoop, requiredStep, type DeliveryResult } from "./DeliveryLoop.ts";
 import {
   dependencyKey,
   dependencyResolved,
@@ -86,9 +87,11 @@ const encodeDependency = Schema.encodeEffect(DependencyJson);
 const LoopJson = Schema.fromJsonString(DeliveryLoop);
 const decodeLoop = Schema.decodeUnknownEffect(LoopJson);
 const encodeLoop = Schema.encodeEffect(LoopJson);
-const loopView = ({ heldStage: _heldStage, findings, ...view }: DeliveryLoop) => ({
+const loopView = ({ heldStage: _heldStage, ownerProgress: _progress, ...view }: DeliveryLoop) => ({
   ...view,
-  findings: findings.length,
+  reviewedSha: null,
+  verdict: null,
+  findings: 0,
 });
 const readLoop = Effect.fn("OwnerWorkStore.readLoop")(function* (json: string | null) {
   if (json === null) return {};
@@ -221,7 +224,12 @@ const make = Effect.gen(function* () {
             row,
             row.dependency_json === null ? null : yield* decodeDependency(row.dependency_json),
           );
-          return { ...item, ...(yield* readLoop(row.loop_json)) };
+          const saved = yield* readLoop(row.loop_json);
+          return {
+            ...item,
+            ...saved,
+            nextStep: saved.loop ? requiredStep(saved.loop) : item.nextStep,
+          };
         }),
       ),
       dispatches: yield* Effect.forEach(dispatches, toDispatch),
@@ -253,6 +261,7 @@ const make = Effect.gen(function* () {
             ${item.status === "completed" ? now : null}, ${now}, ${now}
           )
           ON CONFLICT (item_id) DO UPDATE SET
+            next_step = excluded.next_step,
             status = excluded.status,
             held_status = excluded.held_status,
             dependency_json = excluded.dependency_json,
@@ -268,9 +277,9 @@ const make = Effect.gen(function* () {
               ELSE owner_work_items.accepted_at
             END,
             updated_at = excluded.updated_at
-          WHERE (status, held_status, dependency_json, evidence, completed_run_id,
+          WHERE (next_step, status, held_status, dependency_json, evidence, completed_run_id,
                  completion_proof, pending_run_id, revision)
-            IS NOT (excluded.status, excluded.held_status, excluded.dependency_json,
+            IS NOT (excluded.next_step, excluded.status, excluded.held_status, excluded.dependency_json,
                     excluded.evidence, excluded.completed_run_id, excluded.completion_proof,
                     excluded.pending_run_id, excluded.revision)
         `;
@@ -377,6 +386,10 @@ const make = Effect.gen(function* () {
         // Subscribe before reading so a commit during the snapshot cannot be missed.
         const subscription = yield* PubSub.subscribe(committed);
         const items = yield* listRoadmap();
+        const previous = Map.groupBy(items, (item) => item.threadId);
+        // A missing thread projection leaves only item IDs to match on the first upsert.
+        const unlinked = new Map(previous.get(null)?.map((item) => [item.id, item]));
+        previous.delete(null);
         return Stream.concat(
           Stream.make({ type: "snapshot" as const, items }),
           Stream.fromSubscription(subscription).pipe(
@@ -387,6 +400,13 @@ const make = Effect.gen(function* () {
                 items: rows,
               })),
             ),
+            Stream.filter(({ ownerThreadId, items: rows }) => {
+              const last = previous.get(ownerThreadId) ?? rows.map((row) => unlinked.get(row.id));
+              for (const row of rows) unlinked.delete(row.id);
+              if (rows.length === 0) previous.delete(ownerThreadId);
+              else previous.set(ownerThreadId, rows);
+              return !Equal.equals(last, rows);
+            }),
           ),
         );
       }),
@@ -509,8 +529,7 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(OwnerWorkStore, make);
 
-/** The checkpoint every provider turn, steer and resume carries for a thread with open work. */
-const OWNER_WORK_CONTEXT_KEY = "t3_owner_work";
+export const OWNER_WORK_CONTEXT_KEY = "t3_owner_work";
 
 export const checkpointEntries = Effect.fn("OwnerWork.checkpointEntries")(function* (
   store: OwnerWorkStore["Service"],

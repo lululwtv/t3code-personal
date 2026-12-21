@@ -3,10 +3,17 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import {
+  type DeliveryLoop,
+  type DeliveryResult,
+  requiredStep,
+} from "../../../orchestration-v2/DeliveryLoop.ts";
+import {
+  deferredItemId,
   dependencyKey,
   isOpen,
   isDeferredWork,
   type OwnerWorkState,
+  type WorkItem,
   type WorkResult,
   QUEUED_TITLE,
 } from "../../../orchestration-v2/OwnerWork.ts";
@@ -19,6 +26,17 @@ const REJECTIONS = {
   unauthorized: "Only the owning thread can change its work.",
   unknown_item: "No such work item on this thread; call `t3_work_list`.",
   not_active: "That item is not this thread's active item; call `t3_work_list`.",
+  not_started: "Call `loop_start` for this item first.",
+  wrong_stage: "Check the required step in `t3_work_list` before reporting.",
+  loop_exists: "Loop already started. Omit maxRounds to read it.",
+  loop_open: "Finish the delivery loop first. Check `t3_work_list`.",
+  loop_unreadable: "Cannot read the saved loop. Ask the user to recover it.",
+  invalid_max_rounds: "Set maxRounds to a non-negative safe integer.",
+  missing_sha: "Provide a nonblank commit SHA.",
+  unchanged_sha: "Submit a new commit SHA after fixing the failure.",
+  stale_sha: "That SHA is not the current head SHA. Report code_ready for new commits first.",
+  unreviewed_sha: "Check the publishable SHA in `t3_work_list`.",
+  missing_findings: "Check the required step in `t3_work_list`.",
   missing_evidence: "Completion needs evidence for the acceptance condition.",
   held: "That item is held by the user.",
   queue_changed: "The queue changed. Reload it and try again.",
@@ -29,18 +47,35 @@ const REJECTIONS = {
     "The evidence must quote output from this run's own tool, command or delegate results. For read-only work, pass `readOnly: true` and quote the evidence in your final answer.",
 } as const;
 
+// A queued item's body stays opaque until it starts.
+const visible = (item: WorkItem) => item.revision > 0 || isDeferredWork(item);
+
+const loopSummary = (loop: DeliveryLoop, step: string = requiredStep(loop)) => ({
+  stage: loop.stage,
+  round: loop.round,
+  headSha: loop.headSha,
+  requiredStep: step,
+});
+
+const itemView = (item: WorkItem) => ({
+  id: item.id,
+  title: visible(item) ? item.title : QUEUED_TITLE,
+  status: item.status,
+  waitsOn: item.dependency ? dependencyKey(item.dependency) : null,
+  ...(item.loop && { loop: loopSummary(item.loop) }),
+  ...(item.loopUnreadable && { loop: { unreadable: true as const } }),
+});
+
+const compactItem = (item: WorkItem) => ({ ...itemView(item), seq: item.seq });
+
+const openItems = (state: OwnerWorkState) =>
+  state.items.filter(isOpen).toSorted((a, b) => a.seq - b.seq);
+
 const open = (state: OwnerWorkState) =>
-  state.items
-    .filter(isOpen)
-    .toSorted((a, b) => a.seq - b.seq)
-    .map((item) => ({
-      id: item.id,
-      // A queued item's body stays opaque until it starts.
-      title: item.revision > 0 || isDeferredWork(item) ? item.title : QUEUED_TITLE,
-      nextStep: item.revision > 0 || isDeferredWork(item) ? item.nextStep : "",
-      status: item.status,
-      waitsOn: item.dependency ? dependencyKey(item.dependency) : null,
-    }));
+  openItems(state).map((item) => ({
+    ...itemView(item),
+    nextStep: visible(item) ? item.nextStep : "",
+  }));
 
 /** The owner is always the authenticated calling thread, never an ID the model supplies. */
 const ownerCall = Effect.fn("ownerCall")(function* <A>(
@@ -72,36 +107,85 @@ const ownerCall = Effect.fn("ownerCall")(function* <A>(
   );
 });
 
-const transition = (result: WorkResult) =>
+const rejected = (result: Extract<WorkResult | DeliveryResult, { ok: false }>) => {
+  const message =
+    "requiredStep" in result && typeof result.requiredStep === "string"
+      ? `Delivery loop is not done. Next: ${result.requiredStep}`
+      : REJECTIONS[result.reason];
+  return Effect.fail(new OrchestratorMcpFailure({ code: "invalid_request", message }));
+};
+
+const loopResult = (result: DeliveryResult) =>
   result.ok
     ? Effect.succeed({
-        duplicate: result.duplicate,
-        started: result.next?.itemId ?? null,
-        open: open(result.state),
+        ...loopSummary(result.loop, result.requiredStep),
+        fixRounds: result.loop.fixRounds,
+        maxRounds: result.loop.maxRounds,
       })
-    : Effect.fail(
-        new OrchestratorMcpFailure({ code: "invalid_request", message: REJECTIONS[result.reason] }),
-      );
+    : rejected(result);
+
+const compactTransition = Effect.fn("compactTransition")(function* (
+  result: WorkResult,
+  itemId: string | undefined,
+) {
+  if (!result.ok) return yield* rejected(result);
+  const counts = { open: 0, blocked: 0, queued: 0 };
+  let changed: WorkItem | undefined;
+  let started: WorkItem | undefined;
+  for (const item of result.state.items) {
+    if (item.id === itemId) changed = item;
+    if (item.id === result.next?.itemId) started = item;
+    if (isOpen(item)) counts.open++;
+    if (item.status === "blocked") counts.blocked++;
+    if (item.status === "ready") counts.queued++;
+  }
+  if (!changed || (result.next && !started)) {
+    return yield* rejected({ ok: false, reason: "unknown_item" });
+  }
+  return {
+    changed: compactItem(changed),
+    started: started ? compactItem(started) : null,
+    duplicate: result.duplicate,
+    counts,
+  };
+});
 
 export const layer = McpToolAccess.toLayer(OwnerWorkToolkit, {
-  t3_work_list: McpToolAccess.readsAsCaller(() =>
+  t3_work_list: McpToolAccess.readsAsCaller(({ compact }) =>
     ownerCall((loop, threadId) => loop.list(threadId)).pipe(
-      Effect.map((state) => ({ open: open(state) })),
+      Effect.map((state) => ({ open: compact ? openItems(state).map(compactItem) : open(state) })),
+    ),
+  ),
+  loop_start: McpToolAccess.actsAsCaller((input) =>
+    ownerCall((loop, callerThreadId) => loop.startLoop({ ...input, callerThreadId })).pipe(
+      Effect.flatMap(loopResult),
+    ),
+  ),
+  loop_report: McpToolAccess.actsAsCaller(({ itemId, event }) =>
+    ownerCall((loop, callerThreadId) => loop.reportLoop({ callerThreadId, itemId, event })).pipe(
+      Effect.flatMap(loopResult),
     ),
   ),
   task_completed: McpToolAccess.actsAsCaller(({ itemId, evidence, readOnly }) =>
     ownerCall((loop, callerThreadId) =>
       loop.complete({ callerThreadId, itemId, evidence, ...(readOnly === true && { readOnly }) }),
-    ).pipe(Effect.flatMap(transition)),
+    ).pipe(Effect.flatMap((result) => compactTransition(result, itemId))),
   ),
   task_blocked: McpToolAccess.actsAsCaller(({ itemId, task, dependency }) =>
     ownerCall((loop, callerThreadId) =>
-      loop.block({
-        callerThreadId,
-        ...(itemId === undefined ? {} : { itemId }),
-        ...(task === undefined ? {} : { task }),
-        dependency,
-      }),
-    ).pipe(Effect.flatMap(transition)),
+      loop
+        .block({
+          callerThreadId,
+          ...(itemId === undefined ? {} : { itemId }),
+          ...(task === undefined ? {} : { task }),
+          dependency,
+        })
+        .pipe(
+          Effect.map((result) => ({
+            result,
+            id: task ? deferredItemId(callerThreadId, task.key) : itemId,
+          })),
+        ),
+    ).pipe(Effect.flatMap(({ result, id }) => compactTransition(result, id))),
   ),
 });
