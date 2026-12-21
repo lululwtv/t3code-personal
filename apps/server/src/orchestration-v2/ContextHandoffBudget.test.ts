@@ -252,19 +252,25 @@ describe("handoff budget", () => {
     });
   });
 
-  it("points history recovery at the omitted items instead of a read from the thread's start", () => {
-    const omitted = message("item:omitted", "assistant", "o".repeat(4_000));
+  it("keeps hundreds of omitted IDs in metadata with one source thread read in context", () => {
+    const omitted = Array.from({ length: 300 }, (_, i) =>
+      message(`item:omitted-${i}`, "assistant", "o".repeat(4_000)),
+    );
     const selected = selectHistory({
-      messages: [
-        messages[0]!,
-        omitted,
-        ...Array.from({ length: 3 }, (_, i) => message(`item:recent-${i}`, "assistant", "recent")),
-      ],
-      coverage: handoffCoverage({ threadId, coveredRunOrdinals: { from: 1, to: 46 }, items: [] }),
+      messages: [...messages, ...omitted],
+      coverage: handoffCoverage({ threadId, coveredRunOrdinals: { from: 1, to: 46 } }),
       budget: 3_000,
     });
-    assert.deepEqual(selected.omittedItemIds, [omitted.itemId]);
-    assert.include(selected.context, omitted.itemId);
+    assert.deepEqual(selected.messages, messages);
+    assert.deepEqual(
+      selected.omittedItemIds,
+      omitted.map((item) => item.itemId),
+    );
+    assert.include(selected.context, "omitted 300 items.");
+    assert.notInclude(selected.context, "item:omitted-");
+    assert.lengthOf(selected.context.match(/t3_thread_read/g) ?? [], 1);
+    assert.include(selected.context, `t3_thread_read({threadId:"${threadId}",view:"activity"})`);
+    assert.isBelow(selected.context.length, 550);
   });
 
   it("counts JSON escaping and UTF-8 bytes across many messages", () => {
@@ -445,52 +451,57 @@ describe("handoff budget", () => {
 });
 
 describe("handoff delivery", () => {
-  it.effect.each([{ native: true, label: "injected" }])(
-    "records omitted recovery coverage separately from $label text",
-    ({ native }) =>
-      Effect.gen(function* () {
-        const omittedBeforeDelivery = TurnItemId.make("item:omitted-during-preparation");
-        const oversized = message("item:oversized", "user", "x".repeat(20_000));
-        let durable: OrchestrationV2ContextHandoff = {
-          ...handoff,
-          history: {
-            ...handoff.history!,
-            messages: [...messages, oversized],
-            omittedItems: 1,
-            omittedItemIds: [omittedBeforeDelivery],
-          },
-        };
-        const result = yield* deliverContextHandoffs({
-          handoffs: [durable],
-          providerThread,
-          budget: 16_000,
-          alreadyDeliveredItemIds: new Set(),
-          inject: (value) => {
-            assert.include(value.context, "omitted 2 items");
-            assert.notInclude(
-              value.messages.map((item) => item.itemId),
-              oversized.itemId,
-            );
-            return Effect.succeed(native);
-          },
-          persist: (value) =>
-            Effect.sync(() => {
-              durable = value;
-            }),
-        });
-        assert.equal(durable.delivery?.status, native ? "injected" : "pending");
-        yield* result.delivered;
-        assert.equal(durable.delivery?.status, native ? "injected" : "inline");
-        assert.deepEqual(
-          durable.delivery?.itemIds,
-          messages.map((item) => item.itemId),
-        );
-        assert.deepEqual(durable.delivery?.omittedItemIds, [
-          omittedBeforeDelivery,
-          oversized.itemId,
-        ]);
-        assert.deepEqual(decodeHandoff(durable).delivery, durable.delivery);
-      }),
+  it.effect.each([
+    { native: true, label: "injected" },
+    { native: false, label: "inline" },
+  ])("records omitted recovery coverage separately from $label text", ({ native }) =>
+    Effect.gen(function* () {
+      const omittedBeforeDelivery = TurnItemId.make("item:omitted-during-preparation");
+      const oversized = message("item:oversized", "user", "x".repeat(20_000));
+      let durable: OrchestrationV2ContextHandoff = {
+        ...handoff,
+        history: {
+          ...handoff.history!,
+          messages: [...messages, oversized],
+          omittedItems: 1,
+          omittedItemIds: [omittedBeforeDelivery],
+        },
+      };
+      const result = yield* deliverContextHandoffs({
+        handoffs: [durable],
+        providerThread,
+        budget: 16_000,
+        alreadyDeliveredItemIds: new Set(),
+        inject: (value) => {
+          assert.include(value.context, "omitted 2 items");
+          assert.notInclude(value.context, omittedBeforeDelivery);
+          assert.notInclude(value.context, oversized.itemId);
+          assert.notInclude(
+            value.messages.map((item) => item.itemId),
+            oversized.itemId,
+          );
+          return Effect.succeed(native);
+        },
+        persist: (value) =>
+          Effect.sync(() => {
+            durable = value;
+          }),
+      });
+      assert.equal(durable.delivery?.status, native ? "injected" : "pending");
+      if (!native) {
+        assert.include(result.context, "omitted 2 items");
+        assert.notInclude(result.context, omittedBeforeDelivery);
+        assert.notInclude(result.context, oversized.itemId);
+      }
+      yield* result.delivered;
+      assert.equal(durable.delivery?.status, native ? "injected" : "inline");
+      assert.deepEqual(
+        durable.delivery?.itemIds,
+        messages.map((item) => item.itemId),
+      );
+      assert.deepEqual(durable.delivery?.omittedItemIds, [omittedBeforeDelivery, oversized.itemId]);
+      assert.deepEqual(decodeHandoff(durable).delivery, durable.delivery);
+    }),
   );
 
   it.effect("persists successful injection before turn start and skips it on retry", () =>
