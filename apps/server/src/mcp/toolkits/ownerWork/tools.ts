@@ -26,12 +26,6 @@ const itemFields = {
 const WorkItemView = Schema.Struct({ ...itemFields, nextStep: Schema.String });
 const CompactItem = Schema.Struct({ ...itemFields, seq: Schema.Number });
 
-export const Transition = Schema.Struct({
-  duplicate: Schema.Boolean,
-  started: Schema.NullOr(Schema.String),
-  open: Schema.Array(WorkItemView),
-});
-
 const CompactTransition = Schema.Struct({
   duplicate: Schema.Boolean,
   changed: CompactItem,
@@ -63,7 +57,7 @@ export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("task_completed", {
     ...shared,
     description:
-      "Quote own tool output or set readOnly and repeat evidence verbatim in final answer. End turn for next item.",
+      "Quote own tool output or repeat readOnly evidence verbatim in final. End turn. Full list: t3_work_list.",
     parameters: Schema.Struct({
       itemId: ItemId,
       evidence: Schema.String,
@@ -76,7 +70,7 @@ export const OwnerWorkToolkit = Toolkit.make(
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("task_blocked", {
     ...shared,
-    description: "Park item or task. Use watched PRs or permission IDs.",
+    description: "Park item/task. Watch PRs first. Full list: t3_work_list.",
     parameters: Schema.Struct({
       itemId: Schema.optional(ItemId),
       task: Schema.optional(

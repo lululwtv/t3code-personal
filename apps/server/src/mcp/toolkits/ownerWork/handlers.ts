@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import {
+  deferredItemId,
   dependencyKey,
   isOpen,
   isDeferredWork,
@@ -10,7 +11,6 @@ import {
   type WorkItem,
   type WorkResult,
   QUEUED_TITLE,
-  workItemId,
 } from "../../../orchestration-v2/OwnerWork.ts";
 import * as OwnerWorkLoop from "../../../orchestration-v2/OwnerWorkLoop.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -82,36 +82,32 @@ const ownerCall = Effect.fn("ownerCall")(function* <A>(
   );
 });
 
-const rejected = (result: Extract<WorkResult, { ok: false }>) =>
-  Effect.fail(
-    new OrchestratorMcpFailure({ code: "invalid_request", message: REJECTIONS[result.reason] }),
-  );
+const rejected = (reason: keyof typeof REJECTIONS) =>
+  Effect.fail(new OrchestratorMcpFailure({ code: "invalid_request", message: REJECTIONS[reason] }));
 
-export const transition = (result: WorkResult) =>
-  result.ok
-    ? Effect.succeed({
-        duplicate: result.duplicate,
-        started: result.next?.itemId ?? null,
-        open: open(result.state),
-      })
-    : rejected(result);
-
-const compactTransition = (result: WorkResult, itemId: string) => {
-  if (!result.ok) return rejected(result);
+const compactTransition = Effect.fn("compactTransition")(function* (
+  result: WorkResult,
+  itemId: string | undefined,
+) {
+  if (!result.ok) return yield* rejected(result.reason);
   const counts = { open: 0, blocked: 0, queued: 0 };
+  let changed: WorkItem | undefined;
+  let started: WorkItem | undefined;
   for (const item of result.state.items) {
+    if (item.id === itemId) changed = item;
+    if (item.id === result.next?.itemId) started = item;
     if (isOpen(item)) counts.open++;
     if (item.status === "blocked") counts.blocked++;
     if (item.status === "ready") counts.queued++;
   }
-  const lookup = (id: string) => compactItem(result.state.items.find((item) => item.id === id)!);
-  return Effect.succeed({
-    changed: lookup(itemId),
-    started: result.next ? lookup(result.next.itemId) : null,
+  if (!changed || (result.next && !started)) return yield* rejected("unknown_item");
+  return {
+    changed: compactItem(changed),
+    started: started ? compactItem(started) : null,
     duplicate: result.duplicate,
     counts,
-  });
-};
+  };
+});
 
 export const layer = McpToolAccess.toLayer(OwnerWorkToolkit, {
   t3_work_list: McpToolAccess.readsAsCaller(({ compact }) =>
@@ -133,11 +129,12 @@ export const layer = McpToolAccess.toLayer(OwnerWorkToolkit, {
           ...(task === undefined ? {} : { task }),
           dependency,
         })
-        .pipe(Effect.map((result) => ({ result, callerThreadId }))),
-    ).pipe(
-      Effect.flatMap(({ result, callerThreadId }) =>
-        compactTransition(result, itemId ?? workItemId(callerThreadId, `deferred:${task!.key}`)),
-      ),
-    ),
+        .pipe(
+          Effect.map((result) => ({
+            result,
+            id: task ? deferredItemId(callerThreadId, task.key) : itemId,
+          })),
+        ),
+    ).pipe(Effect.flatMap(({ result, id }) => compactTransition(result, id))),
   ),
 });
