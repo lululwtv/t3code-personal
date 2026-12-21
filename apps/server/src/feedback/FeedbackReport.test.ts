@@ -21,5 +21,6 @@ describe("resolveFeedbackSubject", () => {
     const paths = listedPaths(makeCli({ cloudEnabled: true }), "");
     expect(paths).toContain("t3 thread send");
     expect(paths.filter((path) => resolveFeedbackSubject(path, []) !== path)).toEqual([]);
+    expect(resolveFeedbackSubject("t3 not-a-command", [])).toBe("general");
   });
 });
