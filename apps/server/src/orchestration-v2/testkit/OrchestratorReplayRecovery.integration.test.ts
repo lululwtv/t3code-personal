@@ -307,7 +307,7 @@ describe("orchestrator replay recovery", () => {
         const harness = {
           ...CodexOrchestratorReplayHarness,
           makeProviderAdapterRegistryLayer: () =>
-            CodexAdapterV2Testkit.layer({ transcript, driver }),
+            CodexAdapterV2Testkit.layer({ transcript, driver, autoInvokedSkills: [] }),
         };
         const options = {
           databaseLayer: SqlitePersistence.layerFromPath(dbPath).pipe(
