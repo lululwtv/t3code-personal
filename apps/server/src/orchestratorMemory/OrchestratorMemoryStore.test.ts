@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Memory from "./OrchestratorMemoryStore.ts";
 
@@ -17,6 +18,46 @@ const request = {
 };
 const target = { ownerThreadId, seq: 1, actor: "agent" } as const;
 const testLayer = Memory.layer.pipe(Layer.provideMerge(Sqlite.layerMemory));
+
+it.effect("orchestrator memory snapshots retain open entries and only the newest 20 closures", () =>
+  Effect.gen(function* () {
+    const store = yield* Memory.OrchestratorMemoryStore;
+    const first = yield* store.captureRequest(request);
+    const active = yield* store.save({
+      ownerThreadId,
+      actor: "agent",
+      subject: "Active",
+      status: "in_progress",
+    });
+    const deferred = yield* store.save({
+      ownerThreadId,
+      actor: "agent",
+      subject: "Later",
+      status: "deferred",
+    });
+    const closed = yield* Effect.forEach(
+      Array.from({ length: 21 }, (_, i) => i),
+      (i) => store.save({ ownerThreadId, actor: "user", subject: String(i), status: "cancelled" }),
+    );
+    const hidden = yield* store.captureRequest({
+      ...request,
+      sourceMessageId: MessageId.make("m2"),
+    });
+    yield* store.resolve({ ...target, seq: hidden.seq, status: "dismissed" });
+    const events = yield* store.subscribe(ownerThreadId).pipe(
+      Stream.take(2),
+      Stream.tap((event) =>
+        event.type === "snapshot" ? store.resolve({ ...target, status: "dismissed" }) : Effect.void,
+      ),
+      Stream.runCollect,
+    );
+    assert.deepEqual(events[0], {
+      type: "snapshot",
+      entries: [first, active, deferred, ...closed.slice(1)],
+    });
+    assert.equal(events[1]?.type === "upsert" && events[1].entry.status, "dismissed");
+  }).pipe(Effect.provide(testLayer)),
+);
 
 it.effect("deduplicates capture across restarts and allocates seq per owner", () =>
   Effect.gen(function* () {

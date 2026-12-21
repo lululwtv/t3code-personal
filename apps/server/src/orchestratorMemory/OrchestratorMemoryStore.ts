@@ -1,7 +1,9 @@
 import {
   type MessageId,
+  type OrchestratorMemoryControlInput,
   OrchestratorMemoryEntry as Entry,
   OrchestratorMemoryError,
+  type OrchestratorMemoryEvent,
   OrchestratorMemorySave,
   type OrchestratorMemoryStatus,
   type ThreadId,
@@ -16,6 +18,7 @@ import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
+import * as Stream from "effect/Stream";
 import { PersistenceSqlError } from "../persistence/Errors.ts";
 
 interface Target {
@@ -220,8 +223,81 @@ const make = Effect.gen(function* () {
     Effect.mapError((cause) => new PersistenceSqlError({ operation: "readMemory", cause })),
   );
 
+  const control = Effect.fn("OrchestratorMemoryStore.control")(function* ({
+    threadId,
+    id,
+    expectedUpdatedAt,
+    action,
+  }: OrchestratorMemoryControlInput) {
+    const [entry] = yield* read(sql`owner_thread_id = ${threadId} AND id = ${id}`);
+    if (!entry) return yield* invalid("Unknown memory entry.");
+    const target = {
+      ownerThreadId: threadId,
+      seq: entry.seq,
+      expectedUpdatedAt,
+      actor: "user",
+    } as const;
+    switch (action.type) {
+      case "edit":
+        if (closed(entry.status)) return yield* invalid("Closed entries require user reopen.");
+        return yield* write({ type: "save", input: { ...action.fields, ...target } });
+      case "cancel":
+        return yield* write({
+          type: "resolve",
+          input: { ...target, status: "cancelled", statusReason: "cancelled by user" },
+        });
+      case "defer":
+        return yield* write({
+          type: "save",
+          input: { ...target, status: "deferred", statusReason: action.reason },
+        });
+      case "reopen":
+        return yield* write({ type: "reopen", input: target });
+    }
+  });
+
+  // Keep previously open rows for one more read so dismissals and older closures reach the client.
+  const window = (threadId: ThreadId, open: readonly number[]) =>
+    read(sql`owner_thread_id = ${threadId} AND (
+      status IN ('requested', 'in_progress', 'deferred')
+      OR seq IN (SELECT seq FROM orchestrator_memory WHERE owner_thread_id = ${threadId}
+        AND status IN ('done', 'cancelled', 'superseded') ORDER BY seq DESC LIMIT 20)
+      ${open.length ? sql`OR ${sql.in("seq", open)}` : sql``}
+    ) ORDER BY seq`);
+
+  const subscribe = (
+    threadId: ThreadId,
+  ): Stream.Stream<OrchestratorMemoryEvent, PersistenceSqlError> =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(changes);
+        const entries = yield* window(threadId, []);
+        let previous = new Map(entries.map((entry) => [entry.seq, entry]));
+        return Stream.concat(
+          Stream.make({ type: "snapshot" as const, entries }),
+          Stream.fromSubscription(subscription).pipe(
+            Stream.filter((owner) => owner === threadId),
+            Stream.mapEffect(() => {
+              const open = [...previous.values()]
+                .filter((e) => !closed(e.status))
+                .map((e) => e.seq);
+              return window(threadId, open);
+            }),
+            Stream.flatMap((rows) => {
+              const changed = rows.filter((e) => previous.get(e.seq)?.updatedAt !== e.updatedAt);
+              previous = new Map(rows.map((entry) => [entry.seq, entry]));
+              return Stream.fromIterable(changed);
+            }),
+            Stream.map((entry) => ({ type: "upsert" as const, entry })),
+          ),
+        );
+      }),
+    );
+
   return {
     changes,
+    control,
+    subscribe,
     captureRequest: (input: Capture) => write({ type: "capture", input }),
     save: (input: SaveInput) => write({ type: "save", input }),
     resolve: (input: Resolution) => write({ type: "resolve", input }),

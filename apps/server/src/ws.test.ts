@@ -224,6 +224,7 @@ import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as EventStore from "./orchestration-v2/EventStore.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as OwnerWorkStore from "./orchestration-v2/OwnerWorkStore.ts";
+import * as Memory from "./orchestratorMemory/OrchestratorMemoryStore.ts";
 import { holdTask } from "./orchestration-v2/OwnerWork.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
@@ -6183,6 +6184,127 @@ it.effect("roadmap lists durable work across chats for orchestration readers", (
     Effect.provide(OwnerWorkStore.layer.pipe(Layer.provideMerge(layerWorkflowRpcTest))),
     Effect.scoped,
   ),
+);
+
+const makeMemoryClient = Effect.fn("test.makeMemoryClient")(function* (
+  scopes: AuthEnvironmentScope[],
+) {
+  const rpc = WsRpcGroup.omit(
+    ...[...WsRpcGroup.requests.keys()].filter(
+      (
+        tag,
+      ): tag is Exclude<
+        keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+        typeof WS_METHODS.orchestratorMemorySubscribe | typeof WS_METHODS.orchestratorMemoryControl
+      > =>
+        tag !== WS_METHODS.orchestratorMemorySubscribe &&
+        tag !== WS_METHODS.orchestratorMemoryControl,
+    ),
+  );
+  return yield* RpcTest.makeClient(rpc).pipe(
+    Effect.provide(
+      layerWsRpc(
+        {
+          sessionId: AuthSessionId.make("memory-test"),
+          subject: "memory-test",
+          method: "browser-session-cookie",
+          scopes,
+        },
+        {},
+        yield* ServerBrowser.ServerBrowser,
+        () => Effect.void,
+        { secretReferences: true },
+      ).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            layerUnusedConfigRpcServices,
+            Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+            Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+            Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+            Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/unused",
+            }),
+            Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+            Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+            Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+          ),
+        ),
+        Layer.merge(RpcAuthorization.layer(scopes)),
+      ),
+    ),
+  );
+});
+
+it.effect(
+  "orchestrator memory scopes live upserts and rejects stale or unauthorized controls",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* Memory.OrchestratorMemoryStore;
+      const threadId = ThreadId.make("memory-owner");
+      const other = ThreadId.make("other-owner");
+      const first = yield* store.save({ ownerThreadId: threadId, actor: "agent", subject: "Send" });
+      const reader = yield* makeMemoryClient([AuthOrchestrationReadScope]);
+      const writer = yield* makeMemoryClient([AuthOrchestrationOperateScope]);
+      const subscribe = WS_METHODS.orchestratorMemorySubscribe;
+      const control = WS_METHODS.orchestratorMemoryControl;
+      const edit = {
+        threadId,
+        id: first.id,
+        expectedUpdatedAt: first.updatedAt,
+        action: { type: "edit", fields: { recipient: "Aki" } },
+      } as const;
+      const denied = yield* writer[subscribe]({ threadId }).pipe(Stream.runHead, Effect.flip);
+      assert.equal(denied._tag, "EnvironmentAuthorizationError");
+      assert.equal(
+        (yield* Effect.flip(reader[control](edit)))._tag,
+        "EnvironmentAuthorizationError",
+      );
+      assert.equal(
+        (yield* Effect.flip(writer[control]({ ...edit, threadId: other })))._tag,
+        "OrchestratorMemoryError",
+      );
+      const events = yield* reader[subscribe]({ threadId }).pipe(
+        Stream.take(2),
+        Stream.tap((event) =>
+          event.type === "snapshot"
+            ? store
+                .save({ ownerThreadId: other, actor: "agent", subject: "Private" })
+                .pipe(Effect.andThen(writer[control](edit)))
+            : Effect.void,
+        ),
+        Stream.runCollect,
+      );
+      assert.deepEqual(events[0], { type: "snapshot", entries: [first] });
+      const [edited] = yield* store.list(threadId);
+      assert.isDefined(edited);
+      assert.equal(edited.recipient, "Aki");
+      assert.deepEqual(events[1], { type: "upsert", entry: edited });
+      assert.equal((yield* Effect.flip(writer[control](edit)))._tag, "OrchestratorMemoryError");
+      const deferred = yield* writer[control]({
+        ...edit,
+        expectedUpdatedAt: edited.updatedAt,
+        action: { type: "defer", reason: "Waiting" },
+      });
+      assert.equal(deferred.status, "deferred");
+      assert.equal(deferred.statusReason, "Waiting");
+      const cancelled = yield* writer[control]({
+        ...edit,
+        expectedUpdatedAt: deferred.updatedAt,
+        action: { type: "cancel" },
+      });
+      assert.equal(cancelled.status, "cancelled");
+      assert.equal(cancelled.statusReason, "cancelled by user");
+      const latest = { ...edit, expectedUpdatedAt: cancelled.updatedAt };
+      assert.equal((yield* Effect.flip(writer[control](latest)))._tag, "OrchestratorMemoryError");
+      const reopened = yield* writer[control]({ ...latest, action: { type: "reopen" } });
+      assert.equal(reopened.status, "requested");
+      assert.isNull(reopened.statusReason);
+    }).pipe(
+      Effect.provide(Memory.layer.pipe(Layer.provideMerge(layerWorkflowRpcTest))),
+      Effect.scoped,
+    ),
 );
 
 const txCleanupTags = [

@@ -2,6 +2,7 @@ import {
   AgentToolsListError,
   GitCommandError,
   OrchestrationDispatchCommandError,
+  OrchestratorMemoryError,
   RoadmapListError,
   OwnerQueueError,
   type OwnerQueueAction,
@@ -168,6 +169,7 @@ import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as OwnerWorkIngress from "./orchestration-v2/OwnerWorkIngress.ts";
 import * as OwnerWorkStore from "./orchestration-v2/OwnerWorkStore.ts";
+import * as Memory from "./orchestratorMemory/OrchestratorMemoryStore.ts";
 import { ownerQueueEntries } from "./orchestration-v2/OwnerWork.ts";
 import * as OwnerWorkLoop from "./orchestration-v2/OwnerWorkLoop.ts";
 import { ReplyPreferenceSubmission } from "./orchestration-v2/LearnedReplyPreference.ts";
@@ -2018,6 +2020,8 @@ export const layerWsRpc = (
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const ownerWork = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
       const roadmap = yield* Effect.serviceOption(OwnerWorkStore.OwnerWorkStore);
+      const memory = yield* Effect.serviceOption(Memory.OrchestratorMemoryStore);
+      const memoryError = () => new OrchestratorMemoryError({ message: "Memory is unavailable." });
       const roadmapError = () => new RoadmapListError({ message: "Could not load the roadmap." });
       // The composer and the paired bridge both arrive here as the authenticated user (#49).
       const dispatchUserCommand = (
@@ -3268,6 +3272,21 @@ export const layerWsRpc = (
           Option.isSome(roadmap)
             ? roadmap.value.watchRoadmap.pipe(Stream.mapError(roadmapError))
             : Stream.fail(roadmapError()),
+        [WS_METHODS.orchestratorMemorySubscribe]: ({ threadId }) =>
+          Option.isSome(memory)
+            ? memory.value.subscribe(threadId).pipe(Stream.mapError(memoryError))
+            : Stream.fail(memoryError()),
+        [WS_METHODS.orchestratorMemoryControl]: (input) =>
+          Option.isSome(memory)
+            ? memory.value
+                .control(input)
+                .pipe(
+                  Effect.mapError((error) =>
+                    error._tag === "OrchestratorMemoryError" ? error : memoryError(),
+                  ),
+                )
+            : Effect.fail(memoryError()),
+
         [WS_METHODS.ownerQueueList]: ({ threadId }) =>
           Option.match(ownerWork, {
             onNone: () =>

@@ -633,6 +633,8 @@ export const WS_METHODS = {
   roadmapSubscribe: "roadmap.subscribe",
   ownerQueueList: "ownerQueue.list",
   ownerQueueControl: "ownerQueue.control",
+  orchestratorMemorySubscribe: "orchestratorMemory.subscribe",
+  orchestratorMemoryControl: "orchestratorMemory.control",
   serverGetConfig: "server.getConfig",
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
@@ -943,14 +945,14 @@ const WsOwnerQueueControlRpc = Rpc.make(WS_METHODS.ownerQueueControl, {
   error: Schema.Union([OwnerQueueError, EnvironmentAuthorizationError]),
 });
 
-export const WsOrchestratorMemorySubscribeRpc = Rpc.make("orchestratorMemory.subscribe", {
+const WsOrchestratorMemorySubscribeRpc = Rpc.make(WS_METHODS.orchestratorMemorySubscribe, {
   payload: OrchestratorMemorySubscribeInput,
   success: OrchestratorMemoryEvent,
   error: Schema.Union([OrchestratorMemoryError, EnvironmentAuthorizationError]),
   stream: true,
 });
 
-export const WsOrchestratorMemoryControlRpc = Rpc.make("orchestratorMemory.control", {
+const WsOrchestratorMemoryControlRpc = Rpc.make(WS_METHODS.orchestratorMemoryControl, {
   payload: OrchestratorMemoryControlInput,
   success: OrchestratorMemoryEntry,
   error: Schema.Union([OrchestratorMemoryError, EnvironmentAuthorizationError]),
@@ -2878,6 +2880,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsRoadmapSubscribeRpc,
   WsOwnerQueueListRpc,
   WsOwnerQueueControlRpc,
+  WsOrchestratorMemorySubscribeRpc,
+  WsOrchestratorMemoryControlRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
   WsToolsListRpc,
