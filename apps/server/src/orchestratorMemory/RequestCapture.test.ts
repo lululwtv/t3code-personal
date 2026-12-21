@@ -114,11 +114,11 @@ it.effect("answering a question clears all its automatic steers in the same tran
       subject: "other work",
       status: "in_progress",
     });
-    yield* submit("question", { text: "Please answer the status question" });
+    yield* submit("question", { text: "Replace #1 with a status check" });
     const before = yield* memory.list(ownerThreadId);
     assert.deepEqual(
       before.map((entry) => entry.steeredToSeq),
-      [3, 3, null],
+      [3, null, null],
     );
     const answer = memory.save({
       ownerThreadId,
@@ -131,7 +131,7 @@ it.effect("answering a question clears all its automatic steers in the same tran
     assert.deepEqual(yield* memory.list(ownerThreadId), before);
     yield* answer;
     const after = yield* memory.list(ownerThreadId);
-    for (const [index, prior] of before.slice(0, 2).entries()) {
+    for (const [index, prior] of before.slice(0, 1).entries()) {
       const cleared = after[index];
       assert.isDefined(cleared);
       assert.notEqual(cleared.updatedAt, prior.updatedAt);
@@ -168,7 +168,7 @@ it.effect(
     Effect.gen(function* () {
       const memory = yield* Memory.OrchestratorMemoryStore;
       yield* submit("deck", { text: "Send the deck to Aki" });
-      yield* submit("question", { text: "Please answer the status question" });
+      yield* submit("question", { text: "Replace #1 with a status check" });
       const [deck, question] = yield* memory.list(ownerThreadId);
       assert.equal(deck?.steeredToSeq, 2);
       assert.isDefined(question);
@@ -214,7 +214,7 @@ it.effect("superseding a request preserves the steer to it", () =>
   Effect.gen(function* () {
     const memory = yield* Memory.OrchestratorMemoryStore;
     yield* submit("original");
-    yield* submit("new-work");
+    yield* submit("new-work", { text: "Replace #1 with new work" });
     yield* submit("replacement");
     const [steered] = yield* memory.list(ownerThreadId);
     assert.equal(steered?.steeredToSeq, 2);
@@ -233,7 +233,7 @@ it.effect("keeps steers to real requests while open and after completion with a 
   Effect.gen(function* () {
     const memory = yield* Memory.OrchestratorMemoryStore;
     yield* submit("original");
-    yield* submit("new-work");
+    yield* submit("new-work", { text: "Replace #1 with new work" });
     const [steered] = yield* memory.list(ownerThreadId);
     assert.equal(steered?.steeredToSeq, 2);
     yield* memory.resolve({
@@ -247,7 +247,7 @@ it.effect("keeps steers to real requests while open and after completion with a 
   }).pipe(Effect.provide(testLayer)),
 );
 
-it.effect("commits messages and other steers when a memory statement fails", () =>
+it.effect("commits messages when a memory statement fails", () =>
   Effect.gen(function* () {
     const memory = yield* Memory.OrchestratorMemoryStore;
     const events = yield* EventStore.EventStoreV2;
@@ -272,11 +272,11 @@ it.effect("commits messages and other steers when a memory statement fails", () 
       WHEN OLD.seq = 1
       BEGIN SELECT RAISE(ABORT, 'injected steer failure'); END
     `;
-    yield* submit("next");
+    yield* submit("next", { text: "Change #1 to next" });
     const entries = yield* memory.list(ownerThreadId);
     assert.deepEqual(
       entries.map((entry) => entry.steeredToSeq),
-      [null, 3, null],
+      [null, null, null],
     );
     assert.equal(entries[2]?.sourceMessageId, "next");
   }).pipe(Effect.provide(testLayer)),
@@ -315,8 +315,8 @@ it.effect("records only the first steer until a save and never changes a status"
       status: "done",
       evidence: { kind: "response", ref: "answer" },
     });
-    yield* submit("second");
-    yield* submit("third");
+    yield* submit("second", { text: "Revise #1 to use v2" });
+    yield* submit("third", { text: "Replace #4 with v3" });
     const entries = yield* memory.list(ownerThreadId);
     assert.deepEqual(
       entries.map((entry) => [entry.status, entry.steeredToSeq]),
@@ -332,7 +332,7 @@ it.effect("records only the first steer until a save and never changes a status"
     yield* memory.save({ ...base, seq: 1, action: "edit" });
     yield* submit("duplicate", { id: MessageId.make("third") });
     assert.equal((yield* memory.list(ownerThreadId))[0]?.steeredToSeq, 4);
-    yield* submit("fourth");
+    yield* submit("fourth", { text: "Change #1 to v4" });
     const after = yield* memory.list(ownerThreadId);
     assert.equal(after[0]?.steeredToSeq, 6);
     assert.equal(after[0]?.status, "in_progress");
@@ -340,12 +340,25 @@ it.effect("records only the first steer until a save and never changes a status"
   }).pipe(Effect.provide(testLayer)),
 );
 
+it.effect("leaves answered requests alone even on explicit replacement", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const memory = yield* Memory.OrchestratorMemoryStore;
+    yield* submit("original");
+    yield* sql`INSERT INTO orchestration_v2_projection_messages (message_id,thread_id,role,streaming,created_at,updated_at,payload_json) VALUES ('answer',${ownerThreadId},'assistant',0,'1970-01-01T00:00:01.000Z','1970-01-01T00:00:01.000Z','{}')`;
+    yield* submit("replacement", { text: "Replace #1 with new work" });
+    assert.equal((yield* memory.list(ownerThreadId))[0]?.steeredToSeq, null);
+  }).pipe(Effect.provide(testLayer)),
+);
 it.effect("status questions never create or steer requests, while polite requests do", () =>
   Effect.gen(function* () {
     const memory = yield* Memory.OrchestratorMemoryStore;
     yield* submit("work", { text: "Send the deck to Aki" });
     const before = yield* memory.list(ownerThreadId);
     for (const [index, text] of [
+      "ok nice so now this dmg is good to go?",
+      "yo, bro any updates?",
+      "any updates?",
       "did we send the deck?",
       "have we sent out the stuff to aki",
       "What's the status?",
@@ -359,6 +372,7 @@ it.effect("status questions never create or steer requests, while polite request
       yield* submit(`question:${index}`, { text });
     assert.deepEqual(yield* memory.list(ownerThreadId), before);
     for (const [index, text] of [
+      "ok build it",
       "Can you send the deck?",
       "Could you fix the issue?",
       "Would you deploy it?",
@@ -367,6 +381,7 @@ it.effect("status questions never create or steer requests, while polite request
       "Did we send it? If not, send it now.",
     ].entries())
       yield* submit(`request:${index}`, { text });
-    assert.equal((yield* memory.list(ownerThreadId)).length, 7);
+    assert.equal((yield* memory.list(ownerThreadId)).length, 8);
+    assert.deepEqual((yield* memory.list(ownerThreadId))[0], before[0]);
   }).pipe(Effect.provide(testLayer)),
 );

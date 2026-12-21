@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 
+import { isNonRequest } from "../orchestratorMemory/requestIntent.ts";
 import * as OwnerWorkLoop from "./OwnerWorkLoop.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import type * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -193,6 +194,19 @@ export const withPeerIngress = <A, E, R>(
       yield* work.admitted(admission);
       return result;
     }
+    if (
+      isNonRequest(input.message) ||
+      (yield* work
+        .hasAssigner(senderThreadId, input.targetThreadId)
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Owner work assigner lookup failed", { cause }).pipe(
+              Effect.as(false),
+            ),
+          ),
+        ))
+    )
+      return yield* send;
     const admission = yield* encodeEnvelope(input.envelope).pipe(
       Effect.flatMap((envelope) =>
         work.admit({

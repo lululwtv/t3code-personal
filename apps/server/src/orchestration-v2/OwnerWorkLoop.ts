@@ -198,6 +198,10 @@ export class OwnerWorkLoop extends Context.Service<
       readonly task?: { readonly key: string; readonly title: string; readonly nextStep: string };
       readonly dependency: BlockDependency;
     }) => Effect.Effect<WorkResult, OwnerWorkLoopError>;
+    readonly hasAssigner: (
+      owner: ThreadId,
+      sender: ThreadId,
+    ) => Effect.Effect<boolean, OwnerWorkLoopError>;
     readonly list: (callerThreadId: ThreadId) => Effect.Effect<OwnerWorkState, OwnerWorkLoopError>;
     readonly finishNotice: (
       caller: ThreadId,
@@ -1268,6 +1272,9 @@ const make = Effect.gen(function* () {
           yield* settlePr(ownerThreadId, dependency, input.closed === true);
       }
     }),
+    hasAssigner: Effect.fn("OwnerWorkLoop.hasAssigner")((owner, sender) =>
+      store.hasAssigner(owner, sender).pipe(Effect.mapError(toLoopError)),
+    ),
     list: Effect.fn("OwnerWorkLoop.list")((callerThreadId) =>
       store.load(callerThreadId).pipe(Effect.mapError(toLoopError)),
     ),

@@ -218,6 +218,10 @@ export class OwnerWorkStore extends Context.Service<
     ) => Effect.Effect<WorkResult, PersistenceSqlError | PersistenceDecodeError>;
     /** Owner ids whose work changed, published only after the change committed. */
     readonly changes: Stream.Stream<string>;
+    readonly hasAssigner: (
+      owner: string,
+      sender: string,
+    ) => Effect.Effect<boolean, PersistenceSqlError>;
     /** When the item's completion was durably accepted; null when not completed (or unrecorded). */
     readonly acceptedAt: (itemId: string) => Effect.Effect<string | null, PersistenceSqlError>;
     /** Route a server-observed event to every owner blocked on exactly that dependency. */
@@ -462,6 +466,21 @@ const make = Effect.gen(function* () {
 
   return OwnerWorkStore.of({
     changes: Stream.fromPubSub(committed),
+    hasAssigner: Effect.fn("OwnerWorkStore.hasAssigner")(function* (owner, sender) {
+      const cutoff = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { hours: 24 }));
+      const rows = yield* sql`
+        SELECT 1 FROM owner_work_items
+        WHERE owner_thread_id = ${owner} AND source_sender = ${sender}
+          AND (status IN ('ready','active','blocked','paused')
+            OR (status = 'completed' AND accepted_at >= ${cutoff}))
+        LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          (cause) => new PersistenceSqlError({ operation: "ownerWorkAssigner", cause }),
+        ),
+      );
+      return rows.length > 0;
+    }),
     acceptedAt: Effect.fn("OwnerWorkStore.acceptedAt")(function* (itemId) {
       const rows = yield* sql<{ readonly accepted_at: string | null }>`
         SELECT accepted_at FROM owner_work_items WHERE item_id = ${itemId} AND status = 'completed'
