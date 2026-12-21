@@ -2,6 +2,7 @@ import { ThreadId, type RoadmapEvent, type ProjectId, type RoadmapItem } from "@
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
@@ -377,6 +378,10 @@ const make = Effect.gen(function* () {
         // Subscribe before reading so a commit during the snapshot cannot be missed.
         const subscription = yield* PubSub.subscribe(committed);
         const items = yield* listRoadmap();
+        const previous = Map.groupBy(items, (item) => item.threadId);
+        // A missing thread projection leaves only item IDs to match on the first upsert.
+        const unlinked = new Map(previous.get(null)?.map((item) => [item.id, item]));
+        previous.delete(null);
         return Stream.concat(
           Stream.make({ type: "snapshot" as const, items }),
           Stream.fromSubscription(subscription).pipe(
@@ -387,6 +392,13 @@ const make = Effect.gen(function* () {
                 items: rows,
               })),
             ),
+            Stream.filter(({ ownerThreadId, items: rows }) => {
+              const last = previous.get(ownerThreadId) ?? rows.map((row) => unlinked.get(row.id));
+              for (const row of rows) unlinked.delete(row.id);
+              if (rows.length === 0) previous.delete(ownerThreadId);
+              else previous.set(ownerThreadId, rows);
+              return !Equal.equals(last, rows);
+            }),
           ),
         );
       }),

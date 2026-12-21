@@ -24587,5 +24587,14 @@
   "9086e3f37108b6c1": ["Cancel ", { "i": 1, "v": "v" }, " queued items in this chat?"],
   "5381f25cef8b506a": "Confirm clear",
   "6615aeccda296f48": "Message saved. The current work item has no active run.",
-  "20b76c88e3800aa9": "View work queue"
+  "20b76c88e3800aa9": "View work queue",
+  "fd3e3d58b41e19d0": "Открыть дорожную карту",
+  "a5b002d6d0b2185f": "Разработка",
+  "857561e89a3bffab": "CI",
+  "6bc87d92b37ee1d2": "Передано на рассмотрение",
+  "4fd25d0be0915f38": "CI пройдена",
+  "eb25e783391a191f": "Сбой CI",
+  "f4d9737c582d5afc": "Этапы поставки",
+  "639011b3ee061c09": "Не удалось прочитать цикл поставки",
+  "c9d135c8a26c9bb2": "Раун15_testing.mdы исправлений CI"
 }
