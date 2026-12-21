@@ -28,11 +28,13 @@ import { terminalPullRequestHead } from "./pullRequestWatch.ts";
 import { attachmentIsPendingUpload } from "./AttachmentClaims.ts";
 import {
   reduceDeliveryLoop,
+  requiredStep,
   type DeliveryEvent,
   type DeliveryReport,
   type DeliveryResult,
 } from "./DeliveryLoop.ts";
 import {
+  applyLoopTransition,
   blockTask,
   continueReviewedWork,
   rejectFollowUp,
@@ -257,11 +259,19 @@ const granted = (request: OrchestrationV2RuntimeRequest | undefined) =>
     request.decision === "acceptForSession" ||
     request.decision === "acceptAlways");
 
-const dispatchPrompt = (state: OwnerWorkState, dispatch: WorkDispatch) => {
+export const dispatchPrompt = (state: OwnerWorkState, dispatch: WorkDispatch) => {
   const item = state.items.find((entry) => entry.id === dispatch.itemId);
+  const loop = item?.loop;
+  const summary = loop
+    ? [
+        `Loop: ${loop.stage}, head ${loop.headSha?.slice(0, 8) ?? "none"}.`,
+        `Next step: ${requiredStep(loop)}`,
+      ]
+    : [];
   if (dispatch.kind === "review") {
     return [
       `Owner wake for ${dispatch.ownerThreadId}, item ${dispatch.itemId}. The assignment remains open.`,
+      ...summary,
       `Read the owner's latest result with t3_thread_read and compare it with your assignment. Check partial effects, pending work, dependencies, holds and permissions.`,
       `Use t3_thread_send once to that same thread with mode "queue" and ownerWakeRunId "${dispatch.endedRunId}". Name the missing authorized action and required proof. A diagnosis alone does not finish a requested fix.`,
       "For finished investigation-only work request the completion receipt only. For a real blocker request task_blocked with the exact dependency. Never expand scope, interrupt live work or start another owner.",
@@ -270,7 +280,7 @@ const dispatchPrompt = (state: OwnerWorkState, dispatch: WorkDispatch) => {
   return [
     `Resume owner work item #${item?.seq ?? "?"}: ${item?.title ?? dispatch.itemId}`,
     `Item: ${dispatch.itemId}`,
-    ...(item ? [`Next step: ${item.nextStep}`] : []),
+    ...(loop ? summary : item ? [`Next step: ${item.nextStep}`] : []),
     ...(dispatch.endedRunId
       ? [
           "Check prior results and partial effects first. Finish only the missing authorized action. If investigation alone was requested, report its evidence without making changes. Preserve holds and approvals.",
@@ -775,21 +785,21 @@ const make = Effect.gen(function* () {
       const item = state.items.find((entry) => entry.id === itemId);
       if (!item) return { ok: false, reason: "unknown_item" } as const;
       if (item.loopUnreadable) return { ok: false, reason: "loop_unreadable" } as const;
-      if (!isOpen(item)) return { ok: false, reason: "not_active" } as const;
+      if ((!isOpen(item) && item.loop?.stage !== "escalated") || item.status === "paused") {
+        return { ok: false, reason: "not_active" } as const;
+      }
       const delivery = reduceDeliveryLoop(item.loop ?? null, event, now);
       if (!delivery.ok) return delivery;
-      const items = state.items.map((entry) =>
-        entry === item ? { ...item, loop: delivery.loop } : entry,
-      );
-      return {
-        ok: true,
-        state: { ...state, items },
-        next: null,
-        duplicate: delivery.duplicate,
-        delivery,
-      } as const;
+      if (delivery.duplicate) {
+        return { ok: true, state, next: null, duplicate: true, delivery } as const;
+      }
+      const work = applyLoopTransition(state, item, delivery.loop);
+      return { ...work, delivery };
     });
-    return result.ok ? result.delivery : result;
+    if (!result.ok) return result;
+    yield* deliverNext(result);
+    const { ownerProgress: _progress, ...loop } = result.delivery.loop;
+    return { ...result.delivery, loop };
   }, Effect.mapError(toLoopError));
 
   const service = OwnerWorkLoop.of({
@@ -800,7 +810,6 @@ const make = Effect.gen(function* () {
       // Only trusted user controls may cancel a loop or release an escalation.
       switch (event.type) {
         case "code_ready":
-        case "review":
         case "published":
         case "ci":
           return advanceLoop(callerThreadId, itemId, event);
@@ -970,17 +979,24 @@ const make = Effect.gen(function* () {
         logged("Owner work interrupted follow-up reconciliation failed"),
       ),
     ),
-    control: Effect.fn("OwnerWorkLoop.control")((input) =>
-      run(input.ownerThreadId, (state) => {
+    control: Effect.fn("OwnerWorkLoop.control")(function* (input) {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      return yield* run(input.ownerThreadId, (state) => {
         const item = resolveItemRef(state, input.ref);
         return item === undefined
           ? { ok: false, reason: "unknown_item" }
-          : holdTask(state, { itemId: item.id, actor: { kind: "user" }, action: input.action });
-      }),
-    ),
-    queueControl: Effect.fn("OwnerWorkLoop.queueControl")((threadId, action) =>
-      run(threadId, (state) => controlOwnerQueue(state, action)),
-    ),
+          : holdTask(state, {
+              itemId: item.id,
+              actor: { kind: "user" },
+              action: input.action,
+              now,
+            });
+      });
+    }),
+    queueControl: Effect.fn("OwnerWorkLoop.queueControl")(function* (threadId, action) {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      return yield* run(threadId, (state) => controlOwnerQueue(state, action, now));
+    }),
     stoppedByUser: Effect.fn("OwnerWorkLoop.stoppedByUser")((ownerThreadId) =>
       run(ownerThreadId, (state) => {
         const current = currentItem(state);

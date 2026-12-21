@@ -76,7 +76,12 @@ const make = Effect.gen(function* () {
           steeredAt,
           statusReason: `steered to #${request.seq} on ${steeredAt.slice(0, 10)}`,
         })
-        .pipe(Effect.provideService(Clock.Clock, stampClock));
+        .pipe(
+          Effect.provideService(Clock.Clock, stampClock),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Memory steering failed", { ownerThreadId, seq: entry.seq, cause }),
+          ),
+        );
     }
   });
 
@@ -89,9 +94,8 @@ const make = Effect.gen(function* () {
       for (const { event } of stored) {
         if (event.type !== "message.updated" || !isUserSubmission(event.payload)) continue;
         yield* capture(event.payload).pipe(
-          Effect.mapError(
-            (cause) =>
-              new EventStore.EventStoreAppendEventsError({ eventCount: stored.length, cause }),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Memory capture failed", { threadId: event.threadId, cause }),
           ),
         );
       }
