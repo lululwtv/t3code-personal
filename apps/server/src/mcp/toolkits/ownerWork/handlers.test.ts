@@ -10,6 +10,7 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  OrchestratorMcpFailure,
   type OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
@@ -127,7 +128,21 @@ const makeFixture = Effect.gen(function* () {
     finalAnswer: "",
   };
   const runOf = (message: string) => RunId.make(`run:${message}`);
+  const finished = new Map<
+    string,
+    { threadId: ThreadId; id: RunId; userMessageId: string; status: string }
+  >();
   const events = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+  const finish = (threadId: ThreadId, userMessageId: string, status = "completed") =>
+    Effect.gen(function* () {
+      const payload = { threadId, userMessageId, status, id: runOf(userMessageId) };
+      finished.set(userMessageId, payload);
+      yield* PubSub.publish(events, {
+        type: "run.updated",
+        threadId,
+        payload,
+      } as unknown as OrchestrationV2DomainEvent);
+    });
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
     getThreadShell: (threadId) => Effect.sync(() => shells.get(threadId) ?? null),
     hasReceipt: (commandId) => Effect.sync(() => receipts.has(commandId)),
@@ -205,15 +220,17 @@ const makeFixture = Effect.gen(function* () {
         const runId = live.message === null ? null : runOf(live.message);
         return {
           runs:
-            filter?.runForMessageId === undefined
-              ? []
-              : [
-                  {
-                    threadId,
-                    userMessageId: filter.runForMessageId,
-                    startedAt: DateTime.makeUnsafe(2),
-                  },
-                ],
+            filter?.runForMessageId && finished.has(filter.runForMessageId)
+              ? [finished.get(filter.runForMessageId)]
+              : filter?.runForMessageId === undefined
+                ? []
+                : [
+                    {
+                      threadId,
+                      userMessageId: filter.runForMessageId,
+                      startedAt: DateTime.makeUnsafe(2),
+                    },
+                  ],
           messages: [],
           subagents: live.subagents,
           nodes: [
@@ -250,6 +267,7 @@ const makeFixture = Effect.gen(function* () {
       }),
   });
   const orchestrator = Layer.mock(Orchestrator.OrchestratorV2)({
+    restartContinuationPending: () => Effect.succeed(false),
     streamDomainEvents: Stream.fromPubSub(events),
   });
   /**
@@ -267,6 +285,7 @@ const makeFixture = Effect.gen(function* () {
           {
             senderThreadId: scope.thread?.threadId,
             senderIsDelegate: false,
+            ownerWakeRunId: input.ownerWakeRunId,
             target: shells.get(input.threadId)!,
             targetThreadId: input.threadId,
             mode: input.mode ?? "queue",
@@ -294,7 +313,8 @@ const makeFixture = Effect.gen(function* () {
             if (
               input.threadId === OWNER &&
               input.mode !== "steer" &&
-              scope.thread?.threadId !== OWNER
+              scope.thread?.threadId !== OWNER &&
+              !receipts.has(commandId)
             )
               live.message = messageId;
             receipts.set(commandId, input.message);
@@ -308,6 +328,11 @@ const makeFixture = Effect.gen(function* () {
               delivery: "queued",
             } as never);
           }),
+        ).pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+          ),
         );
         // Held as owner work: the real service answers with a queued placeholder run.
         return "_tag" in (result as object)
@@ -322,6 +347,7 @@ const makeFixture = Effect.gen(function* () {
       }),
   });
   return {
+    finish,
     shells,
     live,
     projections,
@@ -408,6 +434,23 @@ const statusOf = (owner: ThreadId, id: string) =>
   );
 const ownerDispatches = (fixture: Fixture) =>
   fixture.accepted.filter((id) => id.startsWith("server:owner-work:"));
+const awaitSent = Effect.fn("fixture.awaitSent")(function* (count: number) {
+  const store = yield* OwnerWorkStore.OwnerWorkStore;
+  const sent = store
+    .load(OWNER)
+    .pipe(
+      Effect.map(
+        (state) => state.dispatches.filter((entry) => entry.status === "sent").length >= count,
+      ),
+    );
+  const changed = yield* store.changes.pipe(
+    Stream.filterEffect(() => sent),
+    Stream.runHead,
+    Effect.forkChild({ startImmediately: true }),
+  );
+  if (!(yield* sent)) yield* Fiber.join(changed);
+  else yield* Fiber.interrupt(changed);
+});
 /** Lets forked wakes (recovery, event subscribers) run to completion without a real-clock wait. */
 const settle = Effect.yieldNow.pipe(Effect.repeat({ times: 200 }));
 
@@ -448,6 +491,118 @@ const subagentDone = (taskId: string, status: string) =>
   }) as unknown as OrchestrationV2DomainEvent;
 
 describe("owner work through MCP ingress and dispatch", () => {
+  it.live(
+    "recovers a diagnosis after restart, wakes its assigning thread and finishes the same GPT assignment once",
+    () =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          const file = NodePath.join(NodePath.dirname(dbPath), "settings.json");
+          NodeFS.writeFileSync(file, '{"port":0}');
+          const port = () =>
+            (JSON.parse(NodeFS.readFileSync(file, "utf8")) as { port: number }).port;
+          assert.strictEqual(fixture.shells.get(OWNER)?.modelSelection.model, "gpt-5");
+          yield* Effect.gen(function* () {
+            structured(yield* send("bug", "Fix the fixture port and verify it is 1234"));
+            fixture.live.finalAnswer = `The port is ${port()}. That explains the failure.`;
+            yield* fixture.finish(OWNER, "message:bug");
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+          const wake = (run: string, revision = 1) =>
+            `server:owner-work:${item("bug")}#${revision}@end:${run}`;
+          const diagnosis = "run:message:bug";
+          const review = wake(diagnosis);
+          yield* Effect.gen(function* () {
+            yield* awaitSent(2);
+            const first = fixture.sent.get(
+              review,
+            ) as ThreadManagementService.ThreadManagementSendInput;
+            assert.strictEqual(first.threadId, PEER);
+            assert.strictEqual(first.mode, "queue");
+            assert.include(first.text, diagnosis);
+            yield* fixture.finish(OWNER, "message:bug");
+            yield* fixture.finish(PEER, first.messageId);
+            yield* awaitSent(3);
+            const retry = `run:${first.messageId}`;
+            const second = fixture.sent.get(
+              wake(retry),
+            ) as ThreadManagementService.ThreadManagementSendInput;
+            assert.strictEqual(second.threadId, PEER);
+            assert.include(second.text, retry);
+            assert.deepStrictEqual(ownerDispatches(fixture), [review, wake(retry)]);
+            const resume = () =>
+              send("fix", "Apply the port fix and check the saved value.", {
+                ownerWakeRunId: retry,
+                mode: "queue",
+              });
+            structured(yield* resume());
+            assert.strictEqual(fixture.live.message, "message:fix");
+            assert.throws(() => assert.strictEqual(port(), 1234));
+            NodeFS.writeFileSync(file, '{"port":1234}');
+            assert.strictEqual(port(), 1234);
+            const receipt = `verified saved port=${port()}`;
+            fixture.live.toolOutputs = [receipt];
+            structured(
+              yield* call(OWNER, "task_completed", { itemId: item("bug"), evidence: receipt }),
+            );
+            yield* fixture.finish(OWNER, "message:fix");
+            yield* fixture.finish(PEER, second.messageId);
+            yield* settle;
+            const state = yield* (yield* OwnerWorkStore.OwnerWorkStore).load(OWNER);
+            assert.lengthOf(state.items, 1);
+            assert.deepStrictEqual(acceptedCompletion(state, item("bug")), {
+              itemId: item("bug"),
+              revision: 2,
+              dispatchId: `${item("bug")}#2`,
+              runId: "run:message:fix",
+              evidence: "verified saved port=1234",
+              proof: "receipt",
+            });
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+          yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+          assert.deepStrictEqual(fixture.turns, [
+            "command:bug",
+            review,
+            wake(`run:owner-work-message:${review.slice("server:owner-work:".length)}`),
+            "command:fix",
+          ]);
+        }),
+      ),
+  );
+
+  it.live(
+    "bounds interrupted and failed owner retries, marks the stalled thread unread once and stays idle",
+    () =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          yield* Effect.gen(function* () {
+            const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+            yield* OwnerWorkIngress.recordLaunchedMessage(loop, {
+              threadId: OWNER,
+              commandId: "start",
+              messageId: "message:bug",
+              text: "Fix the bug",
+              creationSource: "web",
+            });
+            yield* settle;
+            yield* fixture.finish(OWNER, "message:bug", "interrupted");
+            yield* awaitSent(2);
+            yield* fixture.finish(OWNER, `owner-work-message:${item("bug")}#2`, "failed");
+            yield* awaitSent(3);
+            const end = fixture.finish(OWNER, `owner-work-message:${item("bug")}#3`);
+            yield* end;
+            yield* end;
+            yield* awaitSent(4);
+            assert.strictEqual(yield* statusOf(OWNER, item("bug")), "stalled");
+            assert.lengthOf(fixture.turns, 3);
+            assert.strictEqual(fixture.receipts.get(fixture.turns[2]!), "thread.mark-unread");
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+          yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+          assert.lengthOf(fixture.turns, 3);
+        }),
+      ),
+  );
+
   it.live(
     "admits peer sends once, keeps the current item, and starts the next after the run exits",
     () =>

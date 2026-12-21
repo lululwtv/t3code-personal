@@ -80,7 +80,11 @@ export interface WorkDispatch {
    * `source`: the admitting message, held until now, is delivered as first sent. `prompt`: the
    * server sends a resume prompt.
    */
-  readonly kind: "source" | "prompt";
+  readonly kind: "source" | "prompt" | "review" | "escalate";
+  /** The settled run and its reserved wake are committed together. */
+  readonly endedRunId?: string;
+  readonly reviewer?: string;
+  readonly followUp?: WorkSource;
   /** `withdrawn`: the admitting send failed, so a replay of it is an ordinary send again. */
   /**
    * `claimed`: the dispatcher committed to sending it, serialized with the user's holds in one
@@ -221,6 +225,7 @@ function start(
   item: WorkItem,
   kind: WorkDispatch["kind"],
   initial = false,
+  recovery?: Pick<WorkDispatch, "endedRunId" | "followUp">,
 ): { state: OwnerWorkState; next: WorkDispatch } {
   const active: WorkItem = {
     ...item,
@@ -243,6 +248,7 @@ function start(
     kind: deliveredAs,
     status: "pending",
     ...(initial && { initial: true }),
+    ...recovery,
   };
   return {
     state: {
@@ -370,7 +376,7 @@ export const isWithdrawn = (state: OwnerWorkState, item: WorkItem): boolean =>
 const deliveredMessageId = (item: WorkItem, dispatch: WorkDispatch): string =>
   dispatch.kind === "source" && item.source !== null
     ? item.source.messageId
-    : `owner-work-message:${dispatch.id}`;
+    : (dispatch.followUp?.messageId ?? `owner-work-message:${dispatch.id}`);
 
 /** Messages acknowledged as delivered for the item's current revision, continuations included. */
 export const deliveredMessages = (state: OwnerWorkState, item: WorkItem): ReadonlySet<string> => {
@@ -380,11 +386,104 @@ export const deliveredMessages = (state: OwnerWorkState, item: WorkItem): Readon
       .filter(
         (dispatch) =>
           dispatch.status === "sent" &&
+          dispatch.kind !== "review" &&
+          dispatch.kind !== "escalate" &&
           (dispatch.id === base || dispatch.id.startsWith(`${base}@`)),
       )
       .map((dispatch) => deliveredMessageId(item, dispatch)),
   );
 };
+
+const MAX_RESUMES = 2;
+
+/** Only the last delivery in this revision owns the next decision, including a review retry. */
+const latestDelivery = (state: OwnerWorkState, item: WorkItem) =>
+  state.dispatches.findLast(
+    (entry) => entry.itemId === item.id && entry.revision === item.revision,
+  );
+
+export function runEnded(
+  state: OwnerWorkState,
+  input: { readonly dispatchId: string; readonly runId: string; readonly userMessageId: string },
+): WorkResult {
+  const delivery = state.dispatches.find((entry) => entry.id === input.dispatchId);
+  const item = delivery && findItem(state, delivery.itemId);
+  // A projected terminal run proves delivery even when it outran the sender's acknowledgement.
+  if (
+    delivery?.status === "claimed" &&
+    item?.status === "active" &&
+    latestDelivery(state, item) === delivery &&
+    deliveredMessageId(item, delivery) === input.userMessageId
+  ) {
+    const acknowledged = dispatchSent(state, delivery.id);
+    if (acknowledged.ok && !acknowledged.duplicate) return runEnded(acknowledged.state, input);
+  }
+  if (
+    !delivery ||
+    !item ||
+    item.status !== "active" ||
+    delivery.status !== "sent" ||
+    latestDelivery(state, item) !== delivery ||
+    item.pendingRunId !== null ||
+    deliveredMessageId(item, delivery) !== input.userMessageId ||
+    (!isDeferredWork(item) && currentItem(state)?.id !== item.id)
+  )
+    return unchanged(state);
+  const history = state.dispatches.filter((entry) => entry.itemId === item.id);
+  if (history.some((entry) => entry.endedRunId === input.runId)) return unchanged(state);
+  const sender = item.source?.sender;
+  const reviewer = sender && sender !== "user" ? sender.threadId : undefined;
+  const attempts = history.filter((entry) =>
+    delivery.kind === "review"
+      ? entry.revision === item.revision && entry.kind === "review"
+      : entry.followUp !== undefined || (entry.kind === "prompt" && entry.endedRunId !== undefined),
+  ).length;
+  const stalled = attempts >= MAX_RESUMES;
+  if (!stalled && reviewer === undefined) {
+    const started = start(state, item, "prompt", false, { endedRunId: input.runId });
+    return changed(started.state, started.next);
+  }
+  const next: WorkDispatch = {
+    id: `${item.id}#${item.revision}@end:${input.runId}`,
+    ownerThreadId: item.ownerThreadId,
+    itemId: item.id,
+    revision: item.revision,
+    kind: stalled ? "escalate" : "review",
+    status: "pending",
+    endedRunId: input.runId,
+    ...(!stalled && reviewer !== undefined && { reviewer }),
+  };
+  return changed(
+    {
+      items: stalled ? replace(state, { ...item, status: "stalled" }).items : state.items,
+      dispatches: [...state.dispatches, next],
+    },
+    next,
+  );
+}
+
+/** A normal, authorized peer send can answer only its own outstanding review. */
+export function continueReviewedWork(
+  state: OwnerWorkState,
+  wakeRunId: string,
+  source: WorkSource,
+): WorkResult {
+  const sender = source.sender;
+  const item = currentItem(state);
+  if (!item || item.status !== "active" || item.pendingRunId !== null || sender === "user")
+    return unchanged(state);
+  const review = latestDelivery(state, item);
+  if (
+    review?.kind !== "review" ||
+    review.status !== "sent" ||
+    review.reviewer !== sender.threadId ||
+    wakeRunId !== review.endedRunId
+  ) {
+    return unchanged(state);
+  }
+  const started = start(state, item, "prompt", false, { followUp: source });
+  return changed(started.state, started.next);
+}
 
 const finish = (
   state: OwnerWorkState,
@@ -659,7 +758,12 @@ export function ownerQueueEntries(state: OwnerWorkState): ReadonlyArray<OwnerQue
         revision: item.revision,
         title: item.title,
         status: item.status,
-        waitsOn: item.dependency === null ? null : dependencyKey(item.dependency),
+        waitsOn:
+          item.status === "stalled" && latestDelivery(state, item)?.kind === "escalate"
+            ? "Automatic retries exhausted. Check the last result before resuming."
+            : item.dependency === null
+              ? null
+              : dependencyKey(item.dependency),
         canCancel: !claimed,
         canResume:
           !claimed &&
@@ -730,11 +834,14 @@ export function claimDispatch(state: OwnerWorkState, dispatchId: string): WorkRe
   if (
     dispatch &&
     (dispatch.status === "pending" || dispatch.status === "claimed") &&
-    dispatch.kind === "prompt" &&
-    (item?.status !== "active" ||
+    dispatch.kind !== "source" &&
+    (item?.status !== (dispatch.kind === "escalate" ? "stalled" : "active") ||
       item.revision !== dispatch.revision ||
-      (!isDeferredWork(item) && currentItem(state)?.id !== item.id) ||
-      dispatch.id.startsWith(`${dispatch.itemId}#${dispatch.revision}@`))
+      (dispatch.kind !== "escalate" &&
+        !isDeferredWork(item) &&
+        currentItem(state)?.id !== item.id) ||
+      (dispatch.kind === "prompt" &&
+        dispatch.id.startsWith(`${dispatch.itemId}#${dispatch.revision}@`)))
   ) {
     return changed({
       ...state,
@@ -763,7 +870,9 @@ export function releaseClaim(state: OwnerWorkState, dispatchId: string): WorkRes
   const dispatch = state.dispatches.find((entry) => entry.id === dispatchId);
   if (dispatch?.status !== "claimed") return unchanged(state);
   const item = findItem(state, dispatch.itemId);
-  const live = item?.status === "active" && item.revision === dispatch.revision;
+  const live =
+    item?.status === (dispatch.kind === "escalate" ? "stalled" : "active") &&
+    item.revision === dispatch.revision;
   const status = live ? ("pending" as const) : ("cancelled" as const);
   return changed({
     ...state,

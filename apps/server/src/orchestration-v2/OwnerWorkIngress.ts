@@ -136,6 +136,7 @@ export const withPeerIngress = <A, E, R>(
   input: {
     readonly senderThreadId: ThreadId | undefined;
     readonly senderIsDelegate: boolean;
+    readonly ownerWakeRunId?: string | undefined;
     readonly target: Parameters<typeof isDelegatedAppThread>[0];
     readonly targetThreadId: ThreadId;
     readonly mode: string;
@@ -146,7 +147,7 @@ export const withPeerIngress = <A, E, R>(
     readonly envelope: ThreadManagementService.ThreadManagementSendInput;
   },
   send: Effect.Effect<A, E, R>,
-): Effect.Effect<A | QueuedPeerWork, E, R> => {
+): Effect.Effect<A | QueuedPeerWork, E | OwnerWorkLoop.OwnerWorkLoopError, R> => {
   if (
     Option.isNone(loop) ||
     input.senderThreadId === undefined ||
@@ -157,11 +158,36 @@ export const withPeerIngress = <A, E, R>(
     isDelegatedAppThread(input.target) ||
     input.message.trim() === ""
   ) {
-    return send;
+    return input.ownerWakeRunId === undefined
+      ? send
+      : Effect.fail(
+          new OwnerWorkLoop.OwnerWorkLoopError({
+            message: "Owner wakes require an assigning thread and a queued send.",
+          }),
+        );
   }
   const work = loop.value;
   const senderThreadId = input.senderThreadId;
   return Effect.gen(function* () {
+    if (input.ownerWakeRunId !== undefined) {
+      if (input.envelope.freshContext || input.envelope.outputSchema)
+        return yield* new OwnerWorkLoop.OwnerWorkLoopError({
+          message: "An owner wake must keep the original conversation and output contract.",
+        });
+      const admission = yield* work.continueAssignment({
+        ownerThreadId: input.targetThreadId,
+        wakeRunId: input.ownerWakeRunId,
+        source: {
+          commandId: input.commandId,
+          messageId: input.messageId,
+          sender: { threadId: senderThreadId },
+          envelope: yield* encodeEnvelope(input.envelope),
+        },
+      });
+      const result = yield* send.pipe(withdrawOnFailure(work, admission));
+      yield* work.admitted(admission);
+      return result;
+    }
     const admission = yield* encodeEnvelope(input.envelope).pipe(
       Effect.flatMap((envelope) =>
         work.admit({

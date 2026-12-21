@@ -596,6 +596,10 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
+  ownerWakeRunId: Schema.optional(RunId).annotate({
+    description:
+      "For an owner wake only. Queue the missing action on the same owner using the exact wake run ID.",
+  }),
   handoverContext: Schema.optional(OrchestratorMcpHandoverContext),
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
