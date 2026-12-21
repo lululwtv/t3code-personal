@@ -121,6 +121,7 @@ describe("V2 preview upgrade", () => {
         [140, "OwnerRunEnds"],
         [141, "OwnerWorkLoops"],
         [142, "OrchestratorMemory"],
+        [143, "OwnerWorkNotices"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

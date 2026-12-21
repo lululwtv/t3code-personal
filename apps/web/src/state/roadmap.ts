@@ -1,4 +1,11 @@
-import type { DeliveryLoopView, EnvironmentId, RoadmapItem } from "@t3tools/contracts";
+import type {
+  DeliveryLoopView,
+  EnvironmentId,
+  RoadmapItem,
+  ThreadId,
+  ThreadUsageTotals,
+} from "@t3tools/contracts";
+import { chunksOf } from "effect/Array";
 
 export const deliverySteps = ["coding", "publishing", "ci", "done"] as const;
 
@@ -59,4 +66,30 @@ export function groupRoadmap(work: readonly RoadmapItem[]) {
     group.items[columnByStatus[item.status]].push(item);
   }
   return [...groups.values()];
+}
+
+export function roadmapOwners(groups: ReturnType<typeof groupRoadmap>) {
+  const firstItem = new Map<ThreadId, string>();
+  for (const group of groups) {
+    for (const column of group.items) {
+      for (const { threadId, id } of column) {
+        if (threadId !== null && !firstItem.has(threadId)) firstItem.set(threadId, id);
+      }
+    }
+  }
+  // Moving a card across columns must not invalidate the owner's usage query.
+  const ids = [...firstItem.keys()].filter((id) => id.length <= 512).sort();
+  return { firstItem, batches: chunksOf(ids, 100).map((threadIds) => ({ threadIds })) };
+}
+
+export function threadTokenSummary(row: ThreadUsageTotals) {
+  const { inputTokens, outputTokens, completedTurns, completeTurns, partialTurns } = row;
+  return {
+    // Input already includes cache reads, and the sums include known partial counters.
+    reported:
+      inputTokens === null && outputTokens === null
+        ? null
+        : (inputTokens ?? 0) + (outputTokens ?? 0),
+    missing: completedTurns - completeTurns - partialTurns,
+  };
 }
