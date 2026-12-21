@@ -1,5 +1,6 @@
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
+import { focusedTestWorkers } from "../../scripts/lib/cli-test-files.ts";
 
 export default defineConfig({
   run: {
@@ -20,6 +21,7 @@ export default defineConfig({
     },
   },
   test: {
+    ...(await focusedTestWorkers),
     environment: "node",
     include: ["src/**/*.test.ts", "scripts/**/*.test.ts"],
   },
