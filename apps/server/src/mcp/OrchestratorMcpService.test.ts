@@ -528,6 +528,24 @@ describe("OrchestratorMcpService", () => {
         assert.equal(quiet.summary, silent);
         assert.equal(quiet.latestTerminalSummary, "REPORT-B");
         assert.equal((yield* service.taskStatus(scope, taskB)).summary, "REPORT-B");
+
+        const completion = {
+          status: "partial" as const,
+          summary: "One check pending",
+          commitShas: ["abc1234"],
+          issueUrls: [],
+          prUrls: [],
+          blockers: ["CI"],
+          links: [],
+        };
+        reports = [[3, JSON.stringify(completion) + "\n" + "details".repeat(1_000)]];
+        const structured = yield* service.taskStatus(scope, taskB);
+        assert.deepEqual(structured.completion, completion);
+        assert.equal(structured.status, "completed");
+        assert.equal(
+          structured.summary,
+          "One check pending\nFull text in the child thread via t3_thread_read.",
+        );
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
   );

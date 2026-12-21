@@ -33,9 +33,11 @@ import {
 } from "../../provider/CodexProvider.ts";
 import {
   AUTO_INVOKED_SKILL_NAMES,
+  AutoInvokedSkillTracker,
   boundedSkillLookup,
   currentRequestText,
   ownerAutoInvokedSkillNames,
+  readBoundedSkillFile,
   selectAutoInvokedSkills,
 } from "../../provider/AutoInvokedSkills.ts";
 import {
@@ -2260,7 +2262,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
 });
 
 export interface CodexAdapterV2Options {
-  /** Skills loaded on every new request; the production layer sets AUTO_INVOKED_SKILL_NAMES. */
+  /** Skills considered on each owner request. */
   readonly autoInvokedSkills?: ReadonlyArray<string>;
   readonly homeLayout?: CodexRuntimeHome;
   readonly instanceId: ProviderInstanceId;
@@ -2377,6 +2379,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           string,
           { threadId: ThreadId; providerThreadId: ProviderThreadId; text: string }
         >();
+        const skillTracker = new AutoInvokedSkillTracker();
         // Codex 0.171 began keeping additionalContext in the compacted history; restoring it there duplicates it.
         let compactionKeepsAdditionalContext = false;
         // Older Codex drops client developer messages during compaction but only resends additionalContext
@@ -2591,6 +2594,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
               readonly hasPrompt?: boolean;
               readonly startSent?: boolean;
+              readonly commitSkills?: (() => void) | undefined;
             }
           >(),
         );
@@ -3051,6 +3055,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         const registerRootTurn = Effect.fn("CodexAdapterV2.registerRootTurn")(function* (input: {
           readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
+          readonly commitSkills?: (() => void) | undefined;
           readonly hasPrompt?: boolean;
           readonly nativeTurnId: string;
           readonly startedAt: DateTime.Utc;
@@ -3060,6 +3065,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           if (existing !== undefined) {
             return existing;
           }
+          input.commitSkills?.();
           const openingNativeThreadId = input.turnInput.providerThread.nativeThreadRef?.nativeId;
           if (openingNativeThreadId != null && startingMcpServers.delete(openingNativeThreadId)) {
             yield* reportStartupPhase();
@@ -4424,6 +4430,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         // Native skill items load each SKILL.md; a slow or failed listing only skips them.
         const withCodexAutoInvokedSkills = Effect.fn("CodexAdapterV2.withCodexAutoInvokedSkills")(
           function* (
+            threadId: string,
+            deliveryId: string,
             cwd: string | null,
             input: Parameters<typeof ownerAutoInvokedSkillNames>[0] & {
               readonly message: { readonly text: string };
@@ -4435,25 +4443,39 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const text = currentRequestText(input.message.text, input.inlineContextLength);
             // A native command such as `/compact` must reach Codex unchanged; selection decides
             // which text is a command, so a root path such as `/README.md` still loads skills.
-            if (names.length === 0 || cwd === null) return codexInput;
-            const installed = yield* boundedSkillLookup(
-              client
-                .request("skills/list", { cwds: [cwd] })
-                .pipe(Effect.map((response) => parseCodexSkillsListResponse(response, cwd))),
+            const unchanged = { codexInput, commitSkills: undefined };
+            if (names.length === 0 || cwd === null) return unchanged;
+            const candidates = yield* boundedSkillLookup(
+              Effect.gen(function* () {
+                const response = yield* client.request("skills/list", { cwds: [cwd] });
+                const installed = parseCodexSkillsListResponse(response, cwd);
+                const enabled = new Map(
+                  installed.filter((skill) => skill.enabled).map((skill) => [skill.name, skill]),
+                );
+                return yield* Effect.forEach(
+                  selectAutoInvokedSkills(text, enabled, names),
+                  Effect.fnUntraced(function* ({ name, skill }) {
+                    const item = { type: "skill" as const, name, path: skill.path };
+                    // Codex expands the native item itself. Include edits at an unchanged path
+                    // when readable, retaining the native reference for provider-only paths.
+                    const body = yield* readBoundedSkillFile(fileSystem, skill.path);
+                    return { name, item, body };
+                  }),
+                );
+              }),
               [],
             );
-            const enabled = new Map(
-              installed.filter((skill) => skill.enabled).map((skill) => [skill.name, skill]),
+            if (!candidates.length) return unchanged;
+            const delivery = skillTracker.prepare(
+              threadId,
+              candidates,
+              ({ item, body }) => JSON.stringify([item, body]),
+              deliveryId,
             );
-            const skills = selectAutoInvokedSkills(text, enabled, names);
-            return [
-              ...codexInput,
-              ...skills.map(({ name, skill }) => ({
-                type: "skill" as const,
-                name,
-                path: skill.path,
-              })),
-            ];
+            return {
+              codexInput: [...codexInput, ...delivery.skills.map(({ item }) => item)],
+              commitSkills: delivery.commit,
+            };
           },
         );
 
@@ -6346,6 +6368,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           Effect.gen(function* () {
             if (payload.item.type === "contextCompaction") {
               deliveredOwnerWork.delete(payload.threadId);
+              // Native skill items are outside additionalContext and have no retention receipt.
+              skillTracker.reset(payload.threadId);
               yield* Ref.update(threadsAwaitingContextRestore, (current) =>
                 new Set(current).add(payload.threadId),
               );
@@ -7764,6 +7788,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }
               }
               const nativeThreadId = input.context.providerThread.nativeThreadRef?.nativeId;
+              if (nativeThreadId != null) {
+                if (input.promptDropped) {
+                  skillTracker.discardMessage(nativeThreadId, input.context.input.attemptId);
+                }
+                for (const id of input.context.pendingSteers?.keys() ?? []) {
+                  skillTracker.discardMessage(nativeThreadId, id);
+                }
+              }
               const activation =
                 nativeThreadId == null ? undefined : goalActivations.get(nativeThreadId);
               const holdsForGoal =
@@ -8529,6 +8561,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           function* (
             turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
             codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>,
+            commitSkills?: () => void,
           ) {
             const threadId = yield* getNativeThreadId(turnInput.providerThread);
             // A thread can reach its first turn without ensureThread or resumeThread, like a fork.
@@ -8592,7 +8625,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 : { ownerInstructions: turnInput.ownerInstructions }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
             });
-            const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
+            const pendingTurn = {
+              turnInput,
+              hasPrompt: codexInput.length > 0,
+              startSent: false,
+              commitSkills,
+            };
             yield* Ref.update(pendingRootTurns, (current) => {
               const updated = new Map(current);
               updated.set(threadId, pendingTurn);
@@ -9256,16 +9294,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (nativeThreadId != null) {
                 yield* applyThreadName(nativeThreadId, turnInput.appThread.title);
               }
-              yield* startNativeTurn(
+              if (continuation) return yield* startNativeTurn(turnInput, []);
+              const { codexInput, commitSkills } = yield* withCodexAutoInvokedSkills(
+                yield* getNativeThreadId(turnInput.providerThread),
+                turnInput.attemptId,
+                turnInput.runtimePolicy.cwd,
                 turnInput,
-                !continuation
-                  ? yield* withCodexAutoInvokedSkills(
-                      turnInput.runtimePolicy.cwd,
-                      turnInput,
-                      yield* toCodexInput(turnInput),
-                    )
-                  : [],
+                yield* toCodexInput(turnInput),
               );
+              yield* startNativeTurn(turnInput, codexInput, commitSkills);
             }).pipe(
               Effect.mapError(
                 (cause) =>
@@ -9305,7 +9342,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }
 
               yield* applyServiceTier(threadId, turnInput.modelSelection);
-              const codexInput = yield* withCodexAutoInvokedSkills(
+              const { codexInput, commitSkills } = yield* withCodexAutoInvokedSkills(
+                threadId,
+                turnInput.message.messageId,
                 activeTurn.input.runtimePolicy.cwd,
                 turnInput,
                 yield* toCodexInput(turnInput),
@@ -9331,6 +9370,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 status: "pending",
               } satisfies CodexSteerUpdate;
               pendingSteers.set(clientUserMessageId, pendingSteer);
+              // Reserve while queued so another steer cannot repeat this one before its echo.
+              commitSkills?.();
               yield* emitProviderEvent(pendingSteer);
               yield* client
                 .request("turn/steer", {
@@ -9347,11 +9388,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 })
                 .pipe(
                   // A steer Codex did not take is not waiting to be read; the caller handles the failure.
-                  Effect.onError(() =>
-                    pendingSteers.delete(clientUserMessageId)
-                      ? emitProviderEvent({ ...pendingSteer, status: "completed" })
-                      : Effect.void,
-                  ),
+                  Effect.onError(() => {
+                    if (!pendingSteers.delete(clientUserMessageId)) return Effect.void;
+                    skillTracker.discardMessage(threadId, clientUserMessageId);
+                    return emitProviderEvent({ ...pendingSteer, status: "completed" });
+                  }),
                 );
               if (unsentNotes.length > 0) {
                 yield* Ref.update(additionalContextByThread, (current) => {
@@ -10300,6 +10341,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               );
               turnTokenUsageByThread.delete(threadId);
               deliveredOwnerWork.delete(threadId);
+              skillTracker.reset(threadId);
               return {
                 providerThread: {
                   ...threadInput.providerThread,

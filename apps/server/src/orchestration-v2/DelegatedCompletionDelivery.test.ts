@@ -720,16 +720,22 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
     }),
   );
 
-  it.effect.each([
-    {
-      name: "combined results",
-      first: "a".repeat(10_000),
-      second: "b".repeat(10_000),
-      inlineFirst: true,
-      inlineSecond: false,
-    },
-  ])("uses task_status for $name beyond the inline budget", (testCase) =>
+  it.effect("bounds structured and prose results independently in one wake", () =>
     Effect.gen(function* () {
+      const completion = {
+        status: "blocked",
+        commitShas: ["abc1234"],
+        issueUrls: ["https://github.com/acme/app/issues/42"],
+        prUrls: ["https://github.com/acme/app/pull/43"],
+        blockers: ["Needs approval"],
+        links: ["https://example.org/log"],
+        summary: "Tests passed",
+      };
+      const testCase = {
+        name: "combined results",
+        first: JSON.stringify(completion) + "\n" + "a".repeat(10_000),
+        second: "b".repeat(10_000),
+      };
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const sink = yield* EventSink.EventSinkV2;
       const now = yield* DateTime.now;
@@ -790,18 +796,20 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
       });
       const projection = yield* orchestrator.getThreadProjection(threadId);
       const message = projection.messages.find((candidate) => candidate.id === messageId)!;
-      assert.equal(message.text.includes(testCase.first), testCase.inlineFirst);
-      assert.equal(message.text.includes(testCase.second), testCase.inlineSecond);
-      const deferredTaskId = testCase.inlineFirst ? secondTaskId : firstTaskId;
-      assert.include(
-        message.text,
-        `Delegated task ${deferredTaskId} (Inspect regression) in child thread thread:inline-budget-child:${deferredTaskId} [${testCase.inlineFirst ? "cancelled" : "failed"}]`,
-      );
-      assert.include(message.text, `Use task_status with taskId ${deferredTaskId}`);
+      const [first, second] = message.text.split("\n\n");
+      assert.include(first!, "[failed]");
+      assert.deepEqual(JSON.parse(first!.split("\n")[1]!), completion);
+      assert.notInclude(first!, "aaaa");
+      assert.include(second!, "[cancelled]");
+      assert.include(second!, "bbbb…");
+      for (const report of [first!, second!]) {
+        assert.include(report, "Full text in the child thread via t3_thread_read.");
+        assert.isAtMost(report.slice(report.indexOf("\n") + 1).length, 1_024);
+      }
       assert.deepEqual(message.delegatedCompletion?.taskIds, [firstTaskId, secondTaskId]);
       assert.equal(
-        projection.subagents.find((candidate) => candidate.id === deferredTaskId)?.result,
-        testCase.inlineFirst ? testCase.second : testCase.first,
+        projection.subagents.find((candidate) => candidate.id === secondTaskId)?.result,
+        testCase.second,
       );
     }),
   );
@@ -1012,7 +1020,10 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
       assert.equal(wake.status, "queued");
       const message = rewritten.messages.find((row) => row.id === delivery.messageId);
       assert.deepEqual(message?.delegatedCompletion?.taskIds, [siblingId]);
-      assert.equal(message?.text, `Delegated task ${siblingId} [completed]:\nchild finished`);
+      assert.equal(
+        message?.text,
+        `Delegated task ${siblingId} [completed]:\nchild finished\nFull text in the child thread via t3_thread_read.`,
+      );
 
       yield* acknowledge(siblingId);
       const cancelled = yield* orchestrator.getThreadProjection(threadId);

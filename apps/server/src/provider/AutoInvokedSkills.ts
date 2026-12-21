@@ -1,10 +1,17 @@
+// @effect-diagnostics nodeBuiltinImport:off -- synchronous hashing and O_NONBLOCK for bounded reads.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import type * as FileSystem from "effect/FileSystem";
+import * as Schema from "effect/Schema";
 
 import { isSlashCommandMessage } from "../orchestration-v2/ContextHandoffDelivery.ts";
 
-/** Skills every new request loads, unless the user already named them. */
+/** Skills considered for each owner request, unless the user already named them. */
 export const AUTO_INVOKED_SKILL_NAMES: ReadonlyArray<string> = ["swe", "delegate"];
 
 /** How long a turn or steer waits for the installed-skill lookup before going on without it. */
@@ -30,9 +37,129 @@ export const boundedSkillLookup = <A, E, R>(lookup: Effect.Effect<A, E, R>, empt
     Effect.orElseSucceed(() => empty),
   );
 
+/** Largest SKILL.md the automatic path reads; a larger or non-regular file is skipped. */
+const MAX_AUTO_INVOKED_SKILL_BYTES = 64 * 1024;
+
+class SkillFileReadError extends Schema.TaggedError<SkillFileReadError>()("SkillFileReadError", {
+  cause: Schema.Defect(),
+}) {}
+
+/** Never blocks opening a FIFO or device that replaces a regular file after the precheck. */
+const NONBLOCKING_READ_FLAGS = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NONBLOCK ?? 0);
+
+/**
+ * Reads a known candidate only when it resolves (following links, as discovery does) to a regular
+ * file within the limit. A path precheck keeps FIFOs and devices from being opened at all; the
+ * nonblocking open and handle-level recheck cover a swap after the precheck, and reading at most
+ * one byte past the limit catches growth after stat.
+ */
+export const readBoundedSkillFile = Effect.fn("AutoInvokedSkills.readBoundedSkillFile")(
+  function* (fileSystem: FileSystem.FileSystem, file: string) {
+    const info = yield* fileSystem.stat(file);
+    if (info.type !== "File" || info.size > MAX_AUTO_INVOKED_SKILL_BYTES) return undefined;
+    return yield* Effect.acquireUseRelease(
+      Effect.tryPromise({
+        try: () => NodeFSP.open(file, NONBLOCKING_READ_FLAGS),
+        catch: (cause) => new SkillFileReadError({ cause }),
+      }),
+      (handle) =>
+        Effect.tryPromise({
+          try: async () => {
+            const opened = await handle.stat();
+            if (!opened.isFile() || opened.size > MAX_AUTO_INVOKED_SKILL_BYTES) return undefined;
+            const buffer = Buffer.alloc(MAX_AUTO_INVOKED_SKILL_BYTES + 1);
+            let total = 0;
+            while (total < buffer.length) {
+              const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
+              if (bytesRead === 0) break;
+              total += bytesRead;
+            }
+            return total > MAX_AUTO_INVOKED_SKILL_BYTES
+              ? undefined
+              : buffer.subarray(0, total).toString("utf8");
+          },
+          catch: (cause) => new SkillFileReadError({ cause }),
+        }),
+      (handle) => Effect.promise(() => handle.close()).pipe(Effect.ignore),
+    );
+  },
+  Effect.orElseSucceed(() => undefined),
+);
+
 export interface AutoInvokedSkill<S> {
   readonly name: string;
   readonly skill: S;
+}
+
+interface SkillDelivery {
+  readonly hash: string;
+  readonly uuid: string | undefined;
+  readonly remind: boolean;
+}
+
+/** One adapter session can serve several independent native histories. */
+export class AutoInvokedSkillTracker {
+  private readonly threads = new Map<string, Map<string, SkillDelivery>>();
+
+  discardMessage(threadId: string, uuid: string) {
+    const history = this.threads.get(threadId);
+    if (!history) return;
+    for (const [name, entry] of history) {
+      if (entry.uuid === uuid) history.delete(name);
+    }
+  }
+
+  reset(threadId: string, preserved: ReadonlyArray<string> = []) {
+    const previous = this.threads.get(threadId);
+    this.threads.delete(threadId);
+    if (!previous || !preserved.length) return;
+    const retained = new Map<string, SkillDelivery>();
+    for (const [name, delivery] of previous) {
+      if (delivery.uuid && preserved.includes(delivery.uuid)) {
+        retained.set(name, { ...delivery, remind: true });
+      }
+    }
+    this.threads.set(threadId, retained);
+  }
+
+  prepare<S extends { readonly name: string }>(
+    threadId: string,
+    candidates: ReadonlyArray<S>,
+    content: (candidate: S) => string,
+    uuid?: string,
+  ) {
+    const history = this.threads.get(threadId) ?? new Map<string, SkillDelivery>();
+    this.threads.set(threadId, history);
+    const updates = new Map<string, SkillDelivery>();
+    const reminders: Array<string> = [];
+    const skills = candidates.filter((candidate) => {
+      const { name } = candidate;
+      const hash = NodeCrypto.createHash("sha256").update(content(candidate)).digest("base64url");
+      const previous = history.get(name);
+      if (previous?.hash === hash) {
+        if (previous.remind) {
+          reminders.push(name);
+          updates.set(name, { ...previous, remind: false });
+        }
+        return false;
+      }
+      updates.set(name, { hash, uuid, remind: false });
+      return true;
+    });
+    // A reset replaces the map so a late acknowledgement cannot undo compaction.
+    return {
+      skills,
+      reminders,
+      commit: () => {
+        for (const [name, entry] of updates) history.set(name, entry);
+      },
+      discard: () => {
+        for (const [name, entry] of updates) {
+          if (history.get(name) === entry) history.delete(name);
+        }
+      },
+    };
+  }
 }
 
 /** The user's own words for this request: inline handoff history before them is not this turn's. */
