@@ -1,7 +1,10 @@
+import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
+import { focusedTestWorkers } from "../../scripts/lib/cli-test-files.ts";
 
-// Astro reads astro.config.mjs. This file only configures `vp run` tasks.
+// Astro reads astro.config.mjs. This file configures Vite+ tasks and tests.
 export default defineConfig({
+  test: await focusedTestWorkers,
   run: {
     tasks: {
       build: {

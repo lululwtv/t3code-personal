@@ -1,4 +1,5 @@
 import type { OwnerQueueAction, OwnerQueueEntry } from "@t3tools/contracts";
+import type { DeliveryLoop } from "./DeliveryLoop.ts";
 /**
  * Durable owner work loop (#49): one work item per stable source ID, one current item at a time.
  * Only `taskCompleted` moves to a different item; blocks, pauses and dependency wakes park or
@@ -48,6 +49,8 @@ export interface WorkSource {
 
 export interface WorkItem {
   readonly id: string;
+  readonly loop?: DeliveryLoop;
+  readonly loopUnreadable?: true;
   readonly ownerThreadId: string;
   readonly sourceId: string;
   readonly seq: number;

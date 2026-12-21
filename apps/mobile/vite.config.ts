@@ -2,6 +2,7 @@ import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
 import { defineConfig, normalizePath } from "vite-plus";
 import "vite-plus/test/config";
+import { focusedTestWorkers } from "../../scripts/lib/cli-test-files.ts";
 
 const reactTests = [
   "src/features/browser/LocalPreviewRouteScreen.test.tsx",
@@ -68,7 +69,7 @@ const babel: {
 const babelConfig = require("./babel.config.js")({ cache: () => {} });
 const testPlatform = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios";
 
-export default defineConfig({
+const mobileConfig = defineConfig({
   resolve: {
     // gt-react-native loads react-native; its testing entry does not, and renders English with no provider.
     alias: [{ find: /^gt-react-native$/, replacement: "gt-react-native/testing" }],
@@ -144,3 +145,8 @@ export default defineConfig({
     ],
   },
 });
+
+export default defineConfig(async () => ({
+  ...mobileConfig,
+  test: { ...mobileConfig.test, ...(await focusedTestWorkers) },
+}));

@@ -223,6 +223,8 @@ import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 
 import * as EventStore from "./orchestration-v2/EventStore.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
+import * as OwnerWorkStore from "./orchestration-v2/OwnerWorkStore.ts";
+import { holdTask } from "./orchestration-v2/OwnerWork.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
@@ -6056,6 +6058,7 @@ it.effect("roadmap lists durable work across chats for orchestration readers", (
   Effect.gen(function* () {
     const scopes = [AuthOrchestrationReadScope];
     const sql = yield* SqlClient.SqlClient;
+    const store = yield* OwnerWorkStore.OwnerWorkStore;
     const now = "2026-11-05T00:00:00.000Z";
     yield* sql`
       INSERT INTO projection_projects
@@ -6089,8 +6092,8 @@ it.effect("roadmap lists durable work across chats for orchestration readers", (
           tag,
         ): tag is Exclude<
           keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
-          typeof WS_METHODS.roadmapList
-        > => tag !== WS_METHODS.roadmapList,
+          typeof WS_METHODS.roadmapList | typeof WS_METHODS.roadmapSubscribe
+        > => tag !== WS_METHODS.roadmapList && tag !== WS_METHODS.roadmapSubscribe,
       ),
     );
     const client = yield* RpcTest.makeClient(rpc).pipe(
@@ -6129,9 +6132,29 @@ it.effect("roadmap lists durable work across chats for orchestration readers", (
       ),
     );
     const items = yield* client[WS_METHODS.roadmapList]({});
+    const events = yield* client[WS_METHODS.roadmapSubscribe]({}).pipe(
+      Stream.take(2),
+      Stream.tap((event) =>
+        event.type === "snapshot"
+          ? store.apply("roadmap-thread-a", (state) =>
+              holdTask(state, { actor: { kind: "user" }, itemId: "a", action: "pause" }),
+            )
+          : Effect.void,
+      ),
+      Stream.runCollect,
+    );
+    assert.deepEqual(events[0], { type: "snapshot", items });
+    const updated = (yield* store.listRoadmap()).filter((item) => item.id === "a");
+    assert.equal(updated[0]?.status, "paused");
+    assert.deepEqual(events[1], {
+      type: "upsert",
+      ownerThreadId: ThreadId.make("roadmap-thread-a"),
+      items: updated,
+    });
     assert.deepEqual(items, [
       {
         id: "b",
+        loop: null,
         threadId: null,
         ownerArchived: false,
         title: "Queue",
@@ -6145,6 +6168,7 @@ it.effect("roadmap lists durable work across chats for orchestration readers", (
       {
         id: "a",
         threadId: ThreadId.make("roadmap-thread-a"),
+        loop: null,
         ownerArchived: true,
         title: "Wait",
         status: "blocked",
@@ -6155,7 +6179,10 @@ it.effect("roadmap lists durable work across chats for orchestration readers", (
         ticket: { key: "#123", url: "https://example.com/issues/123" },
       },
     ]);
-  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+  }).pipe(
+    Effect.provide(OwnerWorkStore.layer.pipe(Layer.provideMerge(layerWorkflowRpcTest))),
+    Effect.scoped,
+  ),
 );
 
 const txCleanupTags = [

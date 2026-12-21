@@ -15,6 +15,7 @@ it("groups by project identity and maps every durable status to a column", () =>
   ] as const;
   const items: RoadmapItem[] = statuses.map((status) => ({
     id: status,
+    loop: null,
     title: status,
     status,
     project,
