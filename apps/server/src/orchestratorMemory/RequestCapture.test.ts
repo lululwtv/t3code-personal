@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ApplicationEvents from "../persistence/OrchestrationEventStore.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
@@ -100,6 +101,38 @@ it.effect(
         ["[T3 Code: agent] hi"],
       );
     }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("commits messages and other steers when a memory statement fails", () =>
+  Effect.gen(function* () {
+    const memory = yield* Memory.OrchestratorMemoryStore;
+    const events = yield* EventStore.EventStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TEMP TRIGGER fail_memory BEFORE INSERT ON orchestrator_memory
+      WHEN NEW.source_message_id = 'failed'
+      BEGIN SELECT RAISE(ABORT, 'injected memory failure'); END
+    `;
+    yield* submit("failed");
+    const stored = yield* events.read({ threadId: ownerThreadId }).pipe(Stream.runCollect);
+    assert.deepEqual(stored.map(({ event }) => event.id), ["failed"]);
+    assert.deepEqual(yield* memory.list(ownerThreadId), []);
+
+    yield* memory.save({ ownerThreadId, actor: "agent", subject: "first" });
+    yield* memory.save({ ownerThreadId, actor: "agent", subject: "second" });
+    yield* sql`
+      CREATE TEMP TRIGGER fail_steer BEFORE UPDATE ON orchestrator_memory
+      WHEN OLD.seq = 1
+      BEGIN SELECT RAISE(ABORT, 'injected steer failure'); END
+    `;
+    yield* submit("next");
+    const entries = yield* memory.list(ownerThreadId);
+    assert.deepEqual(
+      entries.map((entry) => entry.steeredToSeq),
+      [null, 3, null],
+    );
+    assert.equal(entries[2]?.sourceMessageId, "next");
+  }).pipe(Effect.provide(testLayer)),
 );
 
 it.effect("ignores automation, peers, tool messages, non-owners and controls", () =>
