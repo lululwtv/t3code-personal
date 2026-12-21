@@ -44,6 +44,7 @@ import * as ServerConfig from "../config.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { threadReadLimits } from "../mcp/toolkits/orchestrator/tools.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -1818,6 +1819,18 @@ it.effect.each(["Working before the provider failed."])(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+const expectedRefills = (result: string, firstOffset: number) => {
+  const refills: Array<{ itemId: string; textOffset: number }> = [];
+  for (
+    let textOffset = firstOffset;
+    textOffset < result.length;
+    textOffset += threadReadLimits.maxCharsPerItem
+  ) {
+    refills.push({ itemId: "selected", textOffset });
+  }
+  return refills;
+};
+
 it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"] as const)(
   "reads a failed task through full activity pages (%s)",
   (scenario) =>
@@ -1893,8 +1906,14 @@ it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"]
           expect(forwards).toEqual([...forwards].sort((left, right) => left - right));
           expect(new Set(forwards).size).toBe(forwards.length);
           const refills = reads.filter((read) => read.itemId !== undefined);
-          expect(refills[0]).toMatchObject({ itemId: "selected", textOffset: middle ? 1 : 20_000 });
-          if (scenario !== "cancel-refill") expect(refills).toHaveLength(middle ? 3 : 2);
+          const firstOffset = middle ? 1 : threadReadLimits.maxCharsPerItem;
+          if (scenario === "cancel-refill") {
+            expect(refills[0]).toMatchObject({ itemId: "selected", textOffset: firstOffset });
+          } else {
+            expect(refills.map(({ itemId, textOffset }) => ({ itemId, textOffset }))).toEqual(
+              expectedRefills(result, firstOffset),
+            );
+          }
         }),
       ).pipe(
         Effect.provide(NodeHttpServer.layerTest),
@@ -2028,9 +2047,9 @@ it.effect.each([
           }
         }
         const refills = reads.filter((read) => read.itemId !== undefined);
-        expect(refills).toHaveLength(scenario === "long" ? 4 : 0);
-        if (scenario === "long")
-          expect(refills.map((read) => read.textOffset)).toEqual([20_000, 40_000, 60_000, 80_000]);
+        expect(refills.map(({ itemId, textOffset }) => ({ itemId, textOffset }))).toEqual(
+          expectedRefills(result, threadReadLimits.maxCharsPerItem),
+        );
       }),
     ).pipe(
       Effect.provide(NodeHttpServer.layerTest),
