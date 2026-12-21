@@ -19,6 +19,7 @@ const REJECTIONS = {
   unauthorized: "Only the owning thread can change its work.",
   unknown_item: "No such work item on this thread; call `t3_work_list`.",
   not_active: "That item is not this thread's active item; call `t3_work_list`.",
+  loop_open: "Finish the delivery loop first. Check `t3_work_list`.",
   missing_evidence: "Completion needs evidence for the acceptance condition.",
   held: "That item is held by the user.",
   queue_changed: "The queue changed. Reload it and try again.",

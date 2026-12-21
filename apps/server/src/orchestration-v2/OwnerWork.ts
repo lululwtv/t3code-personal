@@ -1,5 +1,5 @@
 import type { OwnerQueueAction, OwnerQueueEntry } from "@t3tools/contracts";
-import type { DeliveryLoop } from "./DeliveryLoop.ts";
+import { reduceDeliveryLoop, requiredStep, type DeliveryLoop } from "./DeliveryLoop.ts";
 /**
  * Durable owner work loop (#49): one work item per stable source ID, one current item at a time.
  * Only `taskCompleted` moves to a different item; blocks, pauses and dependency wakes park or
@@ -122,6 +122,7 @@ export type WorkRejection =
   | "unverified_evidence"
   | "unknown_item"
   | "not_active"
+  | "loop_open"
   | "missing_evidence"
   | "not_delivered"
   | "held"
@@ -136,7 +137,15 @@ export type WorkResult =
       /** The dispatch this transition reserved, if any. */
       readonly next: WorkDispatch | null;
     }
-  | { readonly ok: false; readonly reason: WorkRejection };
+  | { readonly ok: false; readonly reason: Exclude<WorkRejection, "loop_open"> }
+  | { readonly ok: false; readonly reason: "loop_open"; readonly requiredStep: string };
+
+export function loopCompletionBlocker(item: WorkItem): string | null {
+  if (item.loopUnreadable)
+    return "Delivery loop unreadable. Restore it before completing this item.";
+  const loop = item.loop;
+  return loop && loop.stage !== "done" && loop.stage !== "cancelled" ? requiredStep(loop) : null;
+}
 
 export const workItemId = (ownerThreadId: string, sourceId: string) =>
   `work:${ownerThreadId}:${sourceId}`;
@@ -182,8 +191,8 @@ const unchanged = (state: OwnerWorkState): WorkResult => ({
   next: null,
 });
 
-const changed = (state: OwnerWorkState, next: WorkDispatch | null = null): WorkResult => ({
-  ok: true,
+const changed = (state: OwnerWorkState, next: WorkDispatch | null = null) => ({
+  ok: true as const,
   state,
   duplicate: false,
   next,
@@ -270,6 +279,20 @@ function start(
 const findItem = (state: OwnerWorkState, itemId: string) =>
   state.items.find((entry) => entry.id === itemId);
 
+function controlLoop(item: WorkItem, type: "cancel" | "resume", now?: string): WorkItem {
+  if (!item.loop || item.loopUnreadable) return item;
+  const result = reduceDeliveryLoop(item.loop, { type }, now ?? item.loop.updatedAt);
+  return result.ok && !result.duplicate
+    ? { ...item, loop: result.loop, nextStep: result.requiredStep }
+    : item;
+}
+
+const retire = (item: WorkItem, status: "cancelled" | "superseded", now?: string): WorkItem => ({
+  ...controlLoop(item, "cancel", now),
+  status,
+  heldStatus: null,
+});
+
 export function recordRequest(
   state: OwnerWorkState,
   input: {
@@ -339,8 +362,8 @@ export function recordRequest(
   const replaced = new Set(supersedes);
   const items = state.items
     .map((existing) =>
-      replaced.has(existing.id) && isOpen(existing)
-        ? { ...existing, status: "superseded" as const, heldStatus: null }
+      replaced.has(existing.id) && (isOpen(existing) || existing.status === "stalled")
+        ? retire(existing, "superseded")
         : existing.id === orphan?.id
           ? { ...existing, status: "stalled" as const }
           : existing,
@@ -363,7 +386,7 @@ export function withdrawRequest(state: OwnerWorkState, itemId: string): WorkResu
   const item = findItem(state, itemId);
   if (!item || !isOpen(item) || item.revision > 1) return unchanged(state);
   return changed({
-    items: replace(state, { ...item, status: "cancelled", heldStatus: null }).items,
+    items: replace(state, retire(item, "cancelled")).items,
     dispatches: state.dispatches.map((dispatch) =>
       dispatch.itemId === item.id &&
       (dispatch.status === "pending" || dispatch.status === "claimed")
@@ -410,6 +433,49 @@ const latestDelivery = (state: OwnerWorkState, item: WorkItem) =>
     (entry) => entry.itemId === item.id && entry.revision === item.revision,
   );
 
+function reserveWake(state: OwnerWorkState, item: WorkItem, stalled: boolean, runId?: string) {
+  const sender = item.source?.sender;
+  const reviewer = sender && sender !== "user" ? sender.threadId : undefined;
+  if (runId !== undefined && !stalled && reviewer === undefined) {
+    const started = start(state, item, "prompt", false, { endedRunId: runId });
+    return changed(started.state, started.next);
+  }
+  const next: WorkDispatch = {
+    id: `${item.id}#${item.revision}@${runId === undefined ? "loop" : `end:${runId}`}`,
+    ownerThreadId: item.ownerThreadId,
+    itemId: item.id,
+    revision: item.revision,
+    kind: stalled ? "escalate" : "review",
+    status: "pending",
+    ...(runId !== undefined && { endedRunId: runId }),
+    ...(reviewer !== undefined && { reviewer }),
+  };
+  const dispatches = stalled
+    ? cancelDispatches(state.dispatches, new Set([item.id]))
+    : state.dispatches;
+  return changed(
+    {
+      items: replace(state, stalled ? { ...item, status: "stalled" } : item).items,
+      dispatches: [...dispatches, next],
+    },
+    next,
+  );
+}
+
+/** Only a non-duplicate report reaches here. The current delivery owns this progress. */
+export function applyLoopTransition(state: OwnerWorkState, item: WorkItem, loop: DeliveryLoop) {
+  const next: WorkItem = {
+    ...item,
+    loop: { ...loop, ownerProgress: { revision: item.revision, idleRuns: 0 } },
+    nextStep: requiredStep(loop),
+    pendingRunId: null,
+    evidence: null,
+  };
+  return loop.stage === "escalated"
+    ? reserveWake(state, next, true)
+    : changed(replace(state, next));
+}
+
 export function runEnded(
   state: OwnerWorkState,
   input: { readonly dispatchId: string; readonly runId: string; readonly userMessageId: string },
@@ -439,8 +505,12 @@ export function runEnded(
     return unchanged(state);
   const history = state.dispatches.filter((entry) => entry.itemId === item.id);
   if (history.some((entry) => entry.endedRunId === input.runId)) return unchanged(state);
-  const sender = item.source?.sender;
-  const reviewer = sender && sender !== "user" ? sender.threadId : undefined;
+  if (item.loop && delivery.kind !== "review") {
+    const progress = item.loop.ownerProgress ?? { revision: 0, idleRuns: 0 };
+    const idleRuns = progress.revision === item.revision ? 0 : progress.idleRuns + 1;
+    const loop = { ...item.loop, ownerProgress: { ...progress, idleRuns } };
+    return reserveWake(state, { ...item, loop }, idleRuns >= MAX_RESUMES, input.runId);
+  }
   // A user resume of a stalled item starts a fresh retry budget after its escalation.
   const attempts = history
     .slice(history.findLastIndex((entry) => entry.kind === "escalate") + 1)
@@ -450,28 +520,7 @@ export function runEnded(
         : (entry.followUp !== undefined && entry.status === "sent") ||
           (entry.kind === "prompt" && entry.endedRunId !== undefined),
     ).length;
-  const stalled = attempts >= MAX_RESUMES;
-  if (!stalled && reviewer === undefined) {
-    const started = start(state, item, "prompt", false, { endedRunId: input.runId });
-    return changed(started.state, started.next);
-  }
-  const next: WorkDispatch = {
-    id: `${item.id}#${item.revision}@end:${input.runId}`,
-    ownerThreadId: item.ownerThreadId,
-    itemId: item.id,
-    revision: item.revision,
-    kind: stalled ? "escalate" : "review",
-    status: "pending",
-    endedRunId: input.runId,
-    ...(reviewer !== undefined && { reviewer }),
-  };
-  return changed(
-    {
-      items: stalled ? replace(state, { ...item, status: "stalled" }).items : state.items,
-      dispatches: [...state.dispatches, next],
-    },
-    next,
-  );
+  return reserveWake(state, item, attempts >= MAX_RESUMES, input.runId);
 }
 
 /** A normal, authorized peer send can answer only its own outstanding review. */
@@ -575,6 +624,8 @@ export function taskCompleted(
   const item = findItem(state, input.itemId);
   if (!item) return { ok: false, reason: "unknown_item" };
   if (item.status === "completed") return unchanged(state);
+  const blocker = loopCompletionBlocker(item);
+  if (blocker) return { ok: false, reason: "loop_open", requiredStep: blocker };
   if (item.status === "paused") return { ok: false, reason: "held" };
   if (item.status !== "active" || (!isDeferredWork(item) && currentItem(state)?.id !== item.id)) {
     return { ok: false, reason: "not_active" };
@@ -617,7 +668,11 @@ export function responseSettled(
     return unchanged(state);
   }
   const claim = item.evidence ?? "";
-  if (claim.length >= MIN_EVIDENCE_LENGTH && input.finalAnswer !== null) {
+  if (
+    !loopCompletionBlocker(item) &&
+    claim.length >= MIN_EVIDENCE_LENGTH &&
+    input.finalAnswer !== null
+  ) {
     return finish(state, item, { evidence: claim, runId: input.runId, proof: "response" });
   }
   return changed(replace(state, { ...item, evidence: null, pendingRunId: null }));
@@ -726,6 +781,7 @@ export function holdTask(
     readonly itemId: string;
     readonly actor: WorkActor;
     readonly action: "pause" | "cancel" | "resume";
+    readonly now?: string;
   },
 ): WorkResult {
   if (input.actor.kind !== "user") return { ok: false, reason: "unauthorized" };
@@ -738,7 +794,7 @@ export function holdTask(
       if (!isOpen(item) && item.status !== "stalled") return { ok: false, reason: "not_active" };
       // Cancelling the current item parks the list; it never advances it.
       return changed({
-        items: replace(state, { ...item, status: "cancelled", heldStatus: null }).items,
+        items: replace(state, retire(item, "cancelled", input.now)).items,
         dispatches: cancelDispatches(state.dispatches, ids),
       });
     }
@@ -752,7 +808,19 @@ export function holdTask(
     }
     case "resume": {
       if (item.status === "stalled" && currentItem(state) === undefined) {
-        const started = start(state, item, "prompt");
+        const resumed = controlLoop(item, "resume", input.now);
+        if (resumed.loop?.stage === "escalated") return { ok: false, reason: "held" };
+        const loop = resumed.loop;
+        const started = start(
+          { ...state, dispatches: cancelDispatches(state.dispatches, ids) },
+          loop
+            ? {
+                ...resumed,
+                loop: { ...loop, ownerProgress: { revision: item.revision, idleRuns: 0 } },
+              }
+            : resumed,
+          "prompt",
+        );
         return changed(started.state, started.next);
       }
       if (item.status === "paused") {
@@ -812,7 +880,11 @@ export function ownerQueueEntries(state: OwnerWorkState): ReadonlyArray<OwnerQue
   });
 }
 
-export function controlOwnerQueue(state: OwnerWorkState, action: OwnerQueueAction): WorkResult {
+export function controlOwnerQueue(
+  state: OwnerWorkState,
+  action: OwnerQueueAction,
+  now?: string,
+): WorkResult {
   const entries = ownerQueueEntries(state);
   const actor = { kind: "user" } as const;
   if (action.type === "clear") {
@@ -827,9 +899,7 @@ export function controlOwnerQueue(state: OwnerWorkState, action: OwnerQueueActio
     }
     if (ids.size === 0) return unchanged(state);
     return changed({
-      items: state.items.map((item) =>
-        ids.has(item.id) ? { ...item, status: "cancelled" as const, heldStatus: null } : item,
-      ),
+      items: state.items.map((item) => (ids.has(item.id) ? retire(item, "cancelled", now) : item)),
       dispatches: cancelDispatches(state.dispatches, ids),
     });
   }
@@ -842,7 +912,7 @@ export function controlOwnerQueue(state: OwnerWorkState, action: OwnerQueueActio
   ) {
     return { ok: false, reason: "queue_changed" };
   }
-  return holdTask(state, { itemId: entry.id, actor, action: action.type });
+  return holdTask(state, { itemId: entry.id, actor, action: action.type, ...(now && { now }) });
 }
 
 /** The dispatcher acknowledges a reservation once its turn input is durably queued. */

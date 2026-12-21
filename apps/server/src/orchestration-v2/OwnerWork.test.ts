@@ -12,8 +12,10 @@ import * as Stream from "effect/Stream";
 import * as Fiber from "effect/Fiber";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { reduceDeliveryLoop, requiredStep, type DeliveryEvent } from "./DeliveryLoop.ts";
 import {
   acceptedCompletion,
+  applyLoopTransition,
   blockTask,
   continueReviewedWork,
   runEnded,
@@ -83,6 +85,100 @@ const source = (sourceId: string) => ({
   messageId: sourceId,
   sender: "user" as const,
   envelope: "{}",
+});
+
+describe("owner delivery loops", () => {
+  const input = { itemId: id("a"), actor: owner };
+  const opened = delivered(ok(recordRequest(empty, request("a"))).state);
+  const advance = (state: OwnerWorkState, event: DeliveryEvent) => {
+    const item = state.items[0]!;
+    const result = reduceDeliveryLoop(item.loop ?? null, event, "2026-12-21T00:00:00Z");
+    if (!result.ok) throw new Error(result.reason);
+    assert.isFalse(result.duplicate);
+    const next = applyLoopTransition(state, item, result.loop);
+    assert.equal(next.state.items[0]?.nextStep, result.requiredStep);
+    return next.state;
+  };
+  const sha = "1234567890abcdef";
+  const coding = advance(opened, { type: "start" });
+  const publishing = advance(coding, { type: "code_ready", sha });
+  const claim = { ...input, evidence: "verified results", ...viaRun(prompt("a")) };
+
+  it("requires a readable terminal loop even for a verified completion or pending answer", () => {
+    const ci = advance(publishing, { type: "published", sha });
+    for (const state of [coding, publishing, ci]) {
+      assert.deepEqual(taskCompleted(state, claim), {
+        ok: false,
+        reason: "loop_open",
+        requiredStep: requiredStep(state.items[0]!.loop!),
+      });
+    }
+    const unreadable = {
+      ...opened,
+      items: [{ ...opened.items[0]!, loopUnreadable: true as const }],
+    };
+    assert.include(taskCompleted(unreadable, claim), { ok: false, reason: "loop_open" });
+    const pending = ok(taskCompleted(opened, { ...claim, receipt: false, readOnly: true }));
+    const started = advance(pending.state, { type: "start" });
+    const settled = ok(
+      responseSettled(started, { actor: system, runId: "run:owner", finalAnswer: claim.evidence }),
+    );
+    assert.equal(status(settled.state, "a"), "active");
+    const done = advance(ci, { type: "ci", sha, status: "passed" });
+    for (const state of [done, advance(coding, { type: "cancel" })]) {
+      assert.equal(status(ok(taskCompleted(state, claim)).state, "a"), "completed");
+    }
+  });
+
+  it("resets on progress and escalates after two consecutive idle owner runs", () => {
+    let state = coding;
+    const end = (revision: number, kind: "prompt" | "escalate") => {
+      const delivery = state.dispatches.at(-1)!;
+      const result = ok(
+        runEnded(state, {
+          dispatchId: delivery.id,
+          runId: `run-${revision}`,
+          userMessageId: prompt("a", revision),
+        }),
+      );
+      assert.equal(result.next?.kind, kind);
+      state = delivered(result.state);
+      return OwnerWorkLoop.dispatchPrompt(result.state, result.next!);
+    };
+    assert.include(end(1, "prompt"), "coding, head none");
+    end(2, "prompt");
+    state = advance(state, { type: "code_ready", sha });
+    const wake = end(3, "prompt");
+    assert.include(wake, "publishing, head 12345678");
+    assert.include(wake, state.items[0]!.nextStep);
+    end(4, "prompt");
+    end(5, "escalate");
+    assert.equal(status(state, "a"), "stalled");
+    state = delivered(ok(holdTask(state, { ...input, actor: user, action: "resume" })).state);
+    end(6, "prompt");
+    end(7, "escalate");
+  });
+
+  it("parks on a delegate, wakes once with loop context, and honors user holds", () => {
+    const ci = advance(publishing, { type: "published", sha });
+    const fixing = advance(ci, { type: "ci", sha, status: "failed" });
+    const dependency = { kind: "task", taskId: "coder" } as const;
+    const blocked = ok(blockTask(fixing, { ...input, dependency }));
+    const resolved = { actor: system, dependency };
+    const wake = ok(dependencyResolved(blocked.state, resolved));
+    const text = OwnerWorkLoop.dispatchPrompt(wake.state, wake.next!);
+    assert.include(text, "coding, head 12345678");
+    assert.include(text, fixing.items[0]!.nextStep);
+    assert.isTrue(ok(dependencyResolved(wake.state, resolved)).duplicate);
+    const paused = ok(holdTask(wake.state, { ...input, actor: user, action: "pause" }));
+    assert.deepEqual(paused.state.items[0]?.loop, fixing.items[0]?.loop);
+    const cancelled = ok(holdTask(paused.state, { ...input, actor: user, action: "cancel" }));
+    const replaced = ok(recordRequest(fixing, { ...request("b"), supersedes: [id("a")] }));
+    for (const result of [cancelled, replaced]) {
+      assert.equal(result.state.items[0]?.loop?.stage, "cancelled");
+      assert.equal(result.state.items[0]?.nextStep, "Delivery cancelled.");
+    }
+  });
 });
 
 describe("OwnerWork transitions", () => {
@@ -807,10 +903,11 @@ describe("OwnerWorkStore", () => {
           const input = { callerThreadId: ThreadId.make(OWNER), itemId: id("a") };
           const other = { ...input, callerThreadId: ThreadId.make(peer.threadId) };
           const event = { type: "code_ready", sha: "abc" } as const;
-          ok(yield* store.apply(OWNER, (s) => recordRequest(s, request("a"))));
+          const admitted = ok(yield* store.apply(OWNER, (s) => recordRequest(s, request("a"))));
+          yield* store.apply(OWNER, (s) => dispatchSent(s, admitted.next!.id));
           assert.deepEqual(yield* service.startLoop(other), { ok: false, reason: "unknown_item" });
           const changes = yield* store.changes.pipe(
-            Stream.take(4),
+            Stream.take(5),
             Stream.runCollect,
             Effect.forkChild({ startImmediately: true }),
           );
@@ -823,13 +920,12 @@ describe("OwnerWorkStore", () => {
           });
           const ready = yield* service.reportLoop({ ...input, event });
           if (!ready.ok) throw new Error(ready.reason);
-          const review = {
-            type: "review",
-            sha: "abc",
-            verdict: "changes_requested",
-            findings: ["private finding"],
-          } as const;
-          const result = yield* service.reportLoop({ ...input, event: review });
+          const current = yield* service.list(input.callerThreadId);
+          assert.equal(current.items[0]?.nextStep, ready.requiredStep);
+          const published = { type: "published", sha: "abc" } as const;
+          const failed = { type: "ci", sha: "abc", status: "failed" } as const;
+          assert.isTrue((yield* service.reportLoop({ ...input, event: published })).ok);
+          const result = yield* service.reportLoop({ ...input, event: failed });
           if (!result.ok) throw new Error(result.reason);
           assert.equal(result.loop.stage, "escalated");
           assert.deepEqual(
@@ -840,27 +936,33 @@ describe("OwnerWorkStore", () => {
             }),
             { ok: false, reason: "unauthorized" },
           );
-          assert.deepEqual(yield* service.reportLoop({ ...input, event: review }), {
+          assert.deepEqual(yield* service.reportLoop({ ...input, event: failed }), {
             ...result,
             duplicate: true,
           });
+          const stalled = yield* store.load(OWNER);
+          assert.equal(stalled.items[0]?.status, "stalled");
+          assert.lengthOf(
+            stalled.dispatches.filter((d) => d.kind === "escalate"),
+            1,
+          );
+          assert.deepEqual(
+            holdTask(stalled, { actor: owner, action: "resume", itemId: input.itemId }),
+            { ok: false, reason: "unauthorized" },
+          );
           yield* sql`CREATE TRIGGER abort_loop BEFORE UPDATE ON owner_work_loops
             BEGIN SELECT RAISE(ABORT, 'rollback'); END`;
           yield* Effect.flip(
-            store.apply(OWNER, (s) => {
-              const paused = ok(
-                holdTask(s, { actor: user, action: "pause", itemId: input.itemId }),
-              );
-              const items = paused.state.items.map((item) => ({ ...item, loop: ready.loop }));
-              return { ...paused, state: { ...paused.state, items } };
-            }),
+            store.apply(OWNER, (s) =>
+              holdTask(s, { actor: user, action: "cancel", itemId: input.itemId }),
+            ),
           );
           ok(
             yield* store.apply(peer.threadId, (s) =>
               recordRequest(s, { ...request("b"), ownerThreadId: peer.threadId }),
             ),
           );
-          assert.deepEqual(yield* Fiber.join(changes), [OWNER, OWNER, OWNER, peer.threadId]);
+          assert.deepEqual(yield* Fiber.join(changes), [OWNER, OWNER, OWNER, OWNER, peer.threadId]);
           const closed = { ...other, itemId: workItemId(peer.threadId, "b") };
           yield* sql`DROP TRIGGER abort_loop`;
           const rejected = { ok: false, reason: "loop_unreadable" } as const;
@@ -912,7 +1014,11 @@ describe("OwnerWorkStore", () => {
           Effect.provide(
             OwnerWorkLoop.layerService.pipe(
               Layer.provideMerge(OwnerWorkStore.layer),
-              Layer.provide(Layer.mock(ThreadManagementService.ThreadManagementService)({})),
+              Layer.provide(
+                Layer.mock(ThreadManagementService.ThreadManagementService)({
+                  getThreadShell: () => Effect.succeed(null),
+                }),
+              ),
               Layer.provideMerge(SqlitePersistence.layerFromPath(dbPath)),
               Layer.provide(NodeServices.layer),
             ),
@@ -923,9 +1029,14 @@ describe("OwnerWorkStore", () => {
           dbPath,
           Effect.gen(function* () {
             const store = yield* OwnerWorkStore.OwnerWorkStore;
-            const [item] = (yield* store.load(OWNER)).items;
-            assert.equal(item?.status, "active");
-            assert.deepEqual(item?.loop, expected);
+            const state = yield* store.load(OWNER);
+            const [item] = state.items;
+            assert.equal(item?.status, "stalled");
+            assert.deepEqual(item?.loop, {
+              ...expected,
+              ownerProgress: { revision: 1, idleRuns: 0 },
+            });
+            assert.equal(item?.nextStep, requiredStep(expected));
             const rows = yield* store.listRoadmap();
             const row = rows.find((entry) => entry.id === id("a"));
             assert.isNull(rows.find((entry) => entry.id !== id("a"))?.loop);
@@ -936,8 +1047,27 @@ describe("OwnerWorkStore", () => {
               ),
             );
             const { heldStage, ...view } = expected;
-            assert.equal(heldStage, "fixing");
-            assert.deepEqual(row?.loop, { ...view, findings: 1 });
+            assert.equal(heldStage, "coding");
+            assert.deepEqual(row?.loop, { ...view, reviewedSha: null, verdict: null, findings: 0 });
+            const entry = ownerQueueEntries(state)[0]!;
+            const resumed = ok(
+              yield* store.apply(OWNER, (s) =>
+                controlOwnerQueue(s, {
+                  type: "resume",
+                  id: entry.id,
+                  revision: entry.revision,
+                  status: "stalled",
+                  waitsOn: entry.waitsOn,
+                }),
+              ),
+            );
+            assert.equal(resumed.next?.kind, "prompt");
+            const [active] = (yield* store.load(OWNER)).items;
+            assert.equal(active?.status, "active");
+            assert.include(active?.loop, { stage: "coding", heldStage: null, fixRounds: 0 });
+            assert.equal(active?.nextStep, requiredStep(active!.loop!));
+            const pending = (yield* store.pendingDispatches()).filter((d) => d.itemId === entry.id);
+            assert.deepEqual(pending, [resumed.next]);
           }),
         );
       } finally {
