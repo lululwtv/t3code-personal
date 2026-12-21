@@ -6089,8 +6089,8 @@ it.effect("roadmap lists durable work across chats for orchestration readers", (
           tag,
         ): tag is Exclude<
           keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
-          typeof WS_METHODS.roadmapList
-        > => tag !== WS_METHODS.roadmapList,
+          typeof WS_METHODS.roadmapList | typeof WS_METHODS.roadmapSubscribe
+        > => tag !== WS_METHODS.roadmapList && tag !== WS_METHODS.roadmapSubscribe,
       ),
     );
     const client = yield* RpcTest.makeClient(rpc).pipe(
@@ -6129,9 +6129,13 @@ it.effect("roadmap lists durable work across chats for orchestration readers", (
       ),
     );
     const items = yield* client[WS_METHODS.roadmapList]({});
+    assert.deepEqual(yield* Stream.runCollect(client[WS_METHODS.roadmapSubscribe]({})), [
+      { type: "snapshot", items },
+    ]);
     assert.deepEqual(items, [
       {
         id: "b",
+        loop: null,
         threadId: null,
         ownerArchived: false,
         title: "Queue",
@@ -6145,6 +6149,7 @@ it.effect("roadmap lists durable work across chats for orchestration readers", (
       {
         id: "a",
         threadId: ThreadId.make("roadmap-thread-a"),
+        loop: null,
         ownerArchived: true,
         title: "Wait",
         status: "blocked",

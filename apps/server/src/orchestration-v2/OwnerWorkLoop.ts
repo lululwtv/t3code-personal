@@ -25,6 +25,7 @@ import { forkParked } from "../serverActivation.ts";
 import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
 import { terminalPullRequestHead } from "./pullRequestWatch.ts";
 import { attachmentIsPendingUpload } from "./AttachmentClaims.ts";
+import { reduceDeliveryLoop, type DeliveryEvent, type DeliveryResult } from "./DeliveryLoop.ts";
 import {
   blockTask,
   continueReviewedWork,
@@ -179,6 +180,16 @@ export class OwnerWorkLoop extends Context.Service<
       readonly dependency: BlockDependency;
     }) => Effect.Effect<WorkResult, OwnerWorkLoopError>;
     readonly list: (callerThreadId: ThreadId) => Effect.Effect<OwnerWorkState, OwnerWorkLoopError>;
+    readonly startLoop: (input: {
+      readonly callerThreadId: ThreadId;
+      readonly itemId: string;
+      readonly maxRounds?: number;
+    }) => Effect.Effect<DeliveryResult, OwnerWorkLoopError>;
+    readonly reportLoop: (input: {
+      readonly callerThreadId: ThreadId;
+      readonly itemId: string;
+      readonly event: Exclude<DeliveryEvent, { type: "start" }>;
+    }) => Effect.Effect<DeliveryResult, OwnerWorkLoopError>;
     /**
      * The pull request watch observed this exact head reach a terminal state (checks settled,
      * merged or closed). Only the reactor's own reads call it; model text never does.
@@ -732,7 +743,39 @@ const make = Effect.gen(function* () {
         ),
       );
 
+  const advanceLoop = Effect.fn("OwnerWorkLoop.advanceLoop")(function* (
+    callerThreadId: ThreadId,
+    itemId: string,
+    event: DeliveryEvent,
+  ) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const result = yield* store.apply(callerThreadId, (state) => {
+      const item = state.items.find((entry) => entry.id === itemId);
+      if (!item) return { ok: false, reason: "unknown_item" } as const;
+      if (!isOpen(item)) return { ok: false, reason: "not_active" } as const;
+      const delivery = reduceDeliveryLoop(item.loop ?? null, event, now);
+      if (!delivery.ok) return delivery;
+      const items = state.items.map((entry) =>
+        entry === item ? { ...item, loop: delivery.loop } : entry,
+      );
+      return {
+        ok: true,
+        state: { ...state, items },
+        next: null,
+        duplicate: delivery.duplicate,
+        delivery,
+      } as const;
+    });
+    return result.ok ? result.delivery : result;
+  }, Effect.mapError(toLoopError));
+
   const service = OwnerWorkLoop.of({
+    startLoop: Effect.fn("OwnerWorkLoop.startLoop")(({ callerThreadId, itemId, ...options }) =>
+      advanceLoop(callerThreadId, itemId, { type: "start", ...options }),
+    ),
+    reportLoop: Effect.fn("OwnerWorkLoop.reportLoop")(({ callerThreadId, itemId, event }) =>
+      advanceLoop(callerThreadId, itemId, event),
+    ),
     continueAssignment: Effect.fn("OwnerWorkLoop.continueAssignment")(function* (input) {
       const result = yield* store
         .apply(input.ownerThreadId, (state) => {

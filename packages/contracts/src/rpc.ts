@@ -623,6 +623,7 @@ export const WS_METHODS = {
 
   serverProbe: "server.probe",
   roadmapList: "roadmap.list",
+  roadmapSubscribe: "roadmap.subscribe",
   ownerQueueList: "ownerQueue.list",
   ownerQueueControl: "ownerQueue.control",
   serverGetConfig: "server.getConfig",
@@ -813,8 +814,38 @@ const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
   error: EnvironmentAuthorizationError,
 });
 
+export const DeliveryLoopView = Schema.Struct({
+  stage: Schema.Literals([
+    "coding",
+    "reviewing",
+    "fixing",
+    "publishing",
+    "ci",
+    "done",
+    "escalated",
+    "cancelled",
+  ]),
+  round: NonNegativeInt,
+  fixRounds: NonNegativeInt,
+  maxRounds: NonNegativeInt,
+  headSha: Schema.NullOr(Schema.String),
+  reviewedSha: Schema.NullOr(Schema.String),
+  publishedSha: Schema.NullOr(Schema.String),
+  verdict: Schema.NullOr(Schema.Literals(["approved", "changes_requested"])),
+  findings: NonNegativeInt,
+  ci: Schema.NullOr(
+    Schema.Struct({
+      status: Schema.Literals(["passed", "failed"]),
+      url: Schema.NullOr(Schema.String),
+    }),
+  ),
+  updatedAt: IsoDateTime,
+});
+export type DeliveryLoopView = typeof DeliveryLoopView.Type;
+
 export const RoadmapItem = Schema.Struct({
   id: Schema.String,
+  loop: Schema.NullOr(DeliveryLoopView),
   title: Schema.String,
   status: Schema.Literals([
     "ready",
@@ -843,6 +874,21 @@ export class RoadmapListError extends Schema.TaggedError<RoadmapListError>()("Ro
 const WsRoadmapListRpc = Rpc.make(WS_METHODS.roadmapList, {
   payload: Schema.Struct({}),
   success: Schema.Array(RoadmapItem),
+  error: Schema.Union([RoadmapListError, EnvironmentAuthorizationError]),
+});
+
+const WsRoadmapSubscribeRpc = Rpc.make(WS_METHODS.roadmapSubscribe, {
+  payload: Schema.Struct({}),
+  stream: true,
+  success: Schema.Union([
+    Schema.Struct({ type: Schema.Literal("snapshot"), items: Schema.Array(RoadmapItem) }),
+    Schema.Struct({
+      type: Schema.Literal("upsert"),
+      ownerThreadId: ThreadId,
+      items: Schema.Array(RoadmapItem),
+    }),
+    Schema.Struct({ type: Schema.Literal("remove"), id: Schema.String }),
+  ]),
   error: Schema.Union([RoadmapListError, EnvironmentAuthorizationError]),
 });
 
@@ -2806,6 +2852,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsGuestShareCreateRpc,
   WsServerProbeRpc,
   WsRoadmapListRpc,
+  WsRoadmapSubscribeRpc,
   WsOwnerQueueListRpc,
   WsOwnerQueueControlRpc,
   WsServerGetConfigRpc,
