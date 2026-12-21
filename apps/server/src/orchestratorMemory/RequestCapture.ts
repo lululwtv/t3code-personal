@@ -4,6 +4,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Option from "effect/Option";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -30,6 +31,7 @@ function isUserSubmission(message: OrchestrationV2ConversationMessage) {
 const make = Effect.gen(function* () {
   const events = yield* EventStore.EventStoreV2;
   const memory = yield* Memory.OrchestratorMemoryStore;
+  const sql = yield* SqlClient.SqlClient;
   // Persistence-only clients (such as the project CLI) have no orchestrator roles.
   const roles = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   if (Option.isNone(roles)) return events;
@@ -43,7 +45,10 @@ const make = Effect.gen(function* () {
     if (/^(?:\/|!work(?:\s|$))/iu.test(text) || isNonRequest(text)) return;
     if (!isOrchestratorThread(yield* settings.getSettings, ownerThreadId)) return;
 
-    const older = yield* memory.list(ownerThreadId, { statuses: ["requested", "in_progress"] });
+    const replacement = /^(?:replace|change|revise|supersede) (?:request )?#(\d+)\b/iu.exec(text);
+    const older = replacement
+      ? yield* memory.list(ownerThreadId, { statuses: ["requested", "in_progress"] })
+      : [];
     const request = yield* memory.captureRequest({
       ownerThreadId,
       sourceMessageId: message.id,
@@ -59,6 +64,13 @@ const make = Effect.gen(function* () {
 
     const clock = yield* Clock.Clock;
     for (const entry of older) {
+      if (entry.seq !== Number(replacement?.[1])) continue;
+      const answered = yield* sql`
+        SELECT 1 FROM orchestration_v2_projection_messages
+        WHERE thread_id = ${ownerThreadId} AND role = 'assistant' AND streaming = 0
+          AND created_at >= ${entry.createdAt} LIMIT 1
+      `;
+      if (answered.length) continue;
       if (entry.seq >= request.seq || entry.steeredAt === entry.updatedAt) continue;
       // The store advances updatedAt by at least 1 ms. Stamp both fields together so a
       // later save is distinguishable from the annotation itself, even after a restart.

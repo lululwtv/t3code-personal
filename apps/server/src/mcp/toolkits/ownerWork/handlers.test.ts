@@ -472,7 +472,7 @@ type Fixture = Effect.Success<typeof makeFixture>;
 
 const serverLayer = (fixture: Fixture, dbPath: string, loop: "service" | "runtime") => {
   const store = OwnerWorkStore.layer.pipe(
-    Layer.provide(SqlitePersistence.layerFromPath(dbPath)),
+    Layer.provideMerge(SqlitePersistence.layerFromPath(dbPath)),
     Layer.provide(NodeServices.layer),
   );
   const ownerWork = (loop === "runtime" ? OwnerWorkLoop.layer : OwnerWorkLoop.layerService).pipe(
@@ -1655,6 +1655,20 @@ describe("owner work through MCP ingress and dispatch", () => {
             yield* send("b", "Add audit log");
             assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
             assert.deepStrictEqual(fixture.accepted, ["command:a"]);
+            yield* send("status", "ok nice so now this dmg is good to go?");
+            yield* call(OWNER, "t3_thread_send", {
+              threadId: PEER,
+              message: "Build succeeded",
+              clientRequestId: "report",
+            });
+            assert.deepStrictEqual(fixture.accepted.slice(-2), [
+              "command:status",
+              "command:report",
+            ]);
+            assert.deepStrictEqual(
+              structured<WorkList>(yield* call(PEER, "t3_work_list")).open,
+              [],
+            );
             // Steers, sends to delegated children and self-sends are not assignments.
             yield* send("steer", "Actually use v2", { mode: "steer" });
             yield* call(PEER, "t3_thread_send", {
@@ -1714,6 +1728,19 @@ describe("owner work through MCP ingress and dispatch", () => {
               duplicate: false,
               counts: { open: 1, blocked: 0, queued: 0 },
             });
+            const sql = yield* SqlClient.SqlClient;
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            yield* Effect.flip(
+              sql.withTransaction(
+                Effect.gen(function* () {
+                  yield* sql`UPDATE owner_work_items SET status = 'cancelled' WHERE item_id = ${item("b")}`;
+                  assert.isTrue(yield* store.hasAssigner(OWNER, PEER));
+                  yield* sql`UPDATE owner_work_items SET accepted_at = '2000-01-01T00:00:00.000Z' WHERE item_id = ${item("a")}`;
+                  assert.isFalse(yield* store.hasAssigner(OWNER, PEER));
+                  return yield* Effect.fail("restore queue");
+                }),
+              ),
+            );
             // A reported mid-turn: B is reserved but not dispatched while A's run is still live.
             yield* settle;
             assert.isFalse(fixture.accepted.includes("command:b"));
