@@ -4,6 +4,7 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 
 const { setMobileVersion } = require("./set-mobile-version.cjs");
+const { resolvePullRequest, isCurrent } = require("./pr-metadata.cjs");
 const { RELEASE_PACKAGE_FILES, setReleaseVersion } = require("./set-release-version.cjs");
 
 const read = (path) => readFileSync(join(__dirname, "..", path), "utf8");
@@ -23,6 +24,71 @@ const runsProjectCode = (block) =>
   /setup-vp@|setup-ci-deps|eas-local-build|expo-github-action|\b(?:vp|pnpm|npm|npx|eas) /.test(
     block,
   );
+
+test("metadata writes require one unambiguous open PR at the requested fork head", async () => {
+  const repo = { id: 15, full_name: "fork/app", owner: { login: "fork" } };
+  const run = {
+    event: "pull_request",
+    path: ".github/workflows/pr-metadata.yml",
+    head_repository: repo,
+    head_branch: "feature",
+    head_sha: "a".repeat(40),
+    pull_requests: [],
+  };
+  const pr = {
+    number: 7,
+    state: "open",
+    user: { login: "author" },
+    head: { repo, sha: run.head_sha, ref: run.head_branch },
+    base: { repo: { full_name: "example/app" }, sha: "b".repeat(40) },
+  };
+  let open = [pr];
+  let current = pr;
+  const api = {
+    github: {
+      paginate: async (_, { head }) => {
+        assert.equal(head, "fork:feature");
+        return open;
+      },
+      rest: { pulls: { get: async () => ({ data: current }) } },
+    },
+    core: { info() {} },
+    context: { repo: { owner: "example", repo: "app" }, payload: { workflow_run: run } },
+  };
+  const env = process.env;
+  try {
+    process.env = {
+      ...env,
+      GITHUB_REPOSITORY: "example/app",
+      PR_NUMBER: "7",
+      HEAD_SHA: pr.head.sha,
+      BASE_SHA: pr.base.sha,
+      PR_USER: "author",
+    };
+    assert.equal(await resolvePullRequest(api), pr);
+    assert.equal(await isCurrent(api), true);
+    open = [pr, { ...pr, number: 8 }];
+    assert.equal(await resolvePullRequest(api), undefined);
+    open = [pr];
+    run.pull_requests = [{ number: 8 }];
+    assert.equal(await resolvePullRequest(api), undefined);
+    run.pull_requests = [{ number: 7 }];
+    for (const changed of [
+      { number: 8 },
+      { state: "closed" },
+      { user: { login: "other" } },
+      { head: { ...pr.head, sha: "c".repeat(40) } },
+      { head: { ...pr.head, repo: { ...repo, id: 16 } } },
+      { base: { ...pr.base, sha: "d".repeat(40) } },
+      { base: { ...pr.base, repo: { full_name: "other/app" } } },
+    ]) {
+      current = { ...pr, ...changed };
+      assert.equal(await isCurrent(api), false);
+    }
+  } finally {
+    process.env = env;
+  }
+});
 
 test("the web preview gives the Vercel token to the deploy step only, after an install without lifecycle scripts", () => {
   const deploy = jobs("workflows/web-preview.yml").deploy;
