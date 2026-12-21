@@ -162,16 +162,17 @@ function MemoryRow({
       <div className="flex flex-wrap gap-x-2 text-muted-foreground">
         {entry.recipient && <span>{entry.recipient}</span>}
         {entry.project && <span>{entry.project}</span>}
-        {entry.dueAt && (
-          <Tooltip>
-            <TooltipTrigger render={<time dateTime={entry.dueAt} />}>
-              {gt`Due`} <ScheduledRelativeLabel value={entry.dueAt} />
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {formatFullTimestamp(entry.dueAt, timestampFormat)}
-            </TooltipPopup>
-          </Tooltip>
-        )}
+        {entry.dueAt &&
+          !["done", "cancelled", "superseded", "dismissed"].includes(entry.status) && (
+            <Tooltip>
+              <TooltipTrigger render={<time dateTime={entry.dueAt} />}>
+                {gt`Due`} <ScheduledRelativeLabel value={entry.dueAt} />
+              </TooltipTrigger>
+              <TooltipPopup side="top">
+                {formatFullTimestamp(entry.dueAt, timestampFormat)}
+              </TooltipPopup>
+            </Tooltip>
+          )}
       </div>
       {entry.condition && <p>{entry.condition}</p>}
       {entry.steeredToSeq && date && (
