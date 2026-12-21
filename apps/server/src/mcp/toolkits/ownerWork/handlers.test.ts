@@ -225,6 +225,8 @@ const makeFixture = Effect.gen(function* () {
         return Effect.succeed({ sequence: 1, storedEvents: [] });
       }),
   });
+  for (const id of ["a", "request-1", "req-1"])
+    permissions.set(id, { kind: "permission", status: "pending" });
   const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
     getLastRunCompletion: (threadId) =>
       Effect.sync(() => completedRunHistory.get(threadId) ?? null),
@@ -292,7 +294,11 @@ const makeFixture = Effect.gen(function* () {
                     },
                   ],
           messages: [],
-          subagents: live.subagents,
+          subagents: [
+            ...live.subagents,
+            { id: "task-1", status: "running" },
+            { id: "task-2", status: "running" },
+          ],
           nodes: [
             {
               id: "node:answer",
@@ -1993,6 +1999,15 @@ describe("owner work through MCP ingress and dispatch", () => {
           assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
           assert.isFalse(fixture.accepted.includes("command:b"));
 
+          for (const [dependency, message] of [
+            [{ kind: "task", taskId: "run:thread:other" }, "delegate task ID"],
+            [{ kind: "approval", requestId: "missing" }, "pending runtime request"],
+          ] as const) {
+            assert.include(
+              errorText(yield* call(OWNER, "task_blocked", { itemId: item("a"), dependency })),
+              message,
+            );
+          }
           // A genuine dependency: unrelated status events neither wake nor displace A.
           structured(
             yield* call(OWNER, "task_blocked", {

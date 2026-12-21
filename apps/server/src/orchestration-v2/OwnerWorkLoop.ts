@@ -27,6 +27,7 @@ import * as ServerConfig from "../config.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
 import { terminalPullRequestHead } from "./pullRequestWatch.ts";
 import { attachmentIsPendingUpload } from "./AttachmentClaims.ts";
@@ -40,6 +41,7 @@ import {
 import {
   applyLoopTransition,
   blockTask,
+  expireBlocked,
   continueReviewedWork,
   rejectFollowUp,
   dependencyResolved,
@@ -220,6 +222,7 @@ export class OwnerWorkLoop extends Context.Service<
       readonly url: string;
       readonly headSha: string;
       readonly merged?: boolean;
+      readonly closed?: boolean;
     }) => Effect.Effect<void>;
   }
 >()("t3/orchestration-v2/OwnerWorkLoop") {}
@@ -294,6 +297,7 @@ export const dispatchPrompt = (state: OwnerWorkState, dispatch: WorkDispatch) =>
   return [
     `Resume owner work item #${item?.seq ?? "?"}: ${item?.title ?? dispatch.itemId}`,
     `Item: ${dispatch.itemId}`,
+    ...(loop && item?.nextStep.startsWith("PR closed unmerged") ? [item.nextStep] : []),
     ...(loop ? summary : item ? [`Next step: ${item.nextStep}`] : []),
     ...(dispatch.endedRunId
       ? [
@@ -746,6 +750,26 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const settlePr = (owner: string, dependency: WorkDependency, closed: boolean) =>
+    run(owner, (state) => {
+      const result = dependencyResolved(state, { actor: { kind: "system" }, dependency });
+      if (!closed || !result.ok || result.duplicate) return result;
+      return {
+        ...result,
+        state: {
+          ...result.state,
+          items: result.state.items.map((item, index) =>
+            item !== state.items[index]
+              ? {
+                  ...item,
+                  nextStep: `PR closed unmerged (${dependency.kind === "pull_request_merge" || dependency.kind === "pull_request" ? dependency.url : ""}). Reassess before proceeding. ${item.nextStep}`,
+                }
+              : item,
+          ),
+        },
+      };
+    }).pipe(logged("Owner PR settlement failed"));
+
   /**
    * An exact wait whose task or approval already settled never emits its event again, so it is
    * checked against the authoritative projection: at startup and right after it is registered.
@@ -786,26 +810,26 @@ const make = Effect.gen(function* () {
         (dependency.kind === "pull_request" || dependency.kind === "pull_request_merge") &&
         Option.isSome(pullRequests)
       ) {
-        // Only a fresh host read of the same watched URL proves the exact head terminal.
-        const watched = yield* watchedPullRequest(owner, dependency.url, { activeOnly: false });
-        if (
-          watched === null ||
-          (dependency.kind === "pull_request" && watched.headSha !== dependency.headSha)
-        )
-          return;
+        const thread = yield* projections.value.findThread(owner);
+        if (!thread) return;
+        const link =
+          thread.pullRequests?.find((entry) => entry.url === dependency.url) ??
+          sourceControlDefinitions.parseChangeRequestUrl(dependency.url)?.link;
+        if (!link) return;
         const detail = yield* pullRequests.value.detail({
-          projectId: watched.projectId,
-          host: normalizeThreadPullRequestKey(watched.link).host,
-          repository: watched.link.repository,
-          number: watched.link.number,
+          projectId: thread.projectId,
+          host: normalizeThreadPullRequestKey(link).host,
+          repository: link.repository,
+          number: link.number,
           allowStale: false,
         });
+        if (detail.state === "closed" || detail.state === "merged")
+          return yield* settlePr(owner, dependency, detail.state === "closed");
         settled =
-          dependency.kind === "pull_request_merge"
-            ? detail.state === "merged"
-            : terminalPullRequestHead(detail) === dependency.headSha;
+          dependency.kind === "pull_request" &&
+          terminalPullRequestHead(detail) === dependency.headSha;
       }
-      if (settled) yield* resolve(dependency, dependency.kind === "task" ? owner : undefined);
+      if (settled) yield* resolve(dependency, owner);
     },
     (effect, _ownerThreadId, dependency) =>
       effect.pipe(
@@ -820,6 +844,33 @@ const make = Effect.gen(function* () {
     owner: ThreadId,
     dependency: BlockDependency,
   ) {
+    if (dependency.kind === "task") {
+      const records = Option.isNone(projections)
+        ? undefined
+        : yield* projections.value
+            .getThreadRecords(owner, ["subagents"], {
+              subagentIds: [NodeId.make(dependency.taskId)],
+            })
+            .pipe(Effect.mapError(toLoopError));
+      if (!records?.subagents.some((task) => task.id === dependency.taskId))
+        return yield* new OwnerWorkLoopError({
+          message:
+            "Use the delegate task ID returned by delegate_task for this thread, not a run ID.",
+        });
+      return dependency;
+    }
+    if (dependency.kind === "approval") {
+      const request = Option.isNone(projections)
+        ? undefined
+        : yield* projections.value
+            .getRuntimeRequest(owner, RuntimeRequestId.make(dependency.requestId))
+            .pipe(Effect.mapError(toLoopError));
+      if (request?.status !== "pending")
+        return yield* new OwnerWorkLoopError({
+          message: "Approval requires a pending runtime request ID from this thread.",
+        });
+      return dependency;
+    }
     if (dependency.kind === "access") {
       const request = Option.isNone(projections)
         ? undefined
@@ -1200,8 +1251,22 @@ const make = Effect.gen(function* () {
       return result;
     }),
     pullRequestSettled: Effect.fn("OwnerWorkLoop.pullRequestSettled")(function* (input) {
-      yield* resolve({ kind: "pull_request", url: input.url, headSha: input.headSha });
-      if (input.merged) yield* resolve({ kind: "pull_request_merge", url: input.url });
+      if (!input.merged && !input.closed)
+        return yield* resolve({ kind: "pull_request", url: input.url, headSha: input.headSha });
+      const waits = yield* store
+        .blockedDependencies()
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("PR waits unavailable", { cause }).pipe(Effect.as([])),
+          ),
+        );
+      for (const { ownerThreadId, dependency } of waits) {
+        if (
+          (dependency.kind === "pull_request" || dependency.kind === "pull_request_merge") &&
+          dependency.url === input.url
+        )
+          yield* settlePr(ownerThreadId, dependency, input.closed === true);
+      }
     }),
     list: Effect.fn("OwnerWorkLoop.list")((callerThreadId) =>
       store.load(callerThreadId).pipe(Effect.mapError(toLoopError)),
@@ -1249,17 +1314,18 @@ const make = Effect.gen(function* () {
 
   /**
    * Startup: a task or approval that settled while the server was down never emits its event
-   * again, so each exact wait is checked against the authoritative projection. Pull request
-   * waits are woken only by the watch reactor's next exact head observation.
+   * again, so each exact wait is checked against the authoritative projection. Recheck PRs even when their watch has disappeared.
    */
   const reconcileDependencies = Effect.gen(function* () {
-    if (Option.isNone(projections)) return;
     const waits = yield* store.blockedDependencies();
     yield* Effect.forEach(
       waits,
       ({ ownerThreadId, dependency }) => reconcileDependency(ownerThreadId, dependency),
       { discard: true },
     );
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    for (const owner of new Set(waits.map((wait) => wait.ownerThreadId)))
+      yield* run(owner, (state) => expireBlocked(state, now));
   }).pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning("Owner work dependency reconciliation failed", { cause }),
@@ -1466,7 +1532,7 @@ export const layerService = Layer.effect(
 
 /**
  * The service plus its wakes: startup recovery of committed reservations, exact dependency
- * events, and unarchive. There is no timer; an idle loop starts no model turn.
+ * events, and unarchive. Hourly reconciliation expires abandoned waits.
  */
 export const layer = Layer.effect(
   OwnerWorkLoop,
@@ -1501,10 +1567,15 @@ export const layer = Layer.effect(
           return reconcileDependency(event.threadId, {
             kind: "access",
             ref: event.payload.id,
-          }).pipe(Effect.andThen(dependency === null ? Effect.void : resolve(dependency)));
+          }).pipe(
+            Effect.andThen(dependency === null ? Effect.void : resolve(dependency, event.threadId)),
+          );
         }
-        return dependency === null ? Effect.void : resolve(dependency);
+        return dependency === null ? Effect.void : resolve(dependency, event.threadId);
       }),
+    );
+    yield* forkParked(
+      Effect.forever(Effect.sleep("1 hour").pipe(Effect.andThen(reconcileDependencies))),
     );
     yield* forkParked(
       reconcileDependencies.pipe(

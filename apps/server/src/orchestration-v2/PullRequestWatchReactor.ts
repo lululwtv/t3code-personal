@@ -255,10 +255,19 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const ownerWork = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
   /** Wakes owner work parked on this exact pull request head, from the reactor's own read. */
-  const settled = (target: WatchTarget, headSha: string | null | undefined, merged = false) =>
-    Option.isNone(ownerWork) || headSha == null
+  const settled = (
+    target: WatchTarget,
+    headSha: string | null | undefined,
+    reason?: WatchEndReason,
+  ) =>
+    Option.isNone(ownerWork) || (headSha == null && reason !== "closed" && reason !== "merged")
       ? Effect.void
-      : ownerWork.value.pullRequestSettled({ url: target.link.url, headSha, merged });
+      : ownerWork.value.pullRequestSettled({
+          url: target.link.url,
+          headSha: headSha ?? "",
+          merged: reason === "merged",
+          ...(reason === "closed" ? { closed: true } : {}),
+        });
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
 
@@ -492,7 +501,7 @@ export const make = Effect.gen(function* () {
     record(item.target, item.next, item.wake, item.endedWatch).pipe(
       Effect.tap(() => woke(item.target)),
       Effect.tap(() => (item.reason === undefined ? Effect.void : ended(item.target, item.reason))),
-      Effect.tap(() => settled(item.target, item.settledHead, item.reason === "merged")),
+      Effect.tap(() => settled(item.target, item.settledHead, item.reason)),
       Effect.catchCause((cause) => {
         lastReads.delete(item.groupKey);
         return logFailure("pull request watch update failed", {
@@ -540,7 +549,7 @@ export const make = Effect.gen(function* () {
       (item) =>
         woke(item.target).pipe(
           Effect.andThen(item.reason === undefined ? Effect.void : ended(item.target, item.reason)),
-          Effect.andThen(settled(item.target, item.settledHead, item.reason === "merged")),
+          Effect.andThen(settled(item.target, item.settledHead, item.reason)),
         ),
       { discard: true },
     );
@@ -581,7 +590,7 @@ export const make = Effect.gen(function* () {
     return endedByAgent(target)
       ? record(target, null).pipe(
           Effect.tap(() => ended(target, reason)),
-          Effect.tap(() => settled(target, settledHead, reason === "merged")),
+          Effect.tap(() => settled(target, settledHead, reason)),
         )
       : hold({
           ...(settledHead === undefined ? {} : { settledHead }),

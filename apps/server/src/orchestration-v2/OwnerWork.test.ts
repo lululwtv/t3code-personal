@@ -18,6 +18,7 @@ import {
   acceptedCompletion,
   applyLoopTransition,
   blockTask,
+  expireBlocked,
   continueReviewedWork,
   runEnded,
   claimDispatch,
@@ -1410,7 +1411,28 @@ describe("OwnerWorkStore", () => {
     }),
   );
 
-  it.effect.each(["checks", "merge"] as const)(
+  it("expires only after 72 hours and allows explicit resume", () => {
+    const a = ok(recordRequest({ items: [], dispatches: [] }, request("a"))).state;
+    const state = {
+      ...a,
+      items: a.items.map((item) => ({
+        ...item,
+        status: "blocked" as const,
+        blockedSince: "1970-01-01T00:00:00.000Z",
+        dependency: { kind: "task" as const, taskId: "missing" },
+      })),
+    };
+    const limit = 72 * 3600_000;
+    assert.equal(status(ok(expireBlocked(state, limit)).state, "a"), "blocked");
+    const stalled = ok(expireBlocked(state, limit + 1)).state;
+    assert.equal(status(stalled, "a"), "stalled");
+    assert.equal(
+      status(ok(holdTask(stalled, { itemId: id("a"), actor: user, action: "resume" })).state, "a"),
+      "active",
+    );
+  });
+
+  it.effect.each(["checks", "merge", "closed", "unwatched"] as const)(
     "resumes durable dependent work only after its watched PR event: %s",
     (event) =>
       Effect.gen(function* () {
@@ -1418,6 +1440,7 @@ describe("OwnerWorkStore", () => {
         const url = "https://github.com/acme/repo/pull/7";
         let detail = { state: "open", headSha: "head-new", checks: [{ status: "pending" }] };
         let reads = 0;
+        let lookups = 0;
         const link = {
           url,
           host: "github.com",
@@ -1427,7 +1450,10 @@ describe("OwnerWorkStore", () => {
         };
         const projections = ProjectionStore.ProjectionStoreV2.of({
           findThread: () =>
-            Effect.succeed({ projectId: "project-1", pullRequests: [link] } as never),
+            Effect.succeed({
+              projectId: "project-1",
+              pullRequests: event === "unwatched" && lookups++ > 0 ? [] : [link],
+            } as never),
         } as never);
         const pullRequests = PullRequestService.PullRequestService.of({
           detail: (input: { readonly allowStale?: boolean }) => {
@@ -1460,6 +1486,26 @@ describe("OwnerWorkStore", () => {
             const a = yield* store.apply(OWNER, (s) => recordRequest(s, request("a")));
             yield* store.apply(OWNER, (s) => dispatchSent(s, ok(a).next!.id));
             const caller = ThreadId.make(OWNER);
+            if (event === "closed" || event === "unwatched") {
+              if (event === "unwatched")
+                detail = { state: "merged", headSha: "different", checks: [] };
+              ok(
+                yield* loop.block({
+                  callerThreadId: caller,
+                  itemId: id("a"),
+                  dependency: {
+                    kind: event === "closed" ? "pull_request_merge" : "pull_request",
+                    url,
+                  },
+                }),
+              );
+              if (event === "closed")
+                yield* loop.pullRequestSettled({ url, headSha: "different", closed: true });
+              const result = yield* store.load(OWNER);
+              assert.equal(status(result, "a"), "active");
+              if (event === "closed") assert.include(result.items[0]!.nextStep, "closed unmerged");
+              return;
+            }
             if (event === "merge") {
               assert.equal(caller, OWNER);
               assert.isTrue(

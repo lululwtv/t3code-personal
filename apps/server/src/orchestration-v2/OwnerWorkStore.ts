@@ -42,6 +42,7 @@ interface ItemRow {
   readonly source_id: string;
   readonly seq: number;
   readonly title: string;
+  readonly updated_at: string;
   readonly next_step: string;
   readonly status: WorkItem["status"];
   readonly held_status: WorkItem["status"] | null;
@@ -121,6 +122,7 @@ const toItem = (row: ItemRow, dependency: WorkDependency | null): WorkItem => ({
   seq: row.seq,
   title: row.title,
   nextStep: row.next_step,
+  ...(row.status === "blocked" ? { blockedSince: row.updated_at } : {}),
   status: row.status,
   heldStatus: row.held_status,
   dependency,
@@ -276,7 +278,10 @@ const make = Effect.gen(function* () {
           return {
             ...item,
             ...saved,
-            nextStep: saved.loop ? requiredStep(saved.loop) : item.nextStep,
+            nextStep:
+              saved.loop && !item.nextStep.startsWith("PR closed unmerged")
+                ? requiredStep(saved.loop)
+                : item.nextStep,
           };
         }),
       ),

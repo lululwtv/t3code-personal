@@ -63,6 +63,7 @@ export interface WorkItem {
   readonly nextStep: string;
   readonly status: WorkItemStatus;
   /** Status to restore when a paused item resumes. */
+  readonly blockedSince?: string;
   readonly heldStatus: WorkItemStatus | null;
   readonly dependency: WorkDependency | null;
   /** Accepted evidence, or while `pendingRunId` is set, the read-only claim awaiting its answer. */
@@ -609,7 +610,8 @@ const finish = (
     }).items,
     dispatches: cancelDispatches(state.dispatches, new Set([item.id])),
   };
-  if (completed.items.some((entry) => entry.status === "stalled")) return changed(completed);
+  if (completed.items.some((entry) => entry.status === "stalled" && !entry.dependency))
+    return changed(completed);
   if (isDeferredWork(item)) return changed(completed);
   const ready = completed.items.filter((entry) => entry.status === "ready").toSorted(bySeq)[0];
   if (!ready) return changed(completed);
@@ -760,6 +762,27 @@ export function blockTask(
     items: replace(state, { ...item, status: "blocked", dependency: input.dependency }).items,
     dispatches: cancelDispatches(state.dispatches, new Set([item.id])),
   });
+}
+
+export function expireBlocked(state: OwnerWorkState, now: number): WorkResult {
+  const items = state.items.map((item) =>
+    item.status === "blocked" &&
+    item.blockedSince &&
+    now - Date.parse(item.blockedSince) > 72 * 3600_000
+      ? { ...item, status: "stalled" as const }
+      : item,
+  );
+  if (!items.some((item, index) => item !== state.items[index])) return unchanged(state);
+  const next = { ...state, items };
+  const ready = items.filter((item) => item.status === "ready").toSorted(bySeq)[0];
+  if (
+    !ready ||
+    currentItem(next) ||
+    items.some((item) => item.status === "stalled" && !item.dependency)
+  )
+    return changed(next);
+  const started = start(next, ready, "prompt");
+  return changed(started.state, started.next);
 }
 
 /**
