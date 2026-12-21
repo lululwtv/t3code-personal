@@ -263,6 +263,26 @@ describe("OwnerWork transitions", () => {
     assert.isTrue(ok(runEnded(delivered(resumed.state), end)).duplicate);
   });
 
+  it("allows one explicit user resume while a delegate is running", () => {
+    const state = delivered(ok(recordRequest(empty, request("a"))).state);
+    const dependency = { kind: "task", taskId: "task-1" } as const;
+    const blocked = ok(blockTask(state, { itemId: id("a"), actor: owner, dependency }));
+    const [entry] = ownerQueueEntries(blocked.state);
+    const resumed = ok(controlOwnerQueue(blocked.state, { ...entry!, type: "resume" }));
+    assert.strictEqual(resumed.next?.revision, 2);
+    assert.isNull(resumed.state.items[0]?.dependency);
+    for (const next of [
+      resumed.state,
+      ok(claimDispatch(resumed.state, resumed.next!.id)).state,
+      delivered(resumed.state),
+    ]) {
+      assert.isTrue(ok(dependencyResolved(next, { actor: system, dependency })).duplicate);
+      assert.isTrue(
+        ok(holdTask(next, { itemId: id("a"), actor: user, action: "resume" })).duplicate,
+      );
+    }
+  });
+
   it("rejects a stale Resume after a paused dependency is satisfied", () => {
     const admitted = delivered(ok(recordRequest(empty, request("waiting"))).state);
     const dependency = { kind: "task", taskId: "fixture-dependency" } as const;
@@ -1366,17 +1386,13 @@ describe("OwnerWorkStore", () => {
             // Already terminal at registration: the fresh read wakes it once, without a change notice.
             const b = yield* store.apply(OWNER, (s) => recordRequest(s, request("b")));
             ok(b);
-            yield* store.apply(OWNER, (s) =>
-              holdTask(s, { itemId: id("a"), actor: user, action: "resume" }),
+            const resumed = ok(
+              yield* store.apply(OWNER, (s) =>
+                holdTask(s, { itemId: id("a"), actor: user, action: "resume" }),
+              ),
             );
+            assert.strictEqual(resumed.next?.revision, 2);
             detail = { state: "open", headSha: "head-new", checks: [{ status: "completed" }] };
-            yield* store.apply(OWNER, (s) =>
-              blockTask(s, {
-                itemId: id("a"),
-                actor: owner,
-                dependency: { kind: "pull_request", url, headSha: "head-other" },
-              }),
-            );
             ok(
               yield* loop.block({
                 callerThreadId: caller,

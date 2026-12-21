@@ -492,6 +492,7 @@ export function runEnded(
   if (
     delivery?.status === "claimed" &&
     item?.status === "active" &&
+    item.dependency === null &&
     latestDelivery(state, item) === delivery &&
     deliveredMessageId(item, delivery) === input.userMessageId
   ) {
@@ -502,6 +503,7 @@ export function runEnded(
     !delivery ||
     !item ||
     item.status !== "active" ||
+    item.dependency !== null ||
     delivery.status !== "sent" ||
     latestDelivery(state, item) !== delivery ||
     item.pendingRunId !== null ||
@@ -537,7 +539,13 @@ export function continueReviewedWork(
 ): WorkResult {
   const sender = source.sender;
   const item = currentItem(state);
-  if (!item || item.status !== "active" || item.pendingRunId !== null || sender === "user")
+  if (
+    !item ||
+    item.status !== "active" ||
+    item.dependency ||
+    item.pendingRunId !== null ||
+    sender === "user"
+  )
     return unchanged(state);
   const review = latestDelivery(state, item);
   if (
@@ -813,6 +821,10 @@ export function holdTask(
       });
     }
     case "resume": {
+      if (item.status === "blocked") {
+        const started = start(state, item, "prompt");
+        return changed(started.state, started.next);
+      }
       if (item.status === "stalled" && currentItem(state) === undefined) {
         const resumed = controlLoop(item, "resume", input.now);
         if (resumed.loop?.stage === "escalated") return { ok: false, reason: "held" };
@@ -880,7 +892,8 @@ export function ownerQueueEntries(state: OwnerWorkState): ReadonlyArray<OwnerQue
           !claimed &&
           (item.status === "paused"
             ? item.heldStatus !== "active" || current?.id === item.id
-            : (item.status === "ready" || item.status === "stalled") && current === undefined),
+            : item.status === "blocked" ||
+              ((item.status === "ready" || item.status === "stalled") && current === undefined)),
       },
     ];
   });
@@ -950,6 +963,7 @@ export function claimDispatch(state: OwnerWorkState, dispatchId: string): WorkRe
     dispatch.kind !== "source" &&
     (item?.status !== (dispatch.kind === "escalate" ? "stalled" : "active") ||
       item.revision !== dispatch.revision ||
+      (dispatch.kind !== "escalate" && item.dependency !== null) ||
       (dispatch.kind !== "escalate" &&
         !isDeferredWork(item) &&
         currentItem(state)?.id !== item.id) ||

@@ -41,6 +41,7 @@ import * as OwnerWorkStore from "../../../orchestration-v2/OwnerWorkStore.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import {
   acceptedCompletion,
+  claimDispatch,
   continueReviewedWork,
   QUEUED_TITLE,
   recordRequest,
@@ -269,7 +270,11 @@ const makeFixture = Effect.gen(function* () {
                 .slice(-1)
             : filter?.runForMessageId && finished.has(filter.runForMessageId)
               ? [finished.get(filter.runForMessageId)]
-              : filter?.runForMessageId === undefined
+              : filter?.runForMessageId === undefined ||
+                  (filter.runForMessageId.startsWith("owner-work-message:") &&
+                    !receipts.has(
+                      filter.runForMessageId.replace("owner-work-message:", "server:owner-work:"),
+                    ))
                 ? []
                 : [
                     {
@@ -1653,6 +1658,7 @@ describe("owner work through MCP ingress and dispatch", () => {
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "blocked");
           assert.deepStrictEqual(ownerDispatches(fixture), []);
           // The matched wake resumes A itself, never B.
+          fixture.live.subagents.push({ id: "task-1", status: "completed" });
           yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
           yield* awaitDispatchSent(`${item("a")}#2`);
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
@@ -1713,57 +1719,89 @@ describe("owner work through MCP ingress and dispatch", () => {
     ),
   );
 
-  it.live("parks on a block, wakes only on the exact dependency and stays idle otherwise", () =>
+  it.live.each([false, true])(
+    "parks on a block until the delegate settles (stale event: %s)",
+    (stale) =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          yield* Effect.gen(function* () {
+            yield* send("a", "Task A");
+            yield* send("b", "Task B");
+            const task = { id: "task-1", status: "running" };
+            fixture.live.subagents.push(task);
+            const blocked = structured(
+              yield* call(OWNER, "task_blocked", {
+                itemId: item("a"),
+                dependency: { kind: "task", taskId: "task-1" },
+              }),
+            );
+            // A hold never advances: B waits until A completes.
+            assert.deepStrictEqual(blocked, {
+              changed: {
+                id: item("a"),
+                seq: 1,
+                title: "Task A",
+                status: "blocked",
+                waitsOn: "task:task-1",
+              },
+              started: null,
+              duplicate: false,
+              counts: { open: 2, blocked: 1, queued: 1 },
+            });
+            assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
+            assert.include(
+              errorText(
+                yield* call(OWNER, "task_blocked", {
+                  itemId: item("b"),
+                  dependency: { kind: "approval", requestId: "req-1" },
+                }),
+              ),
+              "not this thread's active item",
+            );
+
+            yield* fixture.finish(OWNER, "message:a", "completed", { drain: true });
+            yield* fixture.publishAndDrain(subagentDone("task-9", "completed"));
+            yield* fixture.publishAndDrain(subagentDone("task-8", "completed"));
+            if (stale) yield* fixture.publishAndDrain(subagentDone("task-1", "completed"));
+            assert.strictEqual(yield* statusOf(OWNER, item("a")), "blocked");
+            assert.deepStrictEqual(ownerDispatches(fixture), []);
+            task.status = "completed";
+            yield* fixture.publishAndDrain(subagentDone("task-1", "completed"));
+            assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
+            assert.deepStrictEqual(ownerDispatches(fixture), [`server:owner-work:${item("a")}#2`]);
+            yield* fixture.publishAndDrain(subagentDone("task-1", "completed"));
+            assert.strictEqual(ownerDispatches(fixture).length, 1);
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        }),
+      ),
+  );
+
+  it.live.each([false, true])("recovers a claimed resume once (already delivered: %s)", (sent) =>
     withTempDb((dbPath) =>
       Effect.gen(function* () {
         const fixture = yield* makeFixture;
+        const dependency = { kind: "task", taskId: "task-1" } as const;
+        const reservation = `${item("a")}#2`;
         yield* Effect.gen(function* () {
           yield* send("a", "Task A");
-          yield* send("b", "Task B");
-          const blocked = structured(
-            yield* call(OWNER, "task_blocked", {
-              itemId: item("a"),
-              dependency: { kind: "task", taskId: "task-1" },
-            }),
-          );
-          // A hold never advances: B waits until A completes.
-          assert.deepStrictEqual(blocked, {
-            changed: {
-              id: item("a"),
-              seq: 1,
-              title: "Task A",
-              status: "blocked",
-              waitsOn: "task:task-1",
-            },
-            started: null,
-            duplicate: false,
-            counts: { open: 2, blocked: 1, queued: 1 },
-          });
-          assert.strictEqual(yield* statusOf(OWNER, item("b")), "ready");
-          assert.include(
-            errorText(
-              yield* call(OWNER, "task_blocked", {
-                itemId: item("b"),
-                dependency: { kind: "approval", requestId: "req-1" },
-              }),
-            ),
-            "not this thread's active item",
-          );
-
-          yield* PubSub.publish(fixture.events, subagentDone("task-9", "completed"));
-          yield* PubSub.publish(fixture.events, subagentDone("task-1", "running"));
-          yield* settle;
-          assert.strictEqual(yield* statusOf(OWNER, item("a")), "blocked");
-          assert.deepStrictEqual(ownerDispatches(fixture), []);
-
-          yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
-          yield* awaitDispatchSent(`${item("a")}#2`);
-          assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
-          assert.deepStrictEqual(ownerDispatches(fixture), [`server:owner-work:${item("a")}#2`]);
-          yield* PubSub.publish(fixture.events, subagentDone("task-1", "completed"));
-          yield* settle;
-          assert.strictEqual(ownerDispatches(fixture).length, 1);
-        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+          yield* call(OWNER, "task_blocked", { itemId: item("a"), dependency });
+          const store = yield* OwnerWorkStore.OwnerWorkStore;
+          yield* store.resolveDependency(dependency, { kind: "system" });
+          yield* store.apply(OWNER, (s) => claimDispatch(s, reservation));
+          if (sent) {
+            fixture.receipts.set(`server:owner-work:${reservation}`, "already queued");
+            fixture.live.message = `owner-work-message:${reservation}`;
+          }
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+        yield* awaitRecovered(OWNER).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        yield* awaitDispatchSent(reservation).pipe(
+          Effect.provide(serverLayer(fixture, dbPath, "runtime")),
+        );
+        assert.deepStrictEqual(
+          ownerDispatches(fixture),
+          sent ? [] : [`server:owner-work:${reservation}`],
+        );
       }),
     ),
   );
@@ -1785,6 +1823,7 @@ describe("owner work through MCP ingress and dispatch", () => {
             ...live,
             archivedAt: DateTime.makeUnsafe("2026-12-11T00:00:00.000Z"),
           });
+          fixture.live.subagents.push({ id: "task-1", status: "completed" });
           yield* fixture.publishAndDrain(subagentDone("task-1", "completed"));
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
           const wakeId = `${item("a")}#2`;
@@ -2386,6 +2425,7 @@ describe("owner work through MCP ingress and dispatch", () => {
             dependency: { kind: "task", taskId: "task-2" },
           });
           yield* loop.stoppedByUser(OWNER);
+          fixture.live.subagents.push({ id: "task-2", status: "completed" });
           yield* PubSub.publish(fixture.events, subagentDone("task-2", "completed"));
           yield* settle;
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "paused");
