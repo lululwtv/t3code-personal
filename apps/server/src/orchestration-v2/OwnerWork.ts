@@ -141,6 +141,11 @@ export type WorkResult =
 export const workItemId = (ownerThreadId: string, sourceId: string) =>
   `work:${ownerThreadId}:${sourceId}`;
 
+const deferredSourceId = (key: string) => `deferred:${key}`;
+
+export const deferredItemId = (ownerThreadId: string, key: string) =>
+  workItemId(ownerThreadId, deferredSourceId(key));
+
 export const dependencyKey = (dependency: WorkDependency): string => {
   switch (dependency.kind) {
     case "pull_request":
@@ -286,8 +291,9 @@ export function recordRequest(
   },
 ): WorkResult {
   const deferred = input.actor.kind === "owner" && input.dependency !== undefined;
-  const sourceId = deferred ? `deferred:${input.sourceId}` : input.sourceId;
-  const id = workItemId(input.ownerThreadId, sourceId);
+  const id = deferred
+    ? deferredItemId(input.ownerThreadId, input.sourceId)
+    : workItemId(input.ownerThreadId, input.sourceId);
   if (state.items.some((item) => item.id === id)) return unchanged(state);
   if (input.actor.kind !== "user" && input.actor.kind !== "peer" && !deferred) {
     return { ok: false, reason: "unauthorized" };
@@ -322,7 +328,7 @@ export function recordRequest(
   const item: WorkItem = {
     id,
     ownerThreadId: input.ownerThreadId,
-    sourceId,
+    sourceId: deferred ? deferredSourceId(input.sourceId) : input.sourceId,
     seq,
     title: input.title,
     nextStep: input.nextStep,
