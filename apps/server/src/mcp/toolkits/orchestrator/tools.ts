@@ -264,8 +264,10 @@ const ThreadListTool = Tool.make("t3_thread_list", {
 
 const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
-    "Read messages (default) or full activity, newest first. Older: beforePosition=earlierPosition. From start: afterPosition=-1 then nextPosition. Truncated: itemId and textOffset=nextTextOffset. Reading child results marks delivery. Cite link verbatim.",
-  parameters: OrchestratorMcpThreadReadInput,
+    "Latest 10 messages or activity, 500 chars each. full: larger page + metadata. Older: beforePosition=earlierPosition. Forward: afterPosition=-1 then nextPosition. Child results mark delivery. Cite link verbatim.",
+  parameters: OrchestratorMcpThreadReadInput.mapFields(
+    Struct.assign({ full: Schema.optional(Schema.Boolean) }),
+  ),
   success: OrchestratorMcpThreadReadResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
