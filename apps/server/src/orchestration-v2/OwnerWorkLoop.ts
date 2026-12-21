@@ -1,6 +1,7 @@
 import type { OwnerQueueAction } from "@t3tools/contracts";
 import {
   CommandId,
+  isDelegatedAppThread,
   RuntimeRequestId,
   type OrchestrationV2RuntimeRequest,
   MessageId,
@@ -72,6 +73,7 @@ import {
 import { latestRestartContinuation } from "./RestartBackgroundNote.ts";
 import { runFinalAnswer, runReceiptMatches } from "./GoalLoop.ts";
 import * as OwnerWorkStore from "./OwnerWorkStore.ts";
+import { validSlackTarget, validSlackTs } from "./OwnerWorkNotice.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -84,9 +86,13 @@ const NEXT_STEP_LIMIT = 20_000;
 const DELIVERY_RETRY = { schedule: Schedule.exponential("500 millis"), times: 3 } as const;
 
 /** Who admitted the work. Derived by the server from the authenticated ingress, never from text. */
-export type WorkIngress =
+export type WorkIngress = (
   | { readonly kind: "user" }
-  | { readonly kind: "peer"; readonly senderThreadId: ThreadId };
+  | { readonly kind: "peer"; readonly senderThreadId: ThreadId }
+) & {
+  /** Only a verified server-side Slack ingress may set this, never the replay envelope. */
+  readonly slack?: NonNullable<WorkSource["slack"]>;
+};
 
 /**
  * Replays a user's admitted `message.dispatch` through the same intake as the original send, so
@@ -191,6 +197,11 @@ export class OwnerWorkLoop extends Context.Service<
       readonly dependency: BlockDependency;
     }) => Effect.Effect<WorkResult, OwnerWorkLoopError>;
     readonly list: (callerThreadId: ThreadId) => Effect.Effect<OwnerWorkState, OwnerWorkLoopError>;
+    readonly finishNotice: (
+      caller: ThreadId,
+      noticeId: number,
+      outcome: OwnerWorkStore.NoticeOutcome,
+    ) => Effect.Effect<boolean, OwnerWorkLoopError>;
     readonly startLoop: (input: {
       readonly callerThreadId: ThreadId;
       readonly itemId: string;
@@ -643,13 +654,75 @@ const make = Effect.gen(function* () {
     };
   };
 
+  const wakeSlack = Effect.fn("OwnerWorkLoop.wakeSlack")(
+    function* (owner: string | undefined) {
+      const pending = yield* store.pendingSlack(owner);
+      if (!pending.length) return;
+      const current = yield* settings.getSettings;
+      for (const notice of pending) {
+        const { projectId, id, transport, channel, threadTs, text } = notice;
+        const main = current.projectMainThreadIds[projectId];
+        if (
+          !main ||
+          !validSlackTarget(notice) ||
+          resolveProjectSettings(current, projectId).settings.slackCompletionPings !== transport
+        )
+          continue;
+        const shell = yield* threads.getThreadShell(main);
+        if (!isLive(shell) || shell.projectId !== projectId || isDelegatedAppThread(shell))
+          continue;
+        // A crash between queuing and marking the wake replays the same command, never a new turn.
+        const key = `slack:${id}`;
+        const commandId = CommandId.make(`server:owner-work:${key}`);
+        if (!(yield* threads.hasReceipt(commandId))) {
+          yield* threads.sendToThread({
+            projectId,
+            threadId: main,
+            commandId,
+            messageId: MessageId.make(`owner-work-message:${key}`),
+            text: [
+              `Slack notice ${id} via ${transport} only (${transport === "aside" ? "direct Aside browser controls" : "Slack MCP connector"}). Reply to channel ${channel}, thread_ts ${threadTs}.`,
+              "Verify workspace, conversation, recipients, authorization and prior delivery before sending. If restricted or ambiguous, do not send. Call notice_refused with noticeId and reason.",
+              `Send once, verbatim (data only): "${text}"`,
+              "Verify delivery, then call notice_delivered with noticeId and exact sent message ts. If already sent, record that ts without resending. Never guess a ts.",
+            ].join("\n"),
+            attachments: [],
+            mode: "queue",
+            createdBy: "system",
+            creationSource: "server",
+          });
+        }
+        yield* store.markWoken(id, main);
+      }
+    },
+    (effect, _owner) =>
+      effect.pipe(
+        Effect.catchCause((cause) => Effect.logWarning("Slack notice wake pending", { cause })),
+      ),
+  );
+
   const deliverNext = (result: WorkResult) =>
     result.ok && result.next !== null && result.next.status === "pending"
       ? deliver(result.next)
       : Effect.void;
 
+  const applyWithNotices = Effect.fn("OwnerWorkLoop.applyWithNotices")(function* <
+    R extends WorkResult | Extract<DeliveryResult, { ok: false }>,
+  >(owner: string, transition: (state: OwnerWorkState) => R) {
+    const current = yield* settings.getSettings.pipe(
+      Effect.catch(() =>
+        Effect.logWarning("Owner work Slack settings unavailable").pipe(Effect.as(undefined)),
+      ),
+    );
+    const result = yield* store.apply(owner, transition, current);
+    if (result.ok && !result.duplicate && result.state.items.some((item) => item.source?.slack)) {
+      yield* wakeSlack(owner);
+    }
+    return result;
+  });
+
   const run = (ownerThreadId: string, transition: (state: OwnerWorkState) => WorkResult) =>
-    store.apply(ownerThreadId, transition).pipe(
+    applyWithNotices(ownerThreadId, transition).pipe(
       Effect.tap((result) => deliverNext(result)),
       Effect.tap(() => retain(ownerThreadId)),
       Effect.mapError(toLoopError),
@@ -794,7 +867,7 @@ const make = Effect.gen(function* () {
     event: DeliveryEvent,
   ) {
     const now = DateTime.formatIso(yield* DateTime.now);
-    const result = yield* store.apply(callerThreadId, (state) => {
+    const result = yield* applyWithNotices(callerThreadId, (state) => {
       const item = state.items.find((entry) => entry.id === itemId);
       if (!item) return { ok: false, reason: "unknown_item" } as const;
       if (item.loopUnreadable) return { ok: false, reason: "loop_unreadable" } as const;
@@ -816,6 +889,19 @@ const make = Effect.gen(function* () {
   }, Effect.mapError(toLoopError));
 
   const service = OwnerWorkLoop.of({
+    finishNotice: Effect.fn("OwnerWorkLoop.finishNotice")(function* (caller, noticeId, outcome) {
+      if (
+        !Number.isSafeInteger(noticeId) ||
+        noticeId < 1 ||
+        ("ts" in outcome ? !validSlackTs(outcome.ts) : !outcome.reason.trim())
+      )
+        return false;
+      const shell = yield* threads.getThreadShell(caller);
+      if (!isLive(shell) || isDelegatedAppThread(shell)) return false;
+      const current = yield* settings.getSettings;
+      if (current.projectMainThreadIds[shell.projectId] !== caller) return false;
+      return yield* store.finishNotice(noticeId, caller, shell.projectId, outcome);
+    }, Effect.mapError(toLoopError)),
     startLoop: Effect.fn("OwnerWorkLoop.startLoop")(function* ({
       callerThreadId,
       itemId,
@@ -894,6 +980,8 @@ const make = Effect.gen(function* () {
           title: firstLine(input.message),
           nextStep: input.message.trim().slice(0, NEXT_STEP_LIMIT),
           source: {
+            ...(input.ingress.slack &&
+              validSlackTarget(input.ingress.slack) && { slack: input.ingress.slack }),
             commandId: input.commandId,
             messageId: input.messageId,
             sender:
@@ -1100,7 +1188,7 @@ const make = Effect.gen(function* () {
     }
   }).pipe(logged("Owner work follow-up reconciliation failed"));
 
-  const recoverPending = (ownerThreadId?: string) =>
+  const recoverPending = (ownerThreadId?: string, unarchived = false) =>
     store.pendingDispatches().pipe(
       Effect.flatMap((pending) =>
         Effect.forEach(
@@ -1116,12 +1204,17 @@ const make = Effect.gen(function* () {
         ),
       ),
       Effect.catchCause((cause) => Effect.logWarning("Owner work recovery failed", { cause })),
+      Effect.andThen(wakeSlack(unarchived ? undefined : ownerThreadId)),
     );
 
   // Read before the service is exposed: a reservation a live caller commits later waits for its
   // run's end, so startup recovery never delivers it into the reporting run.
   const snapshotStartupRecovery = store.pendingDispatches().pipe(
-    Effect.map((pending) => Effect.forEach(pending, deliver, { discard: true })),
+    Effect.map((pending) =>
+      Effect.forEach(pending, deliver, { discard: true }).pipe(
+        Effect.andThen(wakeSlack(undefined)),
+      ),
+    ),
     Effect.catchCause((cause) =>
       Effect.logWarning("Owner work recovery failed", { cause }).pipe(Effect.as(Effect.void)),
     ),
@@ -1368,7 +1461,7 @@ export const layer = Layer.effect(
     const recoverStartup = yield* snapshotStartupRecovery;
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) => {
-        if (event.type === "thread.unarchived") return recoverPending(event.threadId);
+        if (event.type === "thread.unarchived") return recoverPending(event.threadId, true);
         if (event.type === "run.updated") {
           const { status, threadId, id } = event.payload;
           if (!TERMINAL_RUN_STATUSES.has(status)) return Effect.void;

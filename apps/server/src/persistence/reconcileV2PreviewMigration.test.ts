@@ -122,6 +122,7 @@ describe("V2 preview upgrade", () => {
         [141, "OwnerWorkLoops"],
         [142, "OrchestratorMemory"],
         [143, "OwnerWorkNotices"],
+        [144, "SlackOwnerWorkNotices"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

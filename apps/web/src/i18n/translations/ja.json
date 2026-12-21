@@ -22139,5 +22139,8 @@
   "440323fb86dc88a6": "main に直接送信",
   "3cfb8bf4deb0d26b": "配信",
   "9b4cee1bdf41a042": "配信方式",
-  "8e7ffc78736e4f68": "新しい配信処理では、変更の承認を待つか、main に直接送信します。"
+  "8e7ffc78736e4f68": "新しい配信処理では、変更の承認を待つか、main に直接送信します。",
+  "21220217548034f5": "Slack コネクタ",
+  "7590801fec27b8d2": "Slack の完了通知",
+  "a96a02b46d7d7c2f": "作業が完了したときや`aside repl`ポー/Users/edrickhiewが必要なときに、元の Slack only whensuperproxy/projects/t3code-personalッ[implementation.md](references/implementation.md)に返信します。"
 }

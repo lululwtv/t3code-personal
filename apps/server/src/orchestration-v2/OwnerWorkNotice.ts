@@ -1,4 +1,22 @@
-import type { WorkDispatch, WorkItem } from "./OwnerWork.ts";
+import type { WorkDispatch, WorkItem, WorkSource } from "./OwnerWork.ts";
+
+export const validSlackTs = (ts: string) => /^[1-9]\d{9,}\.\d{6}$/u.test(ts);
+
+export const validSlackTarget = (target: NonNullable<WorkSource["slack"]>) =>
+  /^[CDG][A-Z0-9]+$/u.test(target.channel) && validSlackTs(target.threadTs);
+
+export function slackNotice(item: WorkItem, transition: string) {
+  const title = taskName(item.title);
+  const sha = item.loop?.publishedSha ?? item.loop?.headSha ?? "";
+  if (transition === "ci_passed") {
+    const short = /^[a-f\d]+$/iu.test(sha) ? sha.slice(0, 7) : "changes";
+    return { transition: "done", sha, text: `done: ${title} pushed ${short}, CI green` };
+  }
+  if (transition === "blocked" || transition === "escalated") {
+    const need = transition === "blocked" ? item.dependency?.kind : "your help";
+    return { transition, sha, text: `blocked on ${title}: need ${need}` };
+  }
+}
 
 const taskName = (title: string) =>
   title

@@ -1,4 +1,11 @@
-import { ThreadId, type RoadmapEvent, type ProjectId, type RoadmapItem } from "@t3tools/contracts";
+import {
+  ThreadId,
+  type RoadmapEvent,
+  type ProjectId,
+  type RoadmapItem,
+  type ServerSettings,
+} from "@t3tools/contracts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -12,7 +19,7 @@ import * as Stream from "effect/Stream";
 
 import { PersistenceDecodeError, PersistenceSqlError } from "../persistence/Errors.ts";
 import { DeliveryLoop, requiredStep, type DeliveryResult } from "./DeliveryLoop.ts";
-import { ownerWorkNotice } from "./OwnerWorkNotice.ts";
+import { ownerWorkNotice, slackNotice } from "./OwnerWorkNotice.ts";
 import {
   dependencyKey,
   dependencyResolved,
@@ -26,6 +33,8 @@ import {
 } from "./OwnerWork.ts";
 
 interface ItemRow {
+  readonly slack_channel: string | null;
+  readonly slack_thread_ts: string | null;
   readonly loop_json: string | null;
   readonly item_id: string;
   readonly owner_thread_id: string;
@@ -130,6 +139,10 @@ const toItem = (row: ItemRow, dependency: WorkDependency | null): WorkItem => ({
               ? "user"
               : { threadId: row.source_sender },
           envelope: row.source_envelope,
+          ...(row.slack_channel &&
+            row.slack_thread_ts && {
+              slack: { channel: row.slack_channel, threadTs: row.slack_thread_ts },
+            }),
         },
 });
 
@@ -152,6 +165,17 @@ const toDispatch = Effect.fnUntraced(function* (row: DispatchRow) {
   } satisfies WorkDispatch;
 });
 
+interface SlackWake {
+  readonly id: number;
+  readonly projectId: ProjectId;
+  readonly channel: string;
+  readonly threadTs: string;
+  readonly transport: "aside" | "connector";
+  readonly text: string;
+}
+
+export type NoticeOutcome = { readonly ts: string } | { readonly reason: string };
+
 export class OwnerWorkStore extends Context.Service<
   OwnerWorkStore,
   {
@@ -164,7 +188,21 @@ export class OwnerWorkStore extends Context.Service<
     readonly apply: <R extends StoreResult>(
       ownerThreadId: string,
       transition: (state: OwnerWorkState) => R,
+      settings?: ServerSettings,
     ) => Effect.Effect<R, PersistenceSqlError | PersistenceDecodeError>;
+    readonly pendingSlack: (
+      owner?: string,
+    ) => Effect.Effect<ReadonlyArray<SlackWake>, PersistenceSqlError>;
+    readonly markWoken: (
+      id: number,
+      threadId: ThreadId,
+    ) => Effect.Effect<void, PersistenceSqlError>;
+    readonly finishNotice: (
+      id: number,
+      threadId: ThreadId,
+      projectId: ProjectId,
+      outcome: NoticeOutcome,
+    ) => Effect.Effect<boolean, PersistenceSqlError>;
     readonly applyUserAdmission: (
       ownerThreadId: string,
       transition: (state: OwnerWorkState, idle: boolean) => WorkResult,
@@ -242,6 +280,7 @@ const make = Effect.gen(function* () {
   const write = Effect.fn("OwnerWorkStore.write")(function* (
     state: OwnerWorkState,
     previous: OwnerWorkState,
+    settings?: ServerSettings,
   ) {
     const now = DateTime.formatIso(yield* DateTime.now);
     const previousItems = new Map(previous.items.map((item) => [item.id, item]));
@@ -253,7 +292,8 @@ const make = Effect.gen(function* () {
             item_id, owner_thread_id, source_id, seq, title, next_step, status, held_status,
             dependency_json, dependency_key, evidence, completed_run_id,
             completion_proof, pending_run_id, revision,
-            source_command_id, source_message_id, source_sender, source_envelope, accepted_at, created_at, updated_at
+            source_command_id, source_message_id, source_sender, source_envelope, slack_channel, slack_thread_ts,
+            accepted_at, created_at, updated_at
           ) VALUES (
             ${item.id}, ${item.ownerThreadId}, ${item.sourceId}, ${item.seq}, ${item.title},
             ${item.nextStep}, ${item.status}, ${item.heldStatus}, ${dependencyJson}, ${key},
@@ -261,6 +301,7 @@ const make = Effect.gen(function* () {
             ${item.pendingRunId}, ${item.revision}, ${item.source?.commandId ?? null},
             ${item.source?.messageId ?? null}, ${senderColumn(item.source)},
             ${item.source?.envelope ?? null},
+            ${item.source?.slack?.channel ?? null}, ${item.source?.slack?.threadTs ?? null},
             ${item.status === "completed" ? now : null}, ${now}, ${now}
           )
           ON CONFLICT (item_id) DO UPDATE SET
@@ -306,6 +347,24 @@ const make = Effect.gen(function* () {
             AND json_type(payload_json, '$.delegatedFrom') IS NOT 'object'
           ON CONFLICT (channel, item_id, transition, sha) DO NOTHING
         `;
+        const slack = settings && item.source?.slack && slackNotice(item, notice.transition);
+        if (slack && settings) {
+          const [owner] = yield* sql<{ project_id: ProjectId }>`
+            SELECT project_id FROM orchestration_v2_projection_threads
+            WHERE thread_id = ${item.ownerThreadId} AND deleted_at IS NULL
+              AND json_extract(payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+              AND json_type(payload_json, '$.delegatedFrom') IS NOT 'object'
+          `;
+          if (!owner) continue;
+          const transport = resolveProjectSettings(settings, owner.project_id).settings
+            .slackCompletionPings;
+          if (transport === "off") continue;
+          yield* sql`
+            INSERT INTO owner_work_notices (channel, item_id, transition, sha, text, created_at, slack_project_id, slack_transport)
+            VALUES ('slack', ${item.id}, ${slack.transition}, ${slack.sha}, ${slack.text}, ${now}, ${owner.project_id}, ${transport})
+            ON CONFLICT (channel, item_id, transition, sha) DO NOTHING
+          `;
+        }
       }
     }
     for (const dispatch of state.dispatches) {
@@ -327,10 +386,11 @@ const make = Effect.gen(function* () {
   const applyRaw = Effect.fn("OwnerWorkStore.applyRaw")(function* <R extends StoreResult>(
     ownerThreadId: string,
     transition: (state: OwnerWorkState) => R,
+    settings?: ServerSettings,
   ) {
     const previous = yield* loadRaw(ownerThreadId);
     const result = transition(previous);
-    if (result.ok && !result.duplicate) yield* write(result.state, previous);
+    if (result.ok && !result.duplicate) yield* write(result.state, previous, settings);
     return result;
   });
 
@@ -429,9 +489,42 @@ const make = Effect.gen(function* () {
     load: Effect.fn("OwnerWorkStore.load")(function* (ownerThreadId) {
       return yield* loadRaw(ownerThreadId).pipe(Effect.mapError(sqlError("loadOwnerWork")));
     }),
-    apply: Effect.fn("OwnerWorkStore.apply")(function* (ownerThreadId, transition) {
+    pendingSlack: Effect.fn("OwnerWorkStore.pendingSlack")(function* (owner) {
+      return yield* sql<SlackWake>`
+        SELECT n.id, n.text, n.slack_transport AS transport, n.slack_project_id AS projectId,
+          w.slack_channel AS channel, w.slack_thread_ts AS threadTs
+        FROM latest_owner_work_notices n JOIN owner_work_items w USING (item_id)
+        WHERE n.channel = 'slack' AND n.wake_thread_id IS NULL AND n.sent_ts IS NULL AND n.refusal_reason IS NULL
+          ${owner === undefined ? sql`` : sql`AND w.owner_thread_id = ${owner}`}
+        ORDER BY n.id
+      `.pipe(
+        Effect.mapError((cause) => new PersistenceSqlError({ operation: "pendingSlack", cause })),
+      );
+    }),
+    markWoken: Effect.fn("OwnerWorkStore.markWoken")(function* (id, threadId) {
+      yield* sql`UPDATE owner_work_notices SET wake_thread_id = ${threadId}
+        WHERE channel = 'slack' AND id = ${id} AND wake_thread_id IS NULL`.pipe(
+        Effect.mapError((cause) => new PersistenceSqlError({ operation: "markWoken", cause })),
+      );
+    }),
+    finishNotice: Effect.fn("OwnerWorkStore.finishNotice")(
+      function* (id, threadId, projectId, outcome) {
+        const ts = "ts" in outcome ? outcome.ts : null;
+        const reason = "reason" in outcome ? outcome.reason : null;
+        const rows = yield* sql`
+        UPDATE owner_work_notices SET sent_ts = ${ts}, refusal_reason = ${reason}
+        WHERE channel = 'slack' AND id = ${id} AND wake_thread_id = ${threadId} AND slack_project_id = ${projectId}
+          AND ((sent_ts IS NULL AND refusal_reason IS NULL) OR (sent_ts IS ${ts} AND refusal_reason IS ${reason}))
+        RETURNING id
+      `.pipe(
+          Effect.mapError((cause) => new PersistenceSqlError({ operation: "finishNotice", cause })),
+        );
+        return rows.length === 1;
+      },
+    ),
+    apply: Effect.fn("OwnerWorkStore.apply")(function* (ownerThreadId, transition, settings) {
       const result = yield* sql
-        .withTransaction(applyRaw(ownerThreadId, transition))
+        .withTransaction(applyRaw(ownerThreadId, transition, settings))
         .pipe(Effect.mapError(sqlError("applyOwnerWork")));
       yield* publish([result], [ownerThreadId]);
       return result;

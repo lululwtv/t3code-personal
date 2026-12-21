@@ -23223,5 +23223,8 @@
   "440323fb86dc88a6": "Auf main pushen",
   "3cfb8bf4deb0d26b": "Auslieferung",
   "9b4cee1bdf41a042": "Auslieferungsmodus",
-  "8e7ffc78736e4f68": "Neue Auslieferungsschleifen warten auf die Genehmigung eines Pull Requests oder pushen direkt auf main."
+  "8e7ffc78736e4f68": "Neue Auslieferungsschleifen warten auf die Genehmigung eines Pull Requests oder pushen direkt auf main.",
+  "21220217548034f5": "Slack-Connector",
+  "7590801fec27b8d2": "Slack-Benachrichtigungen zum Abschluss",
+  "a96a02b46d7d7c2f": "Im ursprünglichen Slack-Thread antworten, wenn die Arbeit abgeschlossen ist oder deine Hilfe benötigt wird."
 }

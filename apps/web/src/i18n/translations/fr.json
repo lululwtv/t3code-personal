@@ -23251,5 +23251,8 @@
   "440323fb86dc88a6": "Pousser vers main",
   "3cfb8bf4deb0d26b": "Livraison",
   "9b4cee1bdf41a042": "Mode de livraison",
-  "8e7ffc78736e4f68": "Les nouveaux cycles de livraison attendent l’approbation de la pull request ou poussent directement vers main."
+  "8e7ffc78736e4f68": "Les nouveaux cycles de livraison attendent l’approbation de la pull request ou poussent directement vers main.",
+  "21220217548034f5": "Connecteur Slack",
+  "7590801fec27b8d2": "Notifications de fin de tâche sur Slack",
+  "a96a02b46d7d7c2f": "Répondre dans le fil Slack d’origine lorsque la tâche est terminée ou nécessite votre aide."
 }

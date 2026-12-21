@@ -159,6 +159,16 @@ const compactTransition = Effect.fn("compactTransition")(function* (
 });
 
 export const layer = McpToolAccess.toLayer(OwnerWorkToolkit, {
+  notice_delivered: McpToolAccess.actsAsCaller(({ noticeId, ts }) =>
+    ownerCall((loop, caller) => loop.finishNotice(caller, noticeId, { ts })).pipe(
+      Effect.map((recorded) => ({ recorded })),
+    ),
+  ),
+  notice_refused: McpToolAccess.actsAsCaller(({ noticeId, reason }) =>
+    ownerCall((loop, caller) => loop.finishNotice(caller, noticeId, { reason })).pipe(
+      Effect.map((recorded) => ({ recorded })),
+    ),
+  ),
   t3_work_list: McpToolAccess.readsAsCaller(({ compact }) =>
     ownerCall((loop, threadId) => loop.list(threadId)).pipe(
       Effect.map((state) => ({ open: compact ? openItems(state).map(compactItem) : open(state) })),
