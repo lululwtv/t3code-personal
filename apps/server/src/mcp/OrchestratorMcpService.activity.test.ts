@@ -282,6 +282,27 @@ it("readThread preserves caller access errors and matches shell status and lates
     expect(newestPage.thread.pullRequests?.map((link) => link.number)).toEqual([2, 8, 7, 6, 5]);
 
     Object.assign(projection, {
+      runtimeRequests: [{ id: "q1", nodeId: "node-1", kind: "user_input", status: "pending" }],
+      turnItems: [
+        { type: "user_input_request", requestId: "q1", questions: [{ question: "Which branch?" }] },
+      ],
+    });
+    const compact = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      compact: true,
+    });
+    expect(compact.thread).toMatchObject({
+      status: "running",
+      activeRunId,
+      pullRequestCount: 8,
+      pendingRequestCount: 1,
+      pendingQuestions: [{ requestId: "q1", preview: "Which branch?" }],
+    });
+    expect(compact.thread.pullRequests).toBeUndefined();
+    expect(compact.recentRuns).toHaveLength(1);
+    Object.assign(projection, { runtimeRequests: [], turnItems: [] });
+
+    Object.assign(projection, {
       runs: [
         makeRun({ id: activeRunId, ordinal: 1, status: "waiting" }),
         makeRun({ id: cancelledRunId, ordinal: 2, status: "cancelled" }),
