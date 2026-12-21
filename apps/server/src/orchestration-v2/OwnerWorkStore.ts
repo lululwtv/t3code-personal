@@ -509,8 +509,7 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(OwnerWorkStore, make);
 
-/** The checkpoint every provider turn, steer and resume carries for a thread with open work. */
-const OWNER_WORK_CONTEXT_KEY = "t3_owner_work";
+export const OWNER_WORK_CONTEXT_KEY = "t3_owner_work";
 
 export const checkpointEntries = Effect.fn("OwnerWork.checkpointEntries")(function* (
   store: OwnerWorkStore["Service"],
