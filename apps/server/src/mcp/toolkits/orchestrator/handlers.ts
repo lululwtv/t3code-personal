@@ -309,6 +309,9 @@ const make = Effect.gen(function* () {
   ) {
     const { scope, caller, threads } = yield* readCaller();
     const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    if (scope.delegationRead && !remote) {
+      return yield* service.readThread(scope, { ...input, compact: true });
+    }
     const limit = Math.min(
       input.limit ?? (full ? threadReadLimits.limit : 10),
       threadReadLimits.limit,

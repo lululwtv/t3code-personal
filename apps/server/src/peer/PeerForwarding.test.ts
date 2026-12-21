@@ -790,9 +790,20 @@ it.effect("runs any tool that takes a linked environment there", () =>
         threadId: boxThread,
       });
       expect(clientRead.isError).toBe(false);
+      const large = yield* a.call("thread:laptop-full", "t3_thread_read", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        full: true,
+        limit: 100,
+        maxCharsPerItem: 20_000,
+      });
+      expect(large.structuredContent).toMatchObject({
+        note: expect.stringContaining("Clamped limit=20, maxCharsPerItem=1500"),
+      });
       expect((yield* Ref.get(seen)).reads).toEqual([
         { beforePosition: Number.MAX_SAFE_INTEGER, limit: 10, view: "messages" },
         { beforePosition: Number.MAX_SAFE_INTEGER, limit: 10, view: "messages" },
+        { beforePosition: Number.MAX_SAFE_INTEGER, limit: 20, view: "messages" },
       ]);
 
       // This environment's own id keeps the call here.

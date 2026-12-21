@@ -444,6 +444,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
+      delegationRead:
+        limited.client?.linked === true &&
+        request.headers[McpInvocationContext.DELEGATION_READ_HEADER] === "1",
       linkedEnvironments,
       agentFeedback,
       workflows,

@@ -48,6 +48,7 @@ export class PeerMcpClient extends Context.Service<
       readonly tool: string;
       readonly arguments: Record<string, unknown>;
       readonly limits: PeerCallLimits;
+      readonly delegationRead?: boolean;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
       readonly success: S;
@@ -298,6 +299,7 @@ const make = Effect.gen(function* () {
           },
           {
             ...limitHeader,
+            ...(input.delegationRead ? { [McpInvocationContext.DELEGATION_READ_HEADER]: "1" } : {}),
             ...senderHeader,
             ...labelHeader,
             "mcp-session-id": sessionId,

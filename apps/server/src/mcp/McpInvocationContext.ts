@@ -67,6 +67,9 @@ export interface McpClientCaller {
  */
 export const MODE_LIMIT_HEADER = "t3-mode-limit";
 
+/** A peer fetching a delegated result. Kept outside model-supplied tool arguments. */
+export const DELEGATION_READ_HEADER = "t3-delegation-read";
+
 /**
  * `T3-Link-Expires-At: <ISO time>` answers a peer link's request with when its
  * session now ends. Using a link renews it, so the linking side keeps this.
@@ -155,6 +158,7 @@ export const withRuntimeModeCeiling = (
 
 /** Thread callers default to their own thread; client callers need thread for tools that act as the caller. */
 export interface McpInvocationScope {
+  readonly delegationRead?: boolean;
   readonly environmentId: EnvironmentId;
   readonly capabilities: ReadonlySet<McpCapability>;
   readonly issuedAt: number;

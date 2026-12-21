@@ -170,6 +170,7 @@ const make = Effect.gen(function* () {
     success: Schema.Top,
     environmentId: EnvironmentId,
     params: unknown,
+    delegationRead = false,
   ) {
     const { caller, limits } = yield* forwardingCaller(scope);
     const encoded = (yield* Schema.encodeUnknownEffect(parameters as Schema.Encoder<unknown>)(
@@ -201,6 +202,7 @@ const make = Effect.gen(function* () {
       tool: toolName,
       arguments: args,
       limits,
+      delegationRead,
       ...(sender === undefined ? {} : { sender }),
       success: success as Schema.Decoder<A>,
     });
@@ -214,6 +216,7 @@ const make = Effect.gen(function* () {
       OrchestratorMcpThreadReadResult,
       environmentId,
       input,
+      true,
     );
 
   const interruptThread: PeerForwarding["Service"]["interruptThread"] = (
