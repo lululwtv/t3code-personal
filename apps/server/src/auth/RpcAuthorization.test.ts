@@ -118,7 +118,10 @@ describe("RPC scope middleware", () => {
       for (const missing of scopes) {
         const client = yield* RpcTest.makeClient(usageGroup).pipe(
           Effect.provide(
-            Layer.merge(handlers, RpcAuthorization.layer(scopes.filter((scope) => scope !== missing))),
+            Layer.merge(
+              handlers,
+              RpcAuthorization.layer(scopes.filter((scope) => scope !== missing)),
+            ),
           ),
         );
         expect(yield* client[method](input).pipe(Effect.flip)).toMatchObject({
