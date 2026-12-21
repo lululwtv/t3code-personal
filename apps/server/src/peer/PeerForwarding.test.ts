@@ -299,9 +299,12 @@ const mcpClient = McpSchema.McpServerClient.of({
 
 /**
  * Environment A: its own orchestrator toolkit with forwarding, and a thread
- * caller whose modes the test picks. Its local threads never matter here.
+ * caller whose modes the test picks.
  */
 const makeLaptop = Effect.gen(function* () {
+  const localThreads = Array.from({ length: 11 }, (_, i) =>
+    liveThreadShell(ThreadId.make(`thread:local-${i}`)),
+  );
   const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
   const layerHere = Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
@@ -328,6 +331,10 @@ const makeLaptop = Effect.gen(function* () {
     Layer.provide(NodeCrypto.layer),
     Layer.provideMerge(
       Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadRecords: (threadId) =>
+          Effect.succeed({ thread: liveThreadShell(threadId) } as never),
+        listProjectThreads: () => Effect.succeed(localThreads),
+        getShellSnapshot: () => Effect.succeed({ threads: localThreads } as never),
         getThreadShell: (threadId) =>
           Effect.succeed(
             threadId === ThreadId.make("thread:laptop-from-desk")
@@ -421,6 +428,38 @@ const failureOf = (result: McpSchema.CallToolResult) => {
   return result.isError === true && text?.type === "text" ? JSON.parse(text.text) : undefined;
 };
 
+it.effect("lists compact local threads by default and pages into detailed rows", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const a = yield* makeLaptop;
+      const caller = "thread:laptop-full";
+      const first = yield* a.call(caller, "t3_thread_list", {});
+      expect(first.structuredContent).toEqual({
+        projectId: "project:mcp-test",
+        currentThreadId: caller,
+        nextCursor: 10,
+        total: 11,
+        threads: Array.from({ length: 10 }, (_, i) => ({
+          threadId: `thread:local-${i}`,
+          title: `thread:local-${i}`,
+          link: expect.any(String),
+          status: "running",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        })),
+      });
+      const last = yield* a.call(caller, "t3_thread_list", {
+        cursor: 10,
+        detail: true,
+      });
+      expect(last.structuredContent).toMatchObject({
+        nextCursor: null,
+        total: 11,
+        threads: [{ threadId: "thread:local-10", runtimeMode: "full-access", pullRequests: [] }],
+      });
+    }),
+  ),
+);
+
 it.effect("an agent here works on a linked environment's threads within its own modes", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -442,6 +481,7 @@ it.effect("an agent here works on a linked environment's threads within its own 
       const threads = yield* a.call("thread:laptop-full", "t3_thread_list", {
         environmentId: box.environmentId,
         projectId: boxProject,
+        detail: true,
       });
       expect(threads.isError).toBe(false);
       expect(threads.structuredContent).toMatchObject({
