@@ -142,6 +142,27 @@ function processStartFrame(command: ChildProcess.Command) {
   return { type: "process_start", args: [...args] };
 }
 
+/** Transcripts record Pi's managed session directory as this root; replays map it to the adapter's `--session-dir`. */
+const PI_REPLAY_SESSION_ROOT = "/pi-sessions";
+
+function launchSessionDir(command: ChildProcess.Command): string | undefined {
+  const args = ChildProcess.isStandardCommand(command) ? command.args : [];
+  const index = args.lastIndexOf("--session-dir");
+  const sessionDir = index === -1 ? undefined : args[index + 1];
+  return typeof sessionDir === "string" ? sessionDir : undefined;
+}
+
+function rebaseSessionPaths(value: unknown, from: string, to: string): unknown {
+  if (typeof value === "string") {
+    return value === from || value.startsWith(`${from}/`) ? to + value.slice(from.length) : value;
+  }
+  if (Array.isArray(value)) return value.map((entry) => rebaseSessionPaths(entry, from, to));
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => [key, rebaseSessionPaths(entry, from, to)]),
+  );
+}
+
 function entryProcess(entry: ProviderReplayEntryType): number {
   const label = entry.type === "runtime_exit" ? undefined : entry.label;
   const match = label === undefined ? null : /@p(\d+)$/u.exec(label);
@@ -178,6 +199,7 @@ interface PiReplayProcess {
   readonly ordinal: number;
   readonly stdout: Queue.Queue<Uint8Array, Cause.Done>;
   readonly ids: Map<string, string>;
+  readonly sessionDir: string | undefined;
   open: boolean;
 }
 
@@ -203,6 +225,7 @@ class PiReplayController {
       ordinal: this.processes.length + 1,
       stdout,
       ids: new Map(),
+      sessionDir: launchSessionDir(command),
       open: true,
     };
     this.processes.push(process);
@@ -210,8 +233,12 @@ class PiReplayController {
     return process;
   }
 
-  receive(process: PiReplayProcess, actual: unknown): void {
+  receive(process: PiReplayProcess, written: unknown): void {
     if (this.failure !== null) return;
+    const actual =
+      process.sessionDir === undefined
+        ? written
+        : rebaseSessionPaths(written, process.sessionDir, PI_REPLAY_SESSION_ROOT);
     const entries = this.transcript.entries;
     let possible = false;
     for (let index = this.cursor; index < entries.length && !possible; index += 1) {
@@ -312,7 +339,10 @@ class PiReplayController {
       this.cursor += 1;
       emitted = true;
       if (!process.open) continue;
-      const frame = entry.frame;
+      const frame =
+        process.sessionDir === undefined
+          ? entry.frame
+          : rebaseSessionPaths(entry.frame, PI_REPLAY_SESSION_ROOT, process.sessionDir);
       const recordedId = isRecord(frame) ? frame.id : undefined;
       const reboundId = typeof recordedId === "string" ? process.ids.get(recordedId) : undefined;
       const rebound =
