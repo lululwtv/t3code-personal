@@ -81,6 +81,8 @@ vi.mock("../../../../packages/provider-muse/src/server/sdk.ts", async (importOri
 const encodeUnknownJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeUnknownJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeUnknownJsonString = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeThreadUsageInput = Schema.decodeEffect(ThreadUsageInput);
+const isThreadUsageRows = Schema.is(Schema.Array(ThreadUsageTotals));
 
 function claudeLine(
   id: number,
@@ -549,11 +551,11 @@ describe("UsageService", () => {
             turn("deleted", 1, complete),
             turn("other", 1, complete),
           ])}`;
-          const input = yield* Schema.decodeEffect(ThreadUsageInput)({
+          const input = yield* decodeThreadUsageInput({
             threadIds: ["mixed", "mixed", "empty", "zero", "deleted", "missing"],
           });
           const rows = yield* service.readThreadUsage(input);
-          assert.isTrue(Schema.is(Schema.Array(ThreadUsageTotals))(rows));
+          assert.isTrue(isThreadUsageRows(rows));
           assert.deepStrictEqual(rows, [
             {
               threadId: ThreadId.make("empty"),

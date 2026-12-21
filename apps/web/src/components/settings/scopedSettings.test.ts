@@ -301,6 +301,36 @@ describe("scoped settings writes", () => {
     expect(resolveProjectSettings(restored, projectId).settings.deliveryMode).toBe("direct");
   });
 
+  it("round-trips Slack pings without disturbing project or global settings", () => {
+    let initial = decodeSettings({
+      idleCompaction: "onReturn",
+      defaultAutoPull: true,
+      projectAutoPullOverrides: { other: false },
+      projectSettingsOverrides: {
+        [projectId]: { deliveryMode: "direct", threadTitleInstructions: "Short" },
+        [ProjectId.make("other")]: { slackCompletionPings: "aside", defaultAutoPull: false },
+      },
+    });
+    expect(resolveProjectSettings(initial, projectId).settings.slackCompletionPings).toBe("off");
+    for (const slackCompletionPings of ["connector", "aside", "off"] as const) {
+      const target = environment("Server", { settings: initial });
+      const plan = planScopedSettingsPatch(checkout, [target], { slackCompletionPings });
+      const saved = applyServerSettingsPatch(initial, plan.serverWrites[0]!.patch);
+      const restored = decodeSettingsJson(encodeSettingsJson(saved));
+      expect(restored).toEqual({
+        ...initial,
+        projectSettingsOverrides: {
+          ...initial.projectSettingsOverrides,
+          [projectId]: { ...initial.projectSettingsOverrides[projectId], slackCompletionPings },
+        },
+      });
+      expect(resolveProjectSettings(restored, projectId).settings.slackCompletionPings).toBe(
+        slackCompletionPings,
+      );
+      initial = restored;
+    }
+  });
+
   it("writes project overrides into each member's entry on its environment", () => {
     const withExisting = environment("Server", {
       settings: {

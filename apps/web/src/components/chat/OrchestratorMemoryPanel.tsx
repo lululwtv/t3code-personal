@@ -30,6 +30,7 @@ import { ScheduledRelativeLabel } from "../settings/ScheduledTasksSettings";
 import { environmentThreadDetails } from "../../state/threads";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { Input } from "../ui/input";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { memoryControl, memoryDueInput, type MemoryOperation } from "./orchestratorMemory.logic";
@@ -162,9 +163,14 @@ function MemoryRow({
         {entry.recipient && <span>{entry.recipient}</span>}
         {entry.project && <span>{entry.project}</span>}
         {entry.dueAt && (
-          <time dateTime={entry.dueAt} title={formatFullTimestamp(entry.dueAt, timestampFormat)}>
-            {gt`Due`} <ScheduledRelativeLabel value={entry.dueAt} />
-          </time>
+          <Tooltip>
+            <TooltipTrigger render={<time dateTime={entry.dueAt} />}>
+              {gt`Due`} <ScheduledRelativeLabel value={entry.dueAt} />
+            </TooltipTrigger>
+            <TooltipPopup side="top">
+              {formatFullTimestamp(entry.dueAt, timestampFormat)}
+            </TooltipPopup>
+          </Tooltip>
         )}
       </div>
       {entry.condition && <p>{entry.condition}</p>}
@@ -215,7 +221,7 @@ function Evidence({ thread, projectId, entry }: MemoryProps & { entry: Orchestra
         ? projectCommitUrl(project?.repositoryIdentity, ref)
         : null;
   return (
-    <p className="text-muted-foreground">
+    <p className="text-muted-foreground [--inline-button-text-align:start] [--inline-button-white-space:normal] [&_[data-slot=inline-button]]:max-w-full">
       {url ? (
         <a
           href={url}

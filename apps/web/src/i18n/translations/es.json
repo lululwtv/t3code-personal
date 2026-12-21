@@ -23148,5 +23148,8 @@
   "440323fb86dc88a6": "Enviar a main",
   "3cfb8bf4deb0d26b": "Entrega",
   "9b4cee1bdf41a042": "Modo de entrega",
-  "8e7ffc78736e4f68": "Los nuevos ciclos de entrega esperan la aprobación de la solicitud de cambios o envían los cambios directamente a main."
+  "8e7ffc78736e4f68": "Los nuevos ciclos de entrega esperan la aprobación de la solicitud de cambios o envían los cambios directamente a main.",
+  "21220217548034f5": "Conector de Slack",
+  "7590801fec27b8d2": "Avisos de finalización en Slack",
+  "a96a02b46d7d7c2f": "Responder en el hilo original de Slack cuando la tarea termine o necesite tu ayuda."
 }

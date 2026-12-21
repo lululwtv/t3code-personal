@@ -79,6 +79,24 @@ const Dependency = Schema.Union([
 ]);
 
 export const OwnerWorkToolkit = Toolkit.make(
+  Tool.make("notice_delivered", {
+    ...shared,
+    description: "Record verified Slack ts.",
+    parameters: Schema.Struct({ noticeId: Schema.Int, ts: Schema.String }),
+    success: Schema.Struct({ recorded: Schema.Boolean }),
+  })
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.Idempotent, true)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("notice_refused", {
+    ...shared,
+    description: "Refuse unsafe Slack delivery.",
+    parameters: Schema.Struct({ noticeId: Schema.Int, reason: Schema.String }),
+    success: Schema.Struct({ recorded: Schema.Boolean }),
+  })
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.Idempotent, true)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_work_list", {
     ...shared,
     description: "Full list. compact omits next steps.",

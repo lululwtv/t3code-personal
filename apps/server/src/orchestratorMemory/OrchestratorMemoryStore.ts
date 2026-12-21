@@ -58,6 +58,7 @@ const invalid = (message: string) => new OrchestratorMemoryError({ message });
 const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(Entry));
 const encode = Schema.encodeEffect(Schema.fromJsonString(Entry));
 const readSave = Schema.decodeUnknownEffect(OrchestratorMemorySave);
+const isMemoryError = Schema.is(OrchestratorMemoryError);
 const closed = (status: OrchestratorMemoryStatus) =>
   status !== "requested" && status !== "in_progress" && status !== "deferred";
 const nextRevision = (now: number, old?: Entry) =>
@@ -236,9 +237,7 @@ const make = Effect.gen(function* () {
     },
     sql.withTransaction,
     Effect.mapError((cause) =>
-      Schema.is(OrchestratorMemoryError)(cause)
-        ? cause
-        : new PersistenceSqlError({ operation: "writeMemory", cause }),
+      isMemoryError(cause) ? cause : new PersistenceSqlError({ operation: "writeMemory", cause }),
     ),
   );
 

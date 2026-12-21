@@ -267,7 +267,9 @@ export function ProjectSettingsPanel({
 
 function ProjectDeliverySettings() {
   const gt = useGT();
-  const { deliveryMode } = useScopedSettings();
+  const { deliveryMode, slackCompletionPings } = useScopedSettings();
+  const mixedPings = useScopedSettingsMixed(["slackCompletionPings"]);
+  const transports = { off: gt`Off`, aside: "Aside", connector: gt`Slack connector` };
   const mixed = useScopedSettingsMixed(["deliveryMode"]);
   const updateSettings = useUpdateScopedSettings();
   const labels = { pr: gt`Pull request`, direct: gt`Push to main` };
@@ -297,6 +299,36 @@ function ProjectDeliverySettings() {
             <SelectPopup align="end" alignItemWithTrigger={false}>
               <SelectItem value="pr">{labels.pr}</SelectItem>
               <SelectItem value="direct">{labels.direct}</SelectItem>
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        serverScoped
+        settingKeys={["slackCompletionPings"]}
+        title={gt`Slack completion pings`}
+        description={gt`Reply in the original Slack thread when work finishes or needs your help.`}
+        control={
+          <Select
+            value={mixedPings ? null : slackCompletionPings}
+            onValueChange={(value) => {
+              if (value === "off" || value === "aside" || value === "connector")
+                updateSettings({ slackCompletionPings: value });
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`Slack completion pings`}>
+              <SelectValue>
+                {(value: string | null) =>
+                  value === "off" || value === "aside" || value === "connector"
+                    ? transports[value]
+                    : gt({ context: "values differ across targets" })`Mixed`
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem value="off">{transports.off}</SelectItem>
+              <SelectItem value="aside">{transports.aside}</SelectItem>
+              <SelectItem value="connector">{transports.connector}</SelectItem>
             </SelectPopup>
           </Select>
         }

@@ -206,7 +206,8 @@ function ThreadTokens({ row }: { row: ThreadUsageTotals | undefined }) {
   return (
     <details className="mt-2 text-xs text-muted-foreground tabular-nums">
       <summary className="cursor-pointer hover:text-foreground">
-        {gt`Thread tokens`} <strong>{reported === null ? "—" : formatTokens(reported)}</strong>
+        {gt`Thread tokens`}{" "}
+        <strong>{reported === null ? gt`Unavailable` : formatTokens(reported)}</strong>
         {row.partialTurns > 0 && (
           <span className="block">
             {gt`Partial turns`} {row.partialTurns}
@@ -226,7 +227,7 @@ function ThreadTokens({ row }: { row: ThreadUsageTotals | undefined }) {
           <div key={label} className="flex flex-wrap justify-between gap-x-1">
             <dt>{label}</dt>
             <dd>
-              {value?.toLocaleString(locale) ?? "—"}{" "}
+              {value?.toLocaleString(locale) ?? gt`Unavailable`}{" "}
               {turns < row.completedTurns && `(${turns}/${row.completedTurns})`}
             </dd>
           </div>

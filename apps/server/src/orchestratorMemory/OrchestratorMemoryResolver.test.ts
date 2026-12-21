@@ -58,8 +58,9 @@ const setup = Effect.gen(function* () {
   return { memory, apply };
 });
 
-for (const proof of ["receipt", "response"] as const) {
-  it.effect(`resolves only an accepted ${proof} and leaves unrelated entries alone`, () =>
+it.effect.each(["receipt", "response"] as const)(
+  "resolves only an accepted %s and leaves unrelated entries alone",
+  (proof) =>
     Effect.gen(function* () {
       const { memory, apply } = yield* setup;
       const unrelated = yield* memory.captureRequest({
@@ -105,8 +106,7 @@ for (const proof of ["receipt", "response"] as const) {
         note: "delivered ".repeat(40).trim(),
       });
     }).pipe(Effect.provide(live)),
-  );
-}
+);
 
 it.effect("mirrors a block, pause and user cancellation without losing the reason", () =>
   Effect.gen(function* () {
