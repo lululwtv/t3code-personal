@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { DeliveryLoopView, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
@@ -16,11 +16,38 @@ const shared = {
 
 const ItemId = Schema.String;
 
+const LoopSummary = Schema.Struct({
+  stage: DeliveryLoopView.fields.stage,
+  round: DeliveryLoopView.fields.round,
+  headSha: DeliveryLoopView.fields.headSha,
+  requiredStep: Schema.String,
+});
+
+const LoopResult = Schema.Struct({
+  ...LoopSummary.fields,
+  fixRounds: DeliveryLoopView.fields.fixRounds,
+  maxRounds: DeliveryLoopView.fields.maxRounds,
+});
+
+const LoopEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("code_ready"), sha: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("published"), sha: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("ci"),
+    sha: Schema.String,
+    status: Schema.Literals(["passed", "failed"]),
+    url: Schema.optionalKey(Schema.String),
+  }),
+]);
+
 const itemFields = {
   id: Schema.String,
   title: Schema.String,
   status: Schema.String,
   waitsOn: Schema.NullOr(Schema.String),
+  loop: Schema.optional(
+    Schema.Union([LoopSummary, Schema.Struct({ unreadable: Schema.Literal(true) })]),
+  ),
 };
 
 const WorkItemView = Schema.Struct({ ...itemFields, nextStep: Schema.String });
@@ -51,6 +78,24 @@ export const OwnerWorkToolkit = Toolkit.make(
     success: Schema.Struct({ open: Schema.Array(Schema.Union([WorkItemView, CompactItem])) }),
   })
     .annotate(Tool.Readonly, true)
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.Idempotent, true)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("loop_start", {
+    ...shared,
+    description: "Start or read an item's delivery loop.",
+    parameters: Schema.Struct({ itemId: ItemId, maxRounds: Schema.optionalKey(Schema.Number) }),
+    success: LoopResult,
+  })
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.Idempotent, true)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("loop_report", {
+    ...shared,
+    description: "Report code, publication or CI for an exact SHA.",
+    parameters: Schema.Struct({ itemId: ItemId, event: LoopEvent }),
+    success: LoopResult,
+  })
     .annotate(Tool.Destructive, false)
     .annotate(Tool.Idempotent, true)
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),

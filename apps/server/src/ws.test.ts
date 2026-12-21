@@ -224,7 +224,7 @@ import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as EventStore from "./orchestration-v2/EventStore.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as OwnerWorkStore from "./orchestration-v2/OwnerWorkStore.ts";
-import { holdTask } from "./orchestration-v2/OwnerWork.ts";
+import { dispatchSent, holdTask } from "./orchestration-v2/OwnerWork.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
@@ -6054,7 +6054,7 @@ it.effect(
     ),
 );
 
-it.effect("roadmap lists durable work across chats for orchestration readers", () =>
+it.effect("roadmap streams changed owners to orchestration readers and skips dispatch-only commits", () =>
   Effect.gen(function* () {
     const scopes = [AuthOrchestrationReadScope];
     const sql = yield* SqlClient.SqlClient;
@@ -6131,15 +6131,25 @@ it.effect("roadmap lists durable work across chats for orchestration readers", (
         ),
       ),
     );
+    yield* sql`
+      INSERT INTO owner_work_dispatches
+        (dispatch_id, owner_thread_id, item_id, revision, kind, status)
+      VALUES ('dispatch-b', 'roadmap-thread-b', 'b', 0, 'source', 'pending')
+    `;
     const items = yield* client[WS_METHODS.roadmapList]({});
     const events = yield* client[WS_METHODS.roadmapSubscribe]({}).pipe(
       Stream.take(2),
       Stream.tap((event) =>
-        event.type === "snapshot"
-          ? store.apply("roadmap-thread-a", (state) =>
-              holdTask(state, { actor: { kind: "user" }, itemId: "a", action: "pause" }),
-            )
-          : Effect.void,
+        Effect.gen(function* () {
+          if (event.type !== "snapshot") return;
+          const sent = yield* store.apply("roadmap-thread-b", (state) =>
+            dispatchSent(state, "dispatch-b"),
+          );
+          assert.ok(sent.ok && !sent.duplicate);
+          yield* store.apply("roadmap-thread-a", (state) =>
+            holdTask(state, { actor: { kind: "user" }, itemId: "a", action: "pause" }),
+          );
+        }),
       ),
       Stream.runCollect,
     );

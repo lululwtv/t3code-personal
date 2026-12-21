@@ -1,4 +1,11 @@
-import type { EnvironmentId, RoadmapItem } from "@t3tools/contracts";
+import type { DeliveryLoopView, EnvironmentId, RoadmapItem } from "@t3tools/contracts";
+
+export const deliverySteps = ["coding", "publishing", "ci", "done"] as const;
+
+export function deliveryProgress(stage: DeliveryLoopView["stage"]) {
+  const current = stage === "reviewing" ? "publishing" : stage === "fixing" ? "coding" : stage;
+  return { current, index: deliverySteps.findIndex((step) => step === current) };
+}
 
 const columnByStatus = {
   ready: 0,
