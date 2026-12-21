@@ -99,6 +99,7 @@ function metadataFromTranscript(transcript: ProviderReplayTranscript): {
 export function layer(input: {
   readonly transcript: CodexReplay.CodexAppServerReplayTranscript;
   readonly driver?: CodexReplay.CodexAppServerReplayDriver;
+  readonly autoInvokedSkills?: ReadonlyArray<string>;
 }) {
   const layerReplay =
     input.driver === undefined
@@ -128,13 +129,16 @@ export function layer(input: {
     makeReplayServerConfig(input.transcript.scenario).pipe(Effect.orDie),
   ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
   const layerRegistry = ProviderAdapterRegistry.layerFromAdaptersEffect(
-    CodexAdapterV2.createCodexAdapterV2({
-      instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
-      displayName: undefined,
-      environment: [],
-      enabled: true,
-      config: DEFAULT_CODEX_SETTINGS,
-    }).pipe(Effect.map((adapter) => [adapter])),
+    CodexAdapterV2.createCodexAdapterV2(
+      {
+        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        displayName: undefined,
+        environment: [],
+        enabled: true,
+        config: DEFAULT_CODEX_SETTINGS,
+      },
+      input.autoInvokedSkills === undefined ? {} : { autoInvokedSkills: input.autoInvokedSkills },
+    ).pipe(Effect.map((adapter) => [adapter])),
   ).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -189,7 +193,8 @@ export const CodexOrchestratorReplayHarness: OrchestratorV2ProviderReplayHarness
                   Effect.promise((signal) => replayGate.beforeEmit(entry.label, signal)),
               },
         );
-        return yield* Layer.build(layer({ transcript, driver }));
+        // Recorded orchestrator transcripts predate owner skill loading; an unrecorded skills/list ends the replay.
+        return yield* Layer.build(layer({ transcript, driver, autoInvokedSkills: [] }));
       }),
     );
   },
