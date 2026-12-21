@@ -7,6 +7,7 @@ import {
   type RoadmapItem,
   type EnvironmentId,
   type ThreadId,
+  type ThreadUsageInput,
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationGetTurnDiffResult,
   type OrchestrationV2GetTurnItemInput,
@@ -124,6 +125,15 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
               return [next, [next]] as const;
             },
           ),
+        ),
+    }),
+    roadmapUsage: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:roadmap-usage",
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+      execute: (batches: readonly ThreadUsageInput[]) =>
+        Effect.forEach(batches, (input) => request(WS_METHODS.serverGetThreadUsage, input)).pipe(
+          Effect.map((rows) => rows.flat()),
         ),
     }),
     threadTitles: createEnvironmentRpcQueryAtomFamily(runtime, {

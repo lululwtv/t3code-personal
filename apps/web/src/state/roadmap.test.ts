@@ -1,7 +1,14 @@
 import { applyRoadmapEvent } from "@t3tools/client-runtime/state/orchestration";
 import { EnvironmentId, ProjectId, ThreadId, type RoadmapItem } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
-import { deliveryProgress, groupRoadmap, roadmapOutcome, roadmapOwnerLink } from "./roadmap";
+import {
+  deliveryProgress,
+  groupRoadmap,
+  roadmapOutcome,
+  roadmapOwnerLink,
+  roadmapOwners,
+  threadTokenSummary,
+} from "./roadmap";
 
 it("groups by project identity and maps every durable status to a column", () => {
   const project = { id: ProjectId.make("one"), title: "Project" };
@@ -48,6 +55,38 @@ it("groups by project identity and maps every durable status to a column", () =>
     "superseded",
   ]);
   expect(groupRoadmap([])).toEqual([]);
+  const otherOwners = Array.from({ length: 100 }, (_, i) => ({
+    ...first,
+    id: String(i),
+    threadId: ThreadId.make(String(i)),
+    ownerArchived: true,
+  }));
+  const owners = roadmapOwners(
+    groupRoadmap([...items.toReversed(), ...otherOwners, { ...first, threadId: null }]),
+  );
+  expect(owners.firstItem.get(first.threadId!)).toBe("ready");
+  expect(owners.batches.map((batch) => batch.threadIds.length)).toEqual([100, 1]);
+  expect(roadmapOwners([]).batches).toEqual([]);
+});
+
+it("counts only reported input and output once, keeping partial, missing and zero distinct", () => {
+  const row = {
+    threadId: ThreadId.make("mixed"),
+    completedTurns: 4,
+    completeTurns: 1,
+    partialTurns: 1,
+    inputTokens: 100,
+    inputTurns: 1,
+    cachedInputTokens: 60,
+    cachedInputTurns: 1,
+    outputTokens: 34,
+    outputTurns: 2,
+  };
+  expect(threadTokenSummary(row)).toEqual({ reported: 134, missing: 2 });
+  const partial = { ...row, completeTurns: 0, inputTokens: null, inputTurns: 0 };
+  expect(threadTokenSummary(partial).reported).toBe(34);
+  expect(threadTokenSummary({ ...partial, outputTokens: 0 }).reported).toBe(0);
+  expect(threadTokenSummary({ ...partial, outputTokens: null }).reported).toBeNull();
 });
 
 it("replaces one owner's rows in place, removes them on empty upsert and resets on reconnect", () => {
