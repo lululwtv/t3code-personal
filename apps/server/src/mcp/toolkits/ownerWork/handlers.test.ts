@@ -137,6 +137,7 @@ const makeFixture = Effect.gen(function* () {
     finalAnswer: string;
     /** Finished runs and the message that started each, as projections report them. */
     origins: Map<string, string>;
+    runStatuses: Map<string, string>;
     /** Delegate tasks on the owner, as projections report them. */
     subagents: Array<{ readonly id: string; readonly status: string }>;
     /** The stop request recorded on a thread's latest run, by thread. */
@@ -147,6 +148,7 @@ const makeFixture = Effect.gen(function* () {
     message: null,
     override: null,
     origins: new Map(),
+    runStatuses: new Map(),
     toolOutputs: ["check passed: CI green at abc"],
     finalAnswer: "",
   };
@@ -266,7 +268,7 @@ const makeFixture = Effect.gen(function* () {
             ? ({
                 id: runId,
                 threadId: OWNER,
-                status: "completed",
+                status: live.runStatuses.get(runId) ?? "completed",
                 rootNodeId: "node:root",
                 userMessageId: live.message,
               } as never)
@@ -2036,12 +2038,15 @@ describe("owner work through MCP ingress and dispatch", () => {
     withTempDb((dbPath) =>
       Effect.gen(function* () {
         const fixture = yield* makeFixture;
-        const runEnded = (runId: string, status = "completed") =>
-          PubSub.publish(fixture.events, {
+        fixture.live.runStatuses.set("run:message:a", "running");
+        const runEnded = (runId: string, status = "completed") => {
+          fixture.live.runStatuses.set(runId, status);
+          return fixture.publishAndDrain({
             type: "run.updated",
             threadId: OWNER,
             payload: { id: runId, threadId: OWNER, status },
           } as unknown as OrchestrationV2DomainEvent);
+        };
         yield* Effect.gen(function* () {
           yield* send("a", "Audit the release notes");
           yield* send("b", "Task B");
@@ -2082,11 +2087,11 @@ describe("owner work through MCP ingress and dispatch", () => {
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
           // The claiming run is interrupted: dropped, and A continues rather than completing.
           yield* runEnded("run:message:a", "interrupted");
-          yield* settle;
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "active");
           assert.isFalse(fixture.accepted.includes("command:b"));
           assert.deepStrictEqual(ownerDispatches(fixture), []);
           fixture.live.message = "message:later";
+          fixture.live.runStatuses.set("run:message:later", "running");
           structured(
             yield* call(OWNER, "task_completed", {
               itemId: item("a"),
@@ -2097,7 +2102,6 @@ describe("owner work through MCP ingress and dispatch", () => {
           // A completed run closes the accepted claim even when its answer omits the evidence.
           fixture.live.finalAnswer = "Diagnosis closed.";
           yield* runEnded("run:message:later");
-          yield* settle;
           assert.strictEqual(yield* statusOf(OWNER, item("a")), "completed");
           assert.strictEqual(yield* statusOf(OWNER, item("b")), "active");
           assert.strictEqual(fixture.accepted.filter((id) => id === "command:b").length, 1);
