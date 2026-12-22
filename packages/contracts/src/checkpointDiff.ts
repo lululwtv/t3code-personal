@@ -39,6 +39,22 @@ export const ThreadTurnDiff = TurnCountRange.mapFields(
     /** The thread folder's own patch; empty when that folder is not a Git repository. */
     diff: Schema.String,
     /** Tracked repositories that changed in the range. Absent when the thread has none. */
+    changes: Schema.optionalKey(
+      Schema.Struct({
+        files: Schema.Array(
+          Schema.Struct({
+            path: Schema.String,
+            previousPath: Schema.optionalKey(Schema.String),
+            additions: NonNegativeInt,
+            deletions: NonNegativeInt,
+            binary: Schema.optionalKey(Schema.Boolean),
+          }),
+        ),
+        filesTruncated: Schema.Boolean,
+        diffTruncated: Schema.Boolean,
+        source: Schema.Literals(["workspace", "checkpoint", "unavailable"]),
+      }),
+    ),
     repositories: Schema.optionalKey(Schema.Array(ThreadTurnRepositoryDiff)),
   }),
   { unsafePreserveChecks: true },
@@ -57,6 +73,7 @@ export const OrchestrationGetTurnDiffResult = ThreadTurnDiff;
 export type OrchestrationGetTurnDiffResult = typeof OrchestrationGetTurnDiffResult.Type;
 
 export const OrchestrationGetFullThreadDiffInput = Schema.Struct({
+  changes: Schema.optionalKey(Schema.Struct({ path: Schema.optionalKey(Schema.String) })),
   threadId: ThreadId,
   toTurnCount: NonNegativeInt,
   ignoreWhitespace: Schema.optionalKey(Schema.Boolean),

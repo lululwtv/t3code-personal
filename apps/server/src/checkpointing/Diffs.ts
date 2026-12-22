@@ -1,6 +1,7 @@
 export interface TurnDiffFileSummary {
   readonly path: string;
   readonly previousPath?: string;
+  readonly binary?: boolean;
   readonly additions: number;
   readonly deletions: number;
 }
@@ -26,6 +27,7 @@ export function parseTurnDiffFilesFromNumstat(numstat: string): ReadonlyArray<Tu
     files.push({
       path,
       ...(previousPath === undefined ? {} : { previousPath }),
+      ...(counts[1] === "-" ? { binary: true } : {}),
       additions: counts[1] === "-" ? 0 : Number(counts[1]),
       deletions: counts[2] === "-" ? 0 : Number(counts[2]),
     });

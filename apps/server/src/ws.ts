@@ -153,6 +153,7 @@ import {
 } from "effect/http";
 import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
+import { readLiveChanges } from "./checkpointing/LiveChanges.ts";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ServerConfig from "./config.ts";
@@ -2788,16 +2789,23 @@ export const layerWsRpc = (
                 }),
             ),
           ),
-        [ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff]: (input) =>
-          checkpointDiffQuery.getFullThreadDiff(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new OrchestrationGetFullThreadDiffError({
-                  message: "Failed to load full thread diff",
-                  cause,
-                }),
-            ),
+        [ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff]: Effect.fn("ws.getFullThreadDiff")(
+          function* (input) {
+            if (input.changes === undefined)
+              return yield* checkpointDiffQuery.getFullThreadDiff(input);
+            const { thread } = yield* threadManagement.getThreadRecords(input.threadId, []);
+            const project = yield* projectService.getById(thread.projectId);
+            const context = yield* threadManagement.getCheckpointContext(input.threadId);
+            return yield* readLiveChanges(input, context, Option.getOrNull(project)?.workspaceRoot);
+          },
+          Effect.mapError(
+            (cause) =>
+              new OrchestrationGetFullThreadDiffError({
+                message: "Failed to load full thread diff",
+                cause,
+              }),
           ),
+        ),
         [ORCHESTRATION_V2_WS_METHODS.searchThread]: (input) =>
           resolveSearchThreadInput(input).pipe(
             Effect.flatMap((resolved) => threadManagement.searchThread(resolved)),
