@@ -957,7 +957,12 @@ describe("delivery loops through owner MCP tools", () => {
           const base = commit();
           git("push", "-q", "origin", "main");
           const first = commit();
-          const absent = commit();
+          const absent = "f".repeat(40);
+          const middle = commit();
+          const unrelated = "d".repeat(40);
+          const transient = "e".repeat(40);
+          let attempts = 0;
+          let merge = "";
           let status: "failed" | "passed" | "none" | "pending" = "failed";
           const fixture = yield* makeFixture;
           const run = (restart: boolean) =>
@@ -988,10 +993,21 @@ describe("delivery loops through owner MCP tools", () => {
               if (!restart) {
                 yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES(${project},'fixture',${cwd},'[]','now','now')`;
                 yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json) VALUES(${OWNER},${project},'fixture','replay','default','default','now','now','{}')`;
-                for (const id of ["absent", "fix", "none", "restart", "old", "ambiguous"]) {
+                for (const id of [
+                  "absent",
+                  "fix",
+                  "none",
+                  "restart",
+                  "old",
+                  "ambiguous",
+                  "forward",
+                  "reverse",
+                  "pr",
+                  "retry",
+                ]) {
                   yield* store.delegate(OWNER, id, [], {
                     title: id,
-                    event: { type: "start", deliveryMode: "direct" },
+                    event: { type: "start", deliveryMode: id === "pr" ? "pr" : "direct" },
                   });
                 }
                 git("push", "-q", "origin", first + ":main");
@@ -1014,7 +1030,23 @@ describe("delivery loops through owner MCP tools", () => {
                 });
                 assert.deepEqual(stale, { ok: false, reason: "stale_sha" });
                 status = "none";
-                yield* submit("ambiguous", first + " " + fix);
+                yield* submit("ambiguous", first + " " + unrelated + " " + fix);
+                merge = fix;
+                for (const [id, commits] of [
+                  ["forward", [first, middle, fix]],
+                  ["reverse", [fix, first, middle]],
+                  ["pr", [middle, first]],
+                ] as const) {
+                  yield* submit(id, commits.join(" "));
+                  yield* wait(id, "none");
+                  assert.equal(
+                    (yield* store.listRoadmap()).find((r) => r.id === id)?.loop?.publishedSha,
+                    fix,
+                  );
+                }
+                yield* submit("retry", transient);
+                yield* wait("retry", "none");
+                assert.equal(attempts, 2);
                 yield* submit(
                   "none",
                   JSON.stringify({
@@ -1052,12 +1084,28 @@ describe("delivery loops through owner MCP tools", () => {
               assert.deepEqual(fixture.turns, []);
             }).pipe(
               Effect.provide(serverLayer(fixture, dbPath, "runtime")),
-              Effect.provideService(DeliveryProbe, async (root, sha, mode) => {
+              Effect.provideService(DeliveryProbe, async (root, sha, mode, _signal, ancestor) => {
                 assert.equal(root, cwd);
                 if (mode === "ci") return { status, url: "https://example.org/check" };
-                return sha !== absent && git("rev-list", "origin/main").split("\n").includes(sha)
-                  ? { published: sha, prUrl: undefined }
-                  : null;
+                if (sha === transient && ++attempts === 1) throw new Error("rate limited");
+                if (mode === "pr")
+                  return { published: merge, prUrl: "https://example.org/pull/1", distance: 3 };
+                if (mode === "ancestry" && (ancestor === unrelated || sha === unrelated))
+                  return null;
+                if (sha === unrelated || sha === transient)
+                  return { published: sha, prUrl: undefined, distance: 2 };
+                if (
+                  !git("rev-list", "origin/main").split("\n").includes(sha) ||
+                  !git("rev-list", sha)
+                    .split("\n")
+                    .includes(ancestor ?? "")
+                )
+                  return null;
+                return {
+                  published: sha,
+                  prUrl: undefined,
+                  distance: Number(git("rev-list", "--count", base + ".." + sha)),
+                };
               }),
             );
           yield* run(false);
