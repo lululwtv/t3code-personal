@@ -1,5 +1,4 @@
 {
-  "ab2ab7c5381acf0a": "Rédaction de messages",
   "58340a699c9ec941": "Discussion annexe",
   "ee478f4526b4ca8f": "Fil",
   "e059497cb4d3306a": ["Fil sur ", ["machine"]],
@@ -9859,8 +9858,7 @@
   "4fd6d53b7ccd6f3b": "L’état des tâches est indisponible pendant la reconnexion de cet environnement.",
   "f11f4ec1dc8b3d24": "La zone de saisie de la discussion principale n’est pas encore prête. Réessayez une fois son chargement terminé.",
   "28e6754afc52c7a9": "Toutes les tâches des projets",
-  "8dab85e829063e6c": "Tâches du projet",
-  "cb6d2ebfbccccc7f": "Tâches terminées parmi celles affichées",
+  "22f257d19888e1d5": "En ce moment",
   "7b10783ef58f7615": "Discussions principales des projets",
   "20084d84add46148": "Ouvrir la discussion principale",
   "2fb953a046335bec": [
@@ -9873,46 +9871,16 @@
   ],
   "adae883fd7189da7": "Chargement des tâches…",
   "132837b63c1b751d": "Aucune discussion principale n’est associée à ce périmètre. Configurez un coordinateur pour voir les tâches correspondantes.",
-  "6b5c1f386c926c49": [
+  "80dfb3287e18cb1f": "Aucune tâche en cours",
+  "43c5fbd02c6f330a": "Afficher moins",
+  "472dded78d0487ee": [
+    "Tout afficher (",
     {
       "i": 1,
       "v": "v"
     },
-    " tâches terminées sur les ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " affichées"
+    ")"
   ],
-  "e8f3f1d84adb655b": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " sur ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " terminées"
-  ],
-  "e307525d5e25c255": "Certaines données des discussions principales sont encore en cours de chargement ou sont indisponibles. Les totaux tiennent compte des données de tâches chargées et des discussions secondaires visibles à tous les niveaux.",
-  "19bd2a689d957956": [
-    "Fiches de discussion principale chargées : ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ". Encore manquantes : ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
-  "46ab5553e7c99602": "Aucune donnée sur les tâches n’est encore disponible.",
-  "64de67ce9c7e3d3f": "Aucune tâche pour le moment. Lancez un travail de programmation ou demandez une revue de code depuis la discussion principale.",
   "93aa7ad85b3ff71a": "Rédiger une demande de programmation",
   "0151d735ee3a010c": "Rédiger une demande de revue de code",
   "aef6b046f292d8fd": "La création de tâches est indisponible sur ce serveur. Utilisez la discussion principale.",
@@ -10682,7 +10650,6 @@
   "0e88ab9f5175886c": [["item"], " déposé sur ", ["target"], "."],
   "01c4c228140e4c4d": ["Déplacer ", ["name"]],
   "3ed9c97f8d57c3ee": "Détails du fil",
-  "43c5fbd02c6f330a": "Afficher moins",
   "28d123ab4d64cf98": [
     "Afficher ",
     {
@@ -18143,6 +18110,7 @@
   "170ddc7a38753052": "Programmation et tests",
   "bb09c0d4b4b87d51": "Revue de code",
   "72a1f66eaec0455c": "Traçage et investigation",
+  "ab2ab7c5381acf0a": "Rédaction de messages",
   "8ee7d7ae0ae8d019": "Utilisé pour les nouveaux fils quand le fournisseur du modèle par défaut a épuisé son utilisation.",
   "63e5ae80405f2664": "Réinitialiser le modèle de secours à la valeur par défaut",
   "c190142bc3ddfe92": "Modèle de secours",

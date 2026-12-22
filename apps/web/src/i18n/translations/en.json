@@ -1,5 +1,4 @@
 {
-  "ab2ab7c5381acf0a": "Message writing",
   "58340a699c9ec941": "Side chat",
   "ee478f4526b4ca8f": "Thread",
   "e059497cb4d3306a": ["Thread on ", ["machine"]],
@@ -9654,8 +9653,7 @@
   "4fd6d53b7ccd6f3b": "Task status is unavailable while this environment reconnects.",
   "f11f4ec1dc8b3d24": "The main chat composer is not ready. Try again when it has loaded.",
   "28e6754afc52c7a9": "All project tasks",
-  "8dab85e829063e6c": "Project tasks",
-  "cb6d2ebfbccccc7f": "Completed shown tasks",
+  "22f257d19888e1d5": "Now",
   "7b10783ef58f7615": "Project main chats",
   "20084d84add46148": "Open main chat",
   "2fb953a046335bec": [
@@ -9668,47 +9666,16 @@
   ],
   "adae883fd7189da7": "Loading tasks…",
   "132837b63c1b751d": "No main chat is bound to this scope. Configure a coordinator to see its tasks.",
-  "6b5c1f386c926c49": [
+  "80dfb3287e18cb1f": "Nothing running",
+  "43c5fbd02c6f330a": "Show less",
+  "472dded78d0487ee": [
+    "Show all (",
     {
       "i": 1,
       "v": "v"
     },
-    " of ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " shown tasks complete"
+    ")"
   ],
-  "e8f3f1d84adb655b": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " of ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " complete"
-  ],
-  "e307525d5e25c255": "Some main-chat records are still loading or unavailable. Counts include loaded task records and visible descendant chats.",
-  "19bd2a689d957956": [
-    "Main chat records loaded: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ". Still missing:",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
-  "46ab5553e7c99602": "No task records are available yet.",
-  "64de67ce9c7e3d3f": "No tasks yet. Start coding or request a review from the main chat.",
   "93aa7ad85b3ff71a": "Draft coding request",
   "0151d735ee3a010c": "Draft review request",
   "aef6b046f292d8fd": "Task creation is not available on this server. Use the main chat.",
@@ -10469,7 +10436,6 @@
   "0e88ab9f5175886c": ["Dropped ", ["item"], " at ", ["target"], "."],
   "01c4c228140e4c4d": ["Move ", ["name"]],
   "3ed9c97f8d57c3ee": "Thread details",
-  "43c5fbd02c6f330a": "Show less",
   "28d123ab4d64cf98": [
     "Show ",
     {
@@ -17864,6 +17830,7 @@
   "170ddc7a38753052": "Coding and tests",
   "bb09c0d4b4b87d51": "Code review",
   "72a1f66eaec0455c": "Tracing and investigation",
+  "ab2ab7c5381acf0a": "Message writing",
   "8ee7d7ae0ae8d019": "Used for new threads when the default model's provider is out of usage.",
   "63e5ae80405f2664": "Reset fallback model to default",
   "c190142bc3ddfe92": "Fallback model",

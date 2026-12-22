@@ -1,5 +1,4 @@
 {
-  "ab2ab7c5381acf0a": "Redacción de mensajes",
   "58340a699c9ec941": "Chat lateral",
   "ee478f4526b4ca8f": "Hilo",
   "e059497cb4d3306a": ["Hilo en ", ["machine"]],
@@ -9797,8 +9796,7 @@
   "4fd6d53b7ccd6f3b": "El estado de las tareas no está disponible mientras se restablece la conexión con este entorno.",
   "f11f4ec1dc8b3d24": "El campo de mensaje del chat principal aún no está listo. Vuelve a intentarlo cuando termine de cargarse.",
   "28e6754afc52c7a9": "Todas las tareas de los proyectos",
-  "8dab85e829063e6c": "Tareas del proyecto",
-  "cb6d2ebfbccccc7f": "Tareas completadas entre las mostradas",
+  "22f257d19888e1d5": "Ahora",
   "7b10783ef58f7615": "Chats principales de los proyectos",
   "20084d84add46148": "Abrir el chat principal",
   "2fb953a046335bec": [
@@ -9811,46 +9809,16 @@
   ],
   "adae883fd7189da7": "Cargando tareas…",
   "132837b63c1b751d": "No hay ningún chat principal vinculado a este ámbito. Configura un coordinador para ver las tareas correspondientes.",
-  "6b5c1f386c926c49": [
+  "80dfb3287e18cb1f": "Nada en ejecución",
+  "43c5fbd02c6f330a": "Mostrar menos",
+  "472dded78d0487ee": [
+    "Mostrar todo (",
     {
       "i": 1,
       "v": "v"
     },
-    " de las ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " tareas mostradas están completadas"
+    ")"
   ],
-  "e8f3f1d84adb655b": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " de ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " completadas"
-  ],
-  "e307525d5e25c255": "Algunos registros de los chats principales aún se están cargando o no están disponibles. Los totales incluyen los registros de tareas cargados y los chats secundarios visibles de todos los niveles.",
-  "19bd2a689d957956": [
-    "Registros de chats principales cargados: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ". Pendientes: ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
-  "46ab5553e7c99602": "Aún no hay registros de tareas disponibles.",
-  "64de67ce9c7e3d3f": "Aún no hay tareas. Empieza a programar o solicita una revisión desde el chat principal.",
   "93aa7ad85b3ff71a": "Redactar una solicitud de programación",
   "0151d735ee3a010c": "Redactar una solicitud de revisión",
   "aef6b046f292d8fd": "No se pueden crear tareas en este servidor. Usa el chat principal.",
@@ -10613,7 +10581,6 @@
   "0e88ab9f5175886c": [["item"], " se soltó en ", ["target"], "."],
   "01c4c228140e4c4d": ["Mover ", ["name"]],
   "3ed9c97f8d57c3ee": "Detalles del hilo",
-  "43c5fbd02c6f330a": "Mostrar menos",
   "28d123ab4d64cf98": [
     "Mostrar ",
     {
@@ -18061,6 +18028,7 @@
   "170ddc7a38753052": "Programación y pruebas",
   "bb09c0d4b4b87d51": "Revisión de código",
   "72a1f66eaec0455c": "Rastreo e investigación",
+  "ab2ab7c5381acf0a": "Redacción de mensajes",
   "8ee7d7ae0ae8d019": "Se usa para los nuevos hilos cuando el proveedor del modelo predeterminado se queda sin uso.",
   "63e5ae80405f2664": "Restablecer el modelo alternativo al valor predeterminado",
   "c190142bc3ddfe92": "Modelo de respaldo",

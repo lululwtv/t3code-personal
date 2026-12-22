@@ -1,5 +1,4 @@
 {
-  "ab2ab7c5381acf0a": "Nachrichten verfassen",
   "58340a699c9ec941": "Nebenchat",
   "ee478f4526b4ca8f": "Thread",
   "e059497cb4d3306a": ["Thread auf ", ["machine"]],
@@ -9892,8 +9891,7 @@
   "4fd6d53b7ccd6f3b": "Der Aufgabenstatus ist nicht verfügbar, während die Verbindung zu dieser Umgebung wiederhergestellt wird.",
   "f11f4ec1dc8b3d24": "Das Eingabefeld im Hauptchat ist noch nicht bereit. Versuche es erneut, sobald es geladen ist.",
   "28e6754afc52c7a9": "Alle Projektaufgaben",
-  "8dab85e829063e6c": "Projektaufgaben",
-  "cb6d2ebfbccccc7f": "Abgeschlossene Aufgaben in dieser Ansicht",
+  "22f257d19888e1d5": "Jetzt",
   "7b10783ef58f7615": "Hauptchats der Projekte",
   "20084d84add46148": "Hauptchat öffnen",
   "2fb953a046335bec": [
@@ -9906,46 +9904,16 @@
   ],
   "adae883fd7189da7": "Aufgaben werden geladen…",
   "132837b63c1b751d": "Diesem Bereich ist kein Hauptchat zugeordnet. Richte einen Koordinator ein, um die zugehörigen Aufgaben zu sehen.",
-  "6b5c1f386c926c49": [
+  "80dfb3287e18cb1f": "Keine laufenden Aufgaben",
+  "43c5fbd02c6f330a": "Weniger anzeigen",
+  "472dded78d0487ee": [
+    "Alle anzeigen (",
     {
       "i": 1,
       "v": "v"
     },
-    " von ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " angezeigten Aufgaben abgeschlossen"
+    ")"
   ],
-  "e8f3f1d84adb655b": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " von ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " abgeschlossen"
-  ],
-  "e307525d5e25c255": "Einige Hauptchat-Einträge werden noch geladen oder sind nicht verfügbar. Die Zahlen berücksichtigen geladene Aufgabendaten und sichtbare untergeordnete Chats.",
-  "19bd2a689d957956": [
-    "Geladene Hauptchat-Einträge: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ". Noch ausstehend: ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
-  "46ab5553e7c99602": "Es sind noch keine Aufgabendaten verfügbar.",
-  "64de67ce9c7e3d3f": "Noch keine Aufgaben. Starte die Programmierung im Hauptchat oder fordere dort ein Review an.",
   "93aa7ad85b3ff71a": "Programmierauftrag entwerfen",
   "0151d735ee3a010c": "Review-Anfrage entwerfen",
   "aef6b046f292d8fd": "Auf diesem Server können keine Aufgaben erstellt werden. Verwende den Hauptchat.",
@@ -10725,7 +10693,6 @@
   "0e88ab9f5175886c": [["item"], " bei ", ["target"], " abgelegt."],
   "01c4c228140e4c4d": [["name"], " verschieben"],
   "3ed9c97f8d57c3ee": "Thread-Details",
-  "43c5fbd02c6f330a": "Weniger anzeigen",
   "28d123ab4d64cf98": [
     {
       "i": 1,
@@ -18145,6 +18112,7 @@
   "170ddc7a38753052": "Programmierung und Tests",
   "bb09c0d4b4b87d51": "Codeüberprüfung",
   "72a1f66eaec0455c": "Ablaufverfolgung und Untersuchung",
+  "ab2ab7c5381acf0a": "Nachrichten verfassen",
   "8ee7d7ae0ae8d019": "Wird für neue Threads verwendet, wenn das Nutzungskontingent des Anbieters des Standardmodells aufgebraucht ist.",
   "63e5ae80405f2664": "Ausweichmodell auf Standard zurücksetzen",
   "c190142bc3ddfe92": "Ausweichmodell",

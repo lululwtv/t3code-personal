@@ -20,14 +20,14 @@ const common = {
   tasks: [],
 };
 
-it("shows empty progress and drafts an explicitly scoped review request", async () => {
+it("shows empty state and drafts an explicitly scoped review request", async () => {
   const createChild = vi.fn();
   const openThread = vi.fn();
   await using screen = await render(
     <CoordinatorTasksPanel {...common} partial actions={{ openThread, createChild }} />,
   );
-  await expect.element(screen.getByText("0 of 0 shown tasks complete")).toBeVisible();
-  await expect.element(screen.getByRole("progressbar")).toHaveAttribute("value", "0");
+  await expect.element(screen.getByText("Nothing running")).toBeVisible();
+  await expect.element(screen.getByRole("progressbar")).not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Draft review request" }).click();
   expect(createChild).toHaveBeenCalledWith({ environmentId, parentThreadId: main, role: "review" });
   await screen.getByRole("button", { name: "Project", exact: true }).click();
@@ -48,7 +48,7 @@ it("distinguishes loading, missing bindings, and server errors", async () => {
   await expect.element(screen.getByRole("alert")).toHaveTextContent("Disconnected");
 });
 
-it("counts only completed tasks and preserves idle state and child navigation", async () => {
+it("hides inactive tasks and preserves idle state and child navigation", async () => {
   const openThread = vi.fn();
   const child = ThreadId.make("child");
   await using screen = await render(
@@ -61,9 +61,12 @@ it("counts only completed tasks and preserves idle state and child navigation", 
       actions={{ openThread }}
     />,
   );
-  await expect.element(screen.getByText("1 of 2 complete")).toBeVisible();
+  await expect.element(screen.getByText("Nothing running")).toBeVisible();
+  await screen.getByRole("button", { name: "Show all (2)" }).click();
   await expect.element(screen.getByText("idle", { exact: true })).toBeVisible();
   await screen.getByRole("button", { name: "Idle task" }).click();
   expect(openThread).toHaveBeenCalledWith(environmentId, child);
+  await screen.getByRole("button", { name: "Show less" }).click();
+  await expect.element(screen.getByText("Idle task")).not.toBeInTheDocument();
   await expect.element(screen.getByRole("button", { name: "Draft coding request" })).toBeDisabled();
 });

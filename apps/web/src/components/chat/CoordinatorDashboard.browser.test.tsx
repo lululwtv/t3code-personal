@@ -124,10 +124,10 @@ it("updates bound global and project dashboards, isolates environments and prese
   navigate.mockClear();
   setPrompt.mockClear();
   await using screen = await render(dashboard("global"));
-  await expect.element(screen.getByText("0 of 1 complete")).toBeVisible();
+  await expect.element(screen.getByText("Nothing running")).toBeVisible();
   await expect
     .element(screen.getByText(/Main chat records loaded: 2. Still missing: 0/))
-    .toBeVisible();
+    .not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Draft coding request" }).click();
   await screen.getByRole("button", { name: "Draft coding request" }).click();
   expect(setPrompt).toHaveBeenCalledTimes(1);
@@ -135,25 +135,22 @@ it("updates bound global and project dashboards, isolates environments and prese
   expect(state.prompt).toContain("Existing draft");
   expect(state.prompt).toContain('role "implementation"');
   await screen.rerender(dashboard("main"));
-  await expect.element(screen.getByRole("region", { name: "Project tasks" })).toBeVisible();
-  await expect.element(screen.getByText(/Still missing: 0/)).toBeVisible();
+  await expect.element(screen.getByRole("region", { name: "Now" })).toBeVisible();
+  await expect.element(screen.getByText(/Still missing: 0/)).not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Draft review request" }).click();
   expect(setPrompt.mock.calls.at(-1)?.[0]).toEqual({ environmentId: env, threadId: "main" });
   expect(state.prompt).toContain('role "review"');
   await screen.rerender(dashboard("unbound"));
-  await expect
-    .element(screen.getByRole("region", { name: "Project tasks" }))
-    .not.toBeInTheDocument();
+  await expect.element(screen.getByRole("region", { name: "Now" })).not.toBeInTheDocument();
   await screen.rerender(dashboard("main", EnvironmentId.make("other")));
+  await screen.getByRole("button", { name: "Show all (1)" }).click();
   await expect.element(screen.getByRole("button", { name: "elsewhere" })).toBeVisible();
   await expect
     .element(screen.getByRole("button", { name: "project-task" }))
     .not.toBeInTheDocument();
   state.settings = { globalMainThreadId: "global", projectMainThreadIds: { project: "new-main" } };
   await screen.rerender(dashboard("main"));
-  await expect
-    .element(screen.getByRole("region", { name: "Project tasks" }))
-    .not.toBeInTheDocument();
+  await expect.element(screen.getByRole("region", { name: "Now" })).not.toBeInTheDocument();
   state.settings = { globalMainThreadId: "global", projectMainThreadIds: { project: "main" } };
   state.prompt = null;
   await screen.rerender(dashboard("main"));
@@ -201,7 +198,7 @@ it("opens linked remote children and follows updated task records", async () => 
     { ...state.subagents[0]!, status: "completed", updatedAt: DateTime.makeUnsafe(2) },
   ];
   await screen.rerender(dashboard("main"));
-  await expect.element(screen.getByText("1 of 1 complete")).toBeVisible();
+  await expect.element(screen.getByText("Nothing running")).toBeVisible();
   state.live = "synchronizing";
   await screen.rerender(dashboard("main"));
   await expect

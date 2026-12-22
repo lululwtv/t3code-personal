@@ -102,9 +102,12 @@ export function coordinatorTasks(input: {
       title: thread.title,
       threadId: thread.id,
       // A finished run does not complete the chat's task.
-      status:
-        thread.activityRunStatus ??
-        (thread.status === "completed" || thread.status === "rolled_back" ? "idle" : thread.status),
+      status: thread.pendingRuntimeRequest
+        ? "waiting"
+        : (thread.activityRunStatus ??
+          (thread.status === "completed" || thread.status === "rolled_back"
+            ? "idle"
+            : thread.status)),
     });
   }
   // Older delegate results must not overwrite a newer run of the same child.
@@ -158,12 +161,22 @@ export function coordinatorTasks(input: {
       threadId: agent.childThreadId,
       parentThreadId: agent.threadId,
       ...(agent.remoteChild ? { remoteChild: agent.remoteChild } : {}),
-      status: activeRemoteStatus
-        ? activeRemoteStatus
-        : existing &&
-            ["preparing", "queued", "starting", "running", "waiting"].includes(existing.status)
-          ? existing.status
-          : agent.status,
+      status: remote?.source.pendingRuntimeRequest
+        ? "waiting"
+        : activeRemoteStatus
+          ? activeRemoteStatus
+          : existing &&
+              [
+                "preparing",
+                "queued",
+                "starting",
+                "running",
+                "waiting",
+                "failed",
+                "interrupted",
+              ].includes(existing.status)
+            ? existing.status
+            : agent.status,
       progress: agent.progress,
     });
   }

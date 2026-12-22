@@ -67,6 +67,7 @@ export function CoordinatorDashboard(props: {
   if (!bound) return null;
   return (
     <CoordinatorTasksPanel
+      key={props.threadId}
       environmentId={props.environmentId}
       bindings={bindings}
       scope={scope}

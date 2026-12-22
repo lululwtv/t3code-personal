@@ -1,5 +1,4 @@
 {
-  "ab2ab7c5381acf0a": "Redação de mensagens",
   "58340a699c9ec941": "Chat paralelo",
   "ee478f4526b4ca8f": "Thread",
   "e059497cb4d3306a": ["Thread em ", ["machine"]],
@@ -9837,8 +9836,7 @@
   "4fd6d53b7ccd6f3b": "O status das tarefas fica indisponível enquanto este ambiente se reconecta.",
   "f11f4ec1dc8b3d24": "O campo de mensagem do chat principal ainda não está pronto. Tente de novo quando o carregamento terminar.",
   "28e6754afc52c7a9": "Todas as tarefas dos projetos",
-  "8dab85e829063e6c": "Tarefas do projeto",
-  "cb6d2ebfbccccc7f": "Tarefas concluídas entre as exibidas",
+  "22f257d19888e1d5": "Agora",
   "7b10783ef58f7615": "Chats principais dos projetos",
   "20084d84add46148": "Abrir o chat principal",
   "2fb953a046335bec": [
@@ -9851,46 +9849,16 @@
   ],
   "adae883fd7189da7": "Carregando tarefas…",
   "132837b63c1b751d": "Nenhum chat principal está vinculado a este escopo. Configure um coordenador para ver as tarefas correspondentes.",
-  "6b5c1f386c926c49": [
+  "80dfb3287e18cb1f": "Nada em execução",
+  "43c5fbd02c6f330a": "Mostrar menos",
+  "472dded78d0487ee": [
+    "Mostrar tudo (",
     {
       "i": 1,
       "v": "v"
     },
-    " de ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " tarefas exibidas concluídas"
+    ")"
   ],
-  "e8f3f1d84adb655b": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " de ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " concluídas"
-  ],
-  "e307525d5e25c255": "Alguns registros dos chats principais ainda estão carregando ou estão indisponíveis. Os totais incluem os registros de tarefas carregados e os chats secundários visíveis de todos os níveis.",
-  "19bd2a689d957956": [
-    "Registros de chats principais carregados: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ". Ainda pendentes: ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
-  "46ab5553e7c99602": "Ainda não há registros de tarefas disponíveis.",
-  "64de67ce9c7e3d3f": "Ainda não há tarefas. Comece a programar ou solicite uma revisão pelo chat principal.",
   "93aa7ad85b3ff71a": "Redigir um pedido de programação",
   "0151d735ee3a010c": "Redigir um pedido de revisão",
   "aef6b046f292d8fd": "Não é possível criar tarefas neste servidor. Use o chat principal.",
@@ -10654,7 +10622,6 @@
   "0e88ab9f5175886c": [["item"], " solto em ", ["target"], "."],
   "01c4c228140e4c4d": ["Mover ", ["name"]],
   "3ed9c97f8d57c3ee": "Detalhes da thread",
-  "43c5fbd02c6f330a": "Mostrar menos",
   "28d123ab4d64cf98": [
     "Mostrar mais ",
     {
@@ -18098,6 +18065,7 @@
   "170ddc7a38753052": "Programação e testes",
   "bb09c0d4b4b87d51": "Revisão de código",
   "72a1f66eaec0455c": "Rastreamento e investigação",
+  "ab2ab7c5381acf0a": "Redação de mensagens",
   "8ee7d7ae0ae8d019": "Usado em novas threads quando o provedor do modelo padrão atinge o limite de uso.",
   "63e5ae80405f2664": "Redefinir o modelo alternativo para o padrão",
   "c190142bc3ddfe92": "Modelo alternativo",

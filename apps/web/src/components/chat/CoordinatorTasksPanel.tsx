@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { T, Var, useGT } from "gt-react";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { Button } from "../ui/button";
@@ -5,6 +6,17 @@ import type { CoordinatorBindings, CoordinatorScope, CoordinatorTask } from "./c
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useLinkedThreadOpener } from "../../state/linkedThreadView";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
+
+import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
+
+function TaskTitle({ title }: { readonly title: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span className="block truncate" />}>{title}</TooltipTrigger>
+      <TooltipPopup>{title}</TooltipPopup>
+    </Tooltip>
+  );
+}
 
 function RemoteTaskLink(props: {
   readonly environmentId: EnvironmentId;
@@ -19,11 +31,12 @@ function RemoteTaskLink(props: {
   return (
     <Button
       variant="link"
-      size="sm"
+      className="max-w-full"
+      size="compact"
       disabled={!opener}
       {...(opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : {})}
     >
-      {props.task.title}
+      <TaskTitle title={props.task.title} />
     </Button>
   );
 }
@@ -61,21 +74,28 @@ export function CoordinatorTasksPanel(props: {
       ? bindings.globalMainThreadId
       : bindings.projectMainThreadIds[props.scope.projectId]
     : null;
-  const completed = props.tasks.filter((task) => task.status === "completed").length;
-  const total = props.tasks.length;
-  const title = props.scope.kind === "global" ? gt`All project tasks` : gt`Project tasks`;
+  const [expanded, setExpanded] = useState(false);
+  const active = props.tasks.filter(
+    (task) =>
+      (task.threadId || task.remoteChild) &&
+      ["running", "waiting", "failed", "interrupted", "starting", "preparing"].includes(
+        task.status,
+      ),
+  );
+  const visible = expanded ? props.tasks : active;
+  const title = props.scope.kind === "global" ? gt`All project tasks` : gt`Now`;
   return (
     <section
       aria-label={title}
       aria-busy={props.loading}
-      className="space-y-3 border-b border-border p-4 text-sm"
+      className="min-w-0 space-y-1 border-b border-border p-3 text-sm"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-medium">{title}</h2>
         {mainId && (
           <Button
             variant="ghost"
-            size="sm"
+            size="compact"
             onClick={() => props.actions.openThread(props.environmentId, mainId)}
           >
             <T>Open main chat</T>
@@ -102,41 +122,6 @@ export function CoordinatorTasksPanel(props: {
         </p>
       ) : (
         <>
-          <div className="flex items-center gap-3">
-            <progress
-              aria-label={gt`Completed shown tasks`}
-              max={Math.max(1, total)}
-              value={completed}
-              className="h-2 min-w-0 flex-1 accent-primary"
-            />
-            <span className="text-muted-foreground">
-              {props.partial ? (
-                <T>
-                  <Var>{completed}</Var> of <Var>{total}</Var> shown tasks complete
-                </T>
-              ) : (
-                <T>
-                  <Var>{completed}</Var> of <Var>{total}</Var> complete
-                </T>
-              )}
-            </span>
-          </div>
-          {props.partial && (
-            <p className="text-xs text-muted-foreground">
-              <T>
-                Some main-chat records are still loading or unavailable. Counts include loaded task
-                records and visible descendant chats.
-              </T>
-            </p>
-          )}
-          {props.loadedMainCount !== undefined && props.missingMainCount !== undefined && (
-            <p className="text-xs text-muted-foreground">
-              <T>
-                Main chat records loaded: <Var>{props.loadedMainCount}</Var>. Still missing:{" "}
-                <Var>{props.missingMainCount}</Var>.
-              </T>
-            </p>
-          )}
           {props.scope.kind === "global" && (
             <nav aria-label={gt`Project main chats`} className="flex flex-wrap gap-2">
               {props.projects.map((project) => {
@@ -145,7 +130,7 @@ export function CoordinatorTasksPanel(props: {
                   <Button
                     key={project.id}
                     variant="outline"
-                    size="sm"
+                    size="compact"
                     onClick={() => props.actions.openThread(props.environmentId, id)}
                   >
                     {project.title}
@@ -154,33 +139,30 @@ export function CoordinatorTasksPanel(props: {
               })}
             </nav>
           )}
-          {total === 0 ? (
-            <p className="text-muted-foreground">
-              {props.partial ? (
-                <T>No task records are available yet.</T>
-              ) : (
-                <T>No tasks yet. Start coding or request a review from the main chat.</T>
-              )}
+          {visible.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              <T>Nothing running</T>
             </p>
           ) : (
-            <ul className="max-h-64 space-y-2 overflow-auto">
-              {props.tasks.map((task) => (
-                <li key={task.key} className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
+            <ul className="max-h-64 overflow-x-hidden overflow-y-auto">
+              {visible.map((task) => (
+                <li key={task.key} className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
                     {task.remoteChild && task.parentThreadId ? (
                       <RemoteTaskLink environmentId={props.environmentId} task={task} />
                     ) : task.threadId ? (
                       <Button
                         variant="link"
-                        size="sm"
+                        className="max-w-full"
+                        size="compact"
                         onClick={() =>
                           props.actions.openThread(props.environmentId, task.threadId!)
                         }
                       >
-                        {task.title}
+                        <TaskTitle title={task.title} />
                       </Button>
                     ) : (
-                      <span>{task.title}</span>
+                      <TaskTitle title={task.title} />
                     )}
                     {props.scope.kind === "global" && (
                       <p className="text-xs text-muted-foreground">
@@ -188,19 +170,34 @@ export function CoordinatorTasksPanel(props: {
                           task.projectId}
                       </p>
                     )}
-                    {task.progress && (
-                      <p className="break-words text-xs text-muted-foreground">{task.progress}</p>
-                    )}
                   </div>
-                  <span className="shrink-0 text-xs text-muted-foreground">{task.status}</span>
+                  <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+                    {task.status}
+                  </span>
                 </li>
               ))}
             </ul>
           )}
+          {active.length < props.tasks.length && (
+            <Button
+              variant="ghost"
+              size="compact"
+              aria-expanded={expanded}
+              onClick={() => setExpanded(!expanded)}
+            >
+              {expanded ? (
+                <T>Show less</T>
+              ) : (
+                <T>
+                  Show all (<Var>{props.tasks.length}</Var>)
+                </T>
+              )}
+            </Button>
+          )}
           <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"
-              size="sm"
+              size="compact"
               disabled={!props.actions.createChild || props.actionPending}
               onClick={() =>
                 props.actions.createChild?.({
@@ -214,7 +211,7 @@ export function CoordinatorTasksPanel(props: {
             </Button>
             <Button
               variant="outline"
-              size="sm"
+              size="compact"
               disabled={!props.actions.createChild || props.actionPending}
               onClick={() =>
                 props.actions.createChild?.({
