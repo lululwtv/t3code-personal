@@ -134,6 +134,42 @@ describe("owner delivery loops", () => {
     }
   });
 
+  it("closes delivered heads without a resume and wakes on missing evidence", () => {
+    const end = (state: OwnerWorkState) =>
+      ok(
+        runEnded(state, {
+          dispatchId: state.dispatches.at(-1)!.id,
+          runId: "run:delivery",
+          userMessageId: prompt("a"),
+        }),
+      );
+    for (const deliveryMode of ["pr", "direct"] as const) {
+      const ready = advance(advance(opened, { type: "start", deliveryMode }), {
+        type: "code_ready",
+        sha,
+      });
+      const published = advance(ready, {
+        type: "published",
+        sha,
+        ...(deliveryMode === "pr" ? { prUrl: "https://example.org/pull/1" } : {}),
+      });
+      const head = deliveryMode === "pr" ? "abcdef123" : sha;
+      const ci =
+        deliveryMode === "pr" ? advance(published, { type: "merged", sha: head }) : published;
+      const done = advance(ci, { type: "ci", sha: head, status: "passed" });
+      const result = end(done);
+      assert.isNull(result.next);
+      assert.equal(result.state.items[0]?.status, "completed");
+      assert.include(result.state.items[0]?.evidence ?? "", head);
+      const item = done.items[0]!;
+      assert.equal(
+        end({ ...done, items: [{ ...item, loop: { ...item.loop!, publishedSha: null } }] }).next
+          ?.kind,
+        "prompt",
+      );
+    }
+  });
+
   it("notifies on escalation and access waits, never retries, resumes or cancellation", () => {
     const notice = (before: OwnerWorkState, after: OwnerWorkState) =>
       ownerWorkNotice(before.items[0], after.items[0]!, after.dispatches)?.text;

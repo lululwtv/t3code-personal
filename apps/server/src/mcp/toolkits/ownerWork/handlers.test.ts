@@ -1052,7 +1052,7 @@ describe("delivery loops through owner MCP tools", () => {
     ),
   );
 
-  it.effect("pins direct delivery to the owner's project at start and rejects PR reports", () =>
+  it.live("pins direct delivery to the owner's project at start and rejects PR reports", () =>
     withTempDb((dbPath) =>
       Effect.gen(function* () {
         const fixture = yield* makeFixture;
@@ -1077,7 +1077,12 @@ describe("delivery loops through owner MCP tools", () => {
           assert.include(ci, { stage: "ci", publishedSha: ready.sha, deliveryMode: "direct" });
           const done = yield* report({ type: "ci", sha: ready.sha, status: "passed" });
           assert.equal(decodeLoop(done.structuredContent).stage, "done");
-        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+          yield* fixture.finish(OWNER, "message:a", "completed", { drain: true });
+          const state = yield* (yield* OwnerWorkStore.OwnerWorkStore).load(OWNER);
+          assert.equal(state.items[0]?.status, "completed");
+          assert.include(state.items[0]?.evidence ?? "", ready.sha);
+          assert.deepEqual(ownerDispatches(fixture), []);
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
       }),
     ),
   );

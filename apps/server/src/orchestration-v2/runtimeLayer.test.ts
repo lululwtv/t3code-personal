@@ -9185,7 +9185,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         branch: null,
         worktreePath: process.cwd(),
       });
-      const send = (key: string, createdBy: "user" | "agent", start: boolean) =>
+      const send = (key: string, createdBy: "user" | "agent" | "system", start: boolean) =>
         orchestrator.dispatch({
           type: "message.dispatch",
           createdBy,
@@ -9311,6 +9311,31 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
       return { send, runFor, end, startedRunIds, releasedAfter, awaitHeld };
     });
+
+  it.effect("batches owner wakes behind a busy turn and preserves user messages", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("owner-work-message:fixture");
+      const { send, end, startedRunIds, runFor } = yield* queueTestThread(threadId);
+      yield* send("busy", "user", true);
+      yield* send("resume", "system", false);
+      yield* send("typed", "user", false);
+      yield* send("notice", "system", false);
+      yield* send("another", "system", false);
+      yield* end("busy", "completed");
+      assert.equal(yield* Queue.take(startedRunIds), (yield* runFor("resume")).id);
+      const projection = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(threadId);
+      assert.equal(
+        projection.messages.find((m) => m.id.endsWith(":resume"))?.text,
+        "resume\n\nnotice\n\nanother",
+      );
+      assert.deepEqual(
+        projection.runs.filter((r) => r.status === "queued").map((r) => r.id),
+        [(yield* runFor("typed")).id],
+      );
+      yield* end("resume", "completed");
+      assert.equal(yield* Queue.take(startedRunIds), (yield* runFor("typed")).id);
+    }),
+  );
 
   it.effect("releases held agent messages once a later run completes, not the user's", () =>
     Effect.gen(function* () {

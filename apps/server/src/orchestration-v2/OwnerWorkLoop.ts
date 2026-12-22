@@ -435,9 +435,10 @@ const make = Effect.gen(function* () {
         const prior = runs[0];
         if (
           prior?.threadId === threadId &&
-          prior.userMessageId === message &&
+          (prior.userMessageId === message ||
+            prior.batchedWakeMessageIds?.includes(MessageId.make(message))) &&
           prior.startedAt !== null &&
-          DateTime.isLessThan(prior.startedAt, live.startedAt)
+          (prior.id === live.id || DateTime.isLessThan(prior.startedAt, live.startedAt))
         ) {
           userMessageId = message;
           break;
@@ -592,7 +593,13 @@ const make = Effect.gen(function* () {
       const { runs } = yield* projections.value.getThreadRecords(ownerThreadId, ["runs"], {
         runForMessageId: messageId,
       });
-      if (runs.some((run) => run.userMessageId === messageId && run.threadId === ownerThreadId))
+      if (
+        runs.some(
+          (run) =>
+            (run.userMessageId === messageId || run.batchedWakeMessageIds?.includes(messageId)) &&
+            run.threadId === ownerThreadId,
+        )
+      )
         return;
     }
     yield* threads.sendToThread({
@@ -1428,7 +1435,12 @@ const make = Effect.gen(function* () {
           runForMessageId: MessageId.make(delivery.messageId),
         });
         const source = runs[0];
-        if (!source || source.userMessageId !== delivery.messageId) continue;
+        if (
+          !source ||
+          (source.userMessageId !== delivery.messageId &&
+            !source.batchedWakeMessageIds?.includes(MessageId.make(delivery.messageId)))
+        )
+          continue;
         let ended = source;
         if (
           source.status === "interrupted" ||
@@ -1469,7 +1481,7 @@ const make = Effect.gen(function* () {
           runEnded(state, {
             dispatchId: delivery.dispatchId,
             runId: ended.id,
-            userMessageId: source.userMessageId,
+            userMessageId: delivery.messageId,
           }),
         );
       }

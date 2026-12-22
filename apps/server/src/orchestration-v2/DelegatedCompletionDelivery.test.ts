@@ -780,6 +780,17 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
       });
       yield* orchestrator.dispatch({
         type: "message.dispatch",
+        threadId,
+        commandId: CommandId.make("command:owner-before-child"),
+        messageId: MessageId.make("owner-work-message:fixture-resume"),
+        createdBy: "system",
+        creationSource: "server",
+        text: "Resume fixture",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
         commandId: CommandId.make(`command:inline-budget:${testCase.name}`),
         threadId,
         messageId,
@@ -797,8 +808,12 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
       const projection = yield* orchestrator.getThreadProjection(threadId);
       const message = projection.messages.find((candidate) => candidate.id === messageId)!;
       const [first, second] = message.text.split("\n\n");
+      assert.include(first!, "Inspect regression");
+      assert.include(first!, `thread:inline-budget-child:${firstTaskId}`);
       assert.include(first!, "[failed]");
-      assert.deepEqual(JSON.parse(first!.split("\n")[1]!), completion);
+      for (const part of [completion.summary, "abc1234", completion.prUrls[0]!])
+        assert.include(first!, part);
+      assert.isAtMost(first!.split("\n").length, 3);
       assert.notInclude(first!, "aaaa");
       assert.include(second!, "[cancelled]");
       assert.include(second!, "bbbb…");
@@ -811,6 +826,35 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
         projection.subagents.find((candidate) => candidate.id === secondTaskId)?.result,
         testCase.second,
       );
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:inline-budget:ended"),
+            threadId,
+            runId,
+            type: "run.updated",
+            occurredAt: now,
+            payload: {
+              ...projection.runs.find((r) => r.id === runId)!,
+              status: "completed",
+              completedAt: now,
+            },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        threadId,
+        commandId: CommandId.make("command:inline-budget:resume"),
+      });
+      const started = yield* orchestrator.getThreadProjection(threadId);
+      const combined = started.runs.find((run) => run.batchedWakeMessageIds?.length);
+      assert.isDefined(combined);
+      assert.equal(started.runs.filter((run) => run.status === "queued").length, 0);
+      const body = started.messages.find((m) => m.id === combined.userMessageId)!.text;
+      assert.include(body, "Resume fixture");
+      assert.include(body, "abc1234");
+      assert.notInclude(body, "aaaa");
     }),
   );
 

@@ -544,6 +544,30 @@ export function runEnded(
   const history = state.dispatches.filter((entry) => entry.itemId === item.id);
   if (history.some((entry) => entry.endedRunId === input.runId)) return unchanged(state);
   if (item.loop && delivery.kind !== "review") {
+    const { stage, publishedSha, headSha, deliveryMode, ci, prUrl } = item.loop;
+    if (
+      !item.loopUnreadable &&
+      stage === "done" &&
+      publishedSha?.trim() &&
+      headSha?.trim() &&
+      (deliveryMode === "direct"
+        ? publishedSha === headSha && (!ci || ci.status === "passed")
+        : prUrl && ci?.status === "passed")
+    ) {
+      return finish(state, item, {
+        runId: input.runId,
+        proof: "receipt",
+        evidence: [
+          prUrl,
+          deliveryMode === "direct" ? "Pushed" : "Merged",
+          publishedSha,
+          ci && "CI passed",
+          ci?.url,
+        ]
+          .filter(Boolean)
+          .join(" "),
+      });
+    }
     const progress = item.loop.ownerProgress ?? { revision: 0, idleRuns: 0 };
     const idleRuns = progress.revision === item.revision ? 0 : progress.idleRuns + 1;
     const loop = { ...item.loop, ownerProgress: { ...progress, idleRuns } };

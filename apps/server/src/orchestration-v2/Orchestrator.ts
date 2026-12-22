@@ -1177,13 +1177,40 @@ function legacyPullRequestLink(
   );
 }
 
-const DELEGATED_RESULT_INLINE_BYTES = 16_000;
+function wakeSummary(result: string) {
+  const completion = delegatedCompletionReport(result).completion;
+  const summary = (completion?.summary ?? result).replace(/\s+/gu, " ").trim();
+  const head = completion?.commitShas[0] ?? result.match(/\b[0-9a-f]{7,40}\b/i)?.[0];
+  const url =
+    completion?.prUrls[0] ??
+    completion?.issueUrls[0] ??
+    result.match(/https?:\/\/[^\s<>"')]+/i)?.[0];
+  const brief = summary.length > 320 ? summary.slice(0, 319).toWellFormed() + "…" : summary;
+  return [
+    brief,
+    ...[head, url].filter((value) => value && !brief.includes(value) && value.length <= 512),
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function isQueueWake(message: OrchestrationV2ConversationMessage) {
+  return (
+    message.creationSource === "server" &&
+    message.scheduledTaskId === undefined &&
+    message.attachments.length === 0 &&
+    (message.delegatedCompletion !== undefined ||
+      message.notification?.source.kind === "command" ||
+      message.notification?.source.kind === "system" ||
+      message.notification?.source.kind === "background_task" ||
+      (message.createdBy === "system" && message.id.startsWith("owner-work-message:")))
+  );
+}
 
 function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
 ): string {
-  let remainingBytes = DELEGATED_RESULT_INLINE_BYTES;
   return taskIds
     .map((taskId) => {
       const task = tasks.find((candidate) => candidate.id === taskId);
@@ -1195,12 +1222,7 @@ function delegatedCompletionWakeDetail(
           : ` in child thread ${task.childThreadId}`;
       const label = `Delegated task ${taskId}${task?.title == null ? "" : ` (${task.title})`}${thread}${task === undefined ? " reached a terminal state" : ` [${task.status}]`}`;
       if (task?.result != null) {
-        const detail = `${label}:\n${delegatedCompletionReport(task.result).notice}`;
-        const bytes = Buffer.byteLength(detail);
-        if (bytes <= remainingBytes) {
-          remainingBytes -= bytes;
-          return detail;
-        }
+        return `${label.replace(/\s+/gu, " ")}:\n${wakeSummary(task.result)}\nFull text in the child thread via t3_thread_read.`;
       }
       return `${label}. Use task_status with taskId ${taskId} to read the result.`;
     })
@@ -2966,7 +2988,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (storedQueuedRun === undefined) {
         return;
       }
-      const queuedMessage = projection.messages.find(
+      let queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
       const modelSelection = queuedRunModelSelection(projection, storedQueuedRun);
@@ -3097,6 +3119,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: "message.dispatch",
           cause: `Queued run ${queuedRun.id} is missing projection state.`,
         });
+      }
+      const batchedWakeMessageIds: MessageId[] = [];
+      const batchEvents: Array<Omit<OrchestrationV2DomainEvent, "id">> = [];
+      if (
+        options?.queuedRunId === undefined &&
+        isQueueWake(queuedMessage) &&
+        !queuedRun.freshContext
+      ) {
+        const now = yield* DateTime.now;
+        const parts = [queuedMessage.text];
+        const byId = new Map(projection.messages.map((message) => [message.id, message]));
+        for (const other of queuedRunsInDeliveryOrder(projection)) {
+          if (other.id === queuedRun.id || other.queueHeld || other.freshContext) continue;
+          const message = byId.get(other.userMessageId);
+          if (!message || !isQueueWake(message)) continue;
+          parts.push(message.text);
+          batchedWakeMessageIds.push(message.id);
+          batchEvents.push(...queuedRunCancellationEvents(projection, other, now), {
+            type: "message.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...message, runId: queuedRun.id, nodeId: rootNodeId, updatedAt: now },
+          });
+        }
+        if (parts.length > 1) {
+          queuedMessage = { ...queuedMessage, text: parts.join("\n\n"), updatedAt: now };
+          batchEvents.push({
+            type: "message.updated",
+            threadId,
+            occurredAt: now,
+            payload: queuedMessage,
+          });
+        }
       }
       // A scheduled delivery starts on the thread's current pick, so /goal must suit that provider.
       yield* ensureGoalCommandSupported(
@@ -3500,6 +3555,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : "automatic-queue";
       const startingRun: OrchestrationV2Run = {
         ...queuedRun,
+        ...(batchedWakeMessageIds.length ? { batchedWakeMessageIds } : {}),
         providerThreadId: queuedProviderThread.id,
         ordinal,
         status: "starting",
@@ -3649,6 +3705,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : "Provider or model selection changed.";
       yield* writeSystemEvents(
         [
+          ...batchEvents,
           ...(selectionChanged && queuedMessage.scheduledTaskId === undefined
             ? [
                 {
@@ -17385,28 +17442,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const finalizeDelegatedCompletionDelivery = Effect.fn(
     "Orchestrator.finalizeDelegatedCompletionDelivery",
   )(function* (threadId: ThreadId, runId: RunId) {
-    // Ordinary turns do not own a delegated delivery. Read just their input
-    // before loading the cohort state needed to settle an actual delivery.
-    const message = yield* projectionStore.getRunMessage(threadId, runId);
-    if (message?.delegatedCompletion === undefined) return;
-    const projection = yield* projectionStore.getThreadRecords(
-      threadId,
-      ["runs", "messages", "subagents"],
-      {
-        runIds: [runId, message.delegatedCompletion.parentRunId],
-        messageIds: [message.id],
-        subagentRunIds: [message.delegatedCompletion.parentRunId],
-      },
-    );
-    const deliveryRun = projection.runs.find((candidate) => candidate.id === runId);
-    const deliveryMessage =
-      deliveryRun === undefined
-        ? undefined
-        : projection.messages.find((candidate) => candidate.id === deliveryRun.userMessageId);
-    const messageOwnership = deliveryMessage?.delegatedCompletion;
-    if (deliveryRun === undefined || messageOwnership === undefined) {
-      return;
+    const run = yield* projectionStore.getRun(threadId, runId);
+    if (!run) return;
+    const { messages } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+      messageIds: [run.userMessageId, ...(run.batchedWakeMessageIds ?? [])],
+      messageRoles: ["user"],
+    });
+    for (const wake of messages) {
+      if (wake.runId === runId && wake.delegatedCompletion)
+        yield* settleDelivery(threadId, runId, wake.id, wake.delegatedCompletion);
     }
+  });
+
+  const settleDelivery = Effect.fn("Orchestrator.settleDelivery")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    messageId: MessageId,
+    messageOwnership: NonNullable<OrchestrationV2ConversationMessage["delegatedCompletion"]>,
+  ) {
+    const projection = yield* projectionStore.getThreadRecords(threadId, ["runs", "subagents"], {
+      runIds: [runId, messageOwnership.parentRunId],
+
+      subagentRunIds: [messageOwnership.parentRunId],
+    });
+    const deliveryRun = projection.runs.find((candidate) => candidate.id === runId);
+    if (!deliveryRun) return;
     const parentRun = projection.runs.find(
       (candidate) => candidate.id === messageOwnership.parentRunId,
     );
@@ -17417,7 +17477,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       cohort === undefined ||
       delivery === null ||
       delivery === undefined ||
-      delivery.messageId !== deliveryRun.userMessageId ||
+      delivery.messageId !== messageId ||
       delivery.generation !== messageOwnership.generation
     ) {
       return;
@@ -19467,7 +19527,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     .filter(
                       (run) =>
                         delegatedTaskTerminalStatus(run.status) !== null &&
-                        openDeliveryMessageIds.has(run.userMessageId),
+                        (openDeliveryMessageIds.has(run.userMessageId) ||
+                          run.batchedWakeMessageIds?.some((id) => openDeliveryMessageIds.has(id))),
                     )
                     .map((run) => run.id);
                   for (const runId of terminalDeliveryRunIds) {
