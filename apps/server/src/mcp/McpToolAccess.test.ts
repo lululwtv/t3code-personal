@@ -40,6 +40,14 @@ const backgroundShell = (threadId: ThreadId, providerInstanceId: ProviderInstanc
 });
 
 const shells = new Map([
+  [
+    ThreadId.make("thread:scheduled"),
+    {
+      ...liveThreadShell(ThreadId.make("thread:scheduled")),
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      activeRunProviderInstanceId: ProviderInstanceId.make("codex"),
+    },
+  ],
   [supervisedThreadId, liveThreadShell(supervisedThreadId, { runtimeMode: "approval-required" })],
   [
     planThreadId,
@@ -229,6 +237,11 @@ const call = (
 const supervised = threadCaller(supervisedThreadId);
 const plan = threadCaller(planThreadId);
 const fullAccess = threadCaller(fullAccessThreadId);
+const scheduled = threadCaller(ThreadId.make("thread:scheduled"));
+const displaced = {
+  ...scheduled,
+  thread: { ...scheduled.thread!, providerInstanceId: ProviderInstanceId.make("claudeAgent") },
+};
 const ended = threadCaller(endedThreadId);
 const background = threadCaller(backgroundThreadId);
 const oldProviderBackground = threadCaller(oldProviderThreadId);
@@ -302,6 +315,8 @@ it.effect.each([
   ],
   ["writes_threads", plan, { threadId: supervisedThreadId }, "interaction_mode_escalation_denied"],
   ["writes_threads", ended, { threadId: supervisedThreadId }, "parent_not_active"],
+  ["writes_threads", scheduled, { threadId: supervisedThreadId }, "ran"],
+  ["writes_threads", displaced, { threadId: supervisedThreadId }, "parent_not_active"],
   ["writes_threads", supervisedClient, { threadId: supervisedThreadId }, "ran"],
   [
     "writes_threads",

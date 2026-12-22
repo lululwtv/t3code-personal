@@ -220,15 +220,20 @@ export const assertTargetWithinLimits = (
 export const isLiveCallerShell = (
   shell: Pick<
     OrchestrationV2ThreadShell,
-    "archivedAt" | "activeRunId" | "providerInstanceId" | "pendingBackgroundTasks"
+    | "archivedAt"
+    | "activeRunId"
+    | "activeRunProviderInstanceId"
+    | "providerInstanceId"
+    | "pendingBackgroundTasks"
   > | null,
   providerInstanceId: ProviderInstanceId | undefined,
 ) =>
   shell !== null &&
   shell.archivedAt === null &&
-  shell.providerInstanceId === providerInstanceId &&
-  (shell.activeRunId !== null ||
-    hasPendingBackgroundSubagent(shell.pendingBackgroundTasks, providerInstanceId));
+  (shell.activeRunId !== null
+    ? (shell.activeRunProviderInstanceId ?? shell.providerInstanceId) === providerInstanceId
+    : shell.providerInstanceId === providerInstanceId &&
+      hasPendingBackgroundSubagent(shell.pendingBackgroundTasks, providerInstanceId));
 
 /** Thread callers need a live run or its background subagent in an unarchived thread. OAuth clients rely on their session and ceiling. */
 export function assertLiveCaller({ caller, scope }: Caller) {
