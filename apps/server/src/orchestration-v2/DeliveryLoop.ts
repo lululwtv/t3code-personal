@@ -9,6 +9,8 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 
 const { headSha, publishedSha, ci, round, fixRounds, maxRounds, updatedAt } =
   DeliveryLoopView.fields;
+export const CI_POLL_LIMIT = 24;
+
 export const DeliveryLoop = Schema.Struct({
   deliveryMode: ServerSettings.fields.deliveryMode,
   prUrl: Schema.optionalKey(Schema.String),

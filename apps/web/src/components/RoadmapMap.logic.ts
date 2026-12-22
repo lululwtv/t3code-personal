@@ -86,6 +86,6 @@ export function roadmapGraph(items: readonly RoadmapItem[], showOlder: boolean, 
     nodes,
     hidden: items.length - shown.length,
     width: Math.max(690, ...nodes.map((node) => node.x + 192)),
-    height: Math.max(304, ...nodes.map((node) => node.y + 92)),
+    height: Math.max(0, ...nodes.map((node) => node.y + 84)),
   };
 }

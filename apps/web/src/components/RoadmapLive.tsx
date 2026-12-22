@@ -92,15 +92,11 @@ function LiveRow({
   const detailId = useId();
   const threadId = item.childThreadId ?? null;
   const child = useThreadShell(threadId ? { environmentId, threadId } : null);
-  const needsYou =
-    child?.hasPendingApprovals ||
-    child?.hasPendingUserInput ||
-    item.status === "stalled" ||
-    item.status === "blocked" ||
-    item.loop?.stage === "escalated";
-  const done = item.loop?.stage === "done";
+  const needsYou = item.status === "stalled";
+  const noCi = item.status === "completed" && item.loop?.noCiConfirmed;
+  const done = item.loop?.stage === "done" || !!noCi;
   const stage = item.loop ? deliveryProgress(item.loop.stage).index : 0;
-  const index = stage === 1 && !item.loop?.publishedSha ? 0 : Math.max(0, stage);
+  const index = noCi ? 3 : stage === 1 && !item.loop?.publishedSha ? 0 : Math.max(0, stage);
   const finished = child?.latestRun?.status === "completed" || item.childStatus === "completed";
   const labels = [gt`Coding`, gt`Pushed`, gt`CI`, gt`Done`];
   let activity = gt`Waiting to start`;
@@ -117,15 +113,15 @@ function LiveRow({
   if (item.loop?.stage === "publishing") activity = gt`Publishing changes`;
   if (item.loop?.stage === "ci") activity = ciActivity(item.loop, gt);
   if (item.loop?.ci?.status === "failed") activity = gt`CI failed`;
-  if (done) activity = gt`Shipped`;
+  if (done) activity = noCi ? gt`Pushed, no CI` : gt`Shipped`;
   if (item.status === "completed" && !done) activity = gt`Completed; shipping not confirmed`;
   if (item.status === "paused") activity = gt`Paused`;
   if (item.status === "cancelled" || item.loop?.stage === "cancelled") activity = gt`Cancelled`;
   if (item.status === "superseded") activity = gt`Superseded`;
   if (item.loopUnreadable) activity = gt`Delivery loop unreadable`;
-  if (needsYou) activity = item.waitsOn || gt`Needs you`;
-  if (child?.hasPendingApprovals) activity = gt`Needs you: approval requested`;
-  if (child?.hasPendingUserInput) activity = gt`Needs you: question waiting`;
+  if (needsYou) activity = gt`Needs you`;
+  if (needsYou && child?.hasPendingApprovals) activity = gt`Needs you: approval requested`;
+  if (needsYou && child?.hasPendingUserInput) activity = gt`Needs you: question waiting`;
   const color = needsYou ? "text-warning" : done ? "text-success" : "text-muted-foreground";
   return (
     <div className="min-w-0 border-t last:border-b">
@@ -153,7 +149,8 @@ function LiveRow({
           />
           <span className="relative grid grid-cols-4">
             {labels.map((label, position) => {
-              const past = position < index || done;
+              const skipped = noCi && position === 2;
+              const past = !skipped && (position < index || done);
               const active = position === index && !done && !!item.loop && stage >= 0;
               return (
                 <span
@@ -164,6 +161,7 @@ function LiveRow({
                   <span
                     className={`grid size-[18px] place-items-center rounded-full border-2 bg-background transition-[background-color,border-color,transform] duration-300 motion-reduce:transition-none ${past ? (needsYou ? "border-warning bg-warning" : done ? "border-success bg-success" : "border-primary bg-primary") : active ? (needsYou ? "scale-110 border-4 border-warning" : "scale-110 border-4 border-primary") : "border-border"}`}
                   >
+                    {skipped && <span aria-hidden="true">−</span>}
                     {past && (
                       <CheckIcon aria-hidden className="size-2.5 text-background" strokeWidth={3} />
                     )}

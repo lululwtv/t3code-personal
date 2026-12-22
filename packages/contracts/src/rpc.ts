@@ -834,6 +834,7 @@ const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
 
 export const DeliveryLoopView = Schema.Struct({
   ciObservation: Schema.optionalKey(Schema.Literals(["pending", "none", "unavailable"])),
+  noCiConfirmed: Schema.optionalKey(Schema.Boolean),
   stage: Schema.Literals([
     "coding",
     "reviewing",

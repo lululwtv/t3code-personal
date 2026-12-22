@@ -9,7 +9,12 @@ import * as DateTime from "effect/DateTime";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { DeliveryLoop, reduceDeliveryLoop, type DeliveryEvent } from "./DeliveryLoop.ts";
+import {
+  CI_POLL_LIMIT,
+  DeliveryLoop,
+  reduceDeliveryLoop,
+  type DeliveryEvent,
+} from "./DeliveryLoop.ts";
 
 const decodeLoop = Schema.decodeEffect(Schema.fromJsonString(DeliveryLoop));
 const encodeLoop = Schema.encodeEffect(Schema.fromJsonString(DeliveryLoop));
@@ -181,7 +186,7 @@ export const startDelivery = Effect.fn("DelegateDelivery.start")(function* (
             !loop.publishedSha ||
             !full.test(loop.publishedSha) ||
             !candidates.includes(loop.headSha ?? "") ||
-            (loop.pollCount ?? 0) >= 24
+            (loop.pollCount ?? 0) >= CI_POLL_LIMIT
           )
             return;
           if (loop.pollAfter && loop.pollAfter > now) {
@@ -258,11 +263,12 @@ export const startDelivery = Effect.fn("DelegateDelivery.start")(function* (
             const pollAfter = DateTime.toEpochMillis(yield* DateTime.now) + backoff(pollCount);
             loop = {
               ...loop,
-              ciObservation: pollCount === 24 && status === "pending" ? "unavailable" : status,
+              ciObservation:
+                pollCount === CI_POLL_LIMIT && status === "pending" ? "unavailable" : status,
               pollCount,
               pollAfter,
             };
-            if (pollCount < 24) next = Math.min(next, pollAfter);
+            if (pollCount < CI_POLL_LIMIT) next = Math.min(next, pollAfter);
           }
         } else {
           if (!fact || !("published" in fact) || !apply({ type: "code_ready", sha })) return;
@@ -275,7 +281,10 @@ export const startDelivery = Effect.fn("DelegateDelivery.start")(function* (
           yield* sql`UPDATE roadmap_delegates SET loop_json=${yield* encodeLoop(loop)},stages=json_patch(stages,${yield* encodeStages(stages)}) WHERE item_id=${row.id} AND loop_json=${row.json} AND (SELECT updated_at FROM orchestration_v2_projection_subagents WHERE subagent_id=${row.id}) IS ${row.stamp} RETURNING item_id`;
         if (
           changed.length &&
-          (!ci || loop.ciObservation !== previousObservation || loop.stage !== "ci")
+          (!ci ||
+            loop.ciObservation !== previousObservation ||
+            loop.stage !== "ci" ||
+            (loop.ciObservation === "none" && loop.pollCount === CI_POLL_LIMIT))
         )
           yield* notify(row.owner);
         if (loop.stage === "done") attempted.delete(row.id);

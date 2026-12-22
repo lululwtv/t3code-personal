@@ -20,6 +20,7 @@ import * as Stream from "effect/Stream";
 
 import { PersistenceDecodeError, PersistenceSqlError } from "../persistence/Errors.ts";
 import {
+  CI_POLL_LIMIT,
   DeliveryLoop,
   reduceDeliveryLoop,
   type DeliveryEvent,
@@ -116,11 +117,14 @@ const encodeLoop = Schema.encodeEffect(LoopJson);
 const loopView = ({
   heldStage: _heldStage,
   ownerProgress: _progress,
-  pollCount: _count,
+  pollCount,
   pollAfter: _after,
   ...view
 }: DeliveryLoop) => ({
   ...view,
+  ...(view.stage === "ci" && view.ciObservation === "none" && (pollCount ?? 0) >= CI_POLL_LIMIT
+    ? { noCiConfirmed: true }
+    : {}),
   reviewedSha: null,
   verdict: null,
   findings: 0,
