@@ -12,6 +12,8 @@ import { T, useGT, useLocale } from "gt-react";
 import { ExternalLinkIcon } from "lucide-react";
 import { useState } from "react";
 
+import { ciActivity, RoadmapLive } from "../components/RoadmapLive";
+import { RoadmapMap } from "../components/RoadmapMap";
 import { Button } from "../components/ui/button";
 import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { SidebarInset } from "../components/ui/sidebar";
@@ -36,9 +38,9 @@ export const Route = createFileRoute("/_chat/roadmap")({ component: RoadmapPage 
 function RoadmapPage() {
   const { environments, isReady } = useEnvironments();
   return (
-    <SidebarInset className="h-dvh min-w-0 overflow-auto">
-      <div className="p-4 sm:p-6">
-        <h1 className="mb-4 text-xl font-semibold">
+    <SidebarInset className="h-dvh min-w-0 overflow-hidden">
+      <div className="min-h-0 overflow-x-hidden overflow-y-auto px-4 pb-4 sm:px-6 sm:pb-6">
+        <h1 className="bg-background pt-4 pb-4 text-xl font-semibold max-md:sticky max-md:top-0 max-md:z-10 max-md:ps-10 sm:pt-6">
           <T>Roadmap</T>
         </h1>
         {environments.length === 0 && (
@@ -95,10 +97,16 @@ function EnvironmentRoadmap({
           <T>Loading roadmap…</T>
         </p>
       )}
-      {data?.length === 0 && (
+      {!error && data?.length === 0 && (
         <p className="text-sm text-muted-foreground">
           <T>No work items yet.</T>
         </p>
+      )}
+      {data && data.length > 0 && (
+        <>
+          <RoadmapLive environmentId={environmentId} items={data} />
+          <RoadmapMap environmentId={environmentId} items={data} />
+        </>
       )}
       {canShow && (
         <div className="flex flex-wrap items-center gap-2">
@@ -246,7 +254,7 @@ function DeliveryProgress({ loop }: { loop: DeliveryLoopView }) {
   const labels = {
     coding: gt`Coding`,
     publishing: gt`Publish`,
-    ci: gt`CI`,
+    ci: ciActivity(loop, gt),
     done: gt`Done`,
     escalated: gt`Escalated`,
     cancelled: gt`Cancelled`,

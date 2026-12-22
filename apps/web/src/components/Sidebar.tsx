@@ -81,6 +81,7 @@ import {
   ChevronDownIcon,
   FolderIcon,
   FolderPlusIcon,
+  MapIcon,
   PlusIcon,
   SettingsIcon,
 } from "lucide-react";
@@ -278,7 +279,7 @@ import {
   ComboboxTrigger,
   useComboboxFilter,
 } from "./ui/combobox";
-import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
+import { SidebarContent, SidebarGroup, SidebarMenuButton, useSidebarMobile } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
@@ -3659,15 +3660,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
-            <Link
-              to="/roadmap"
-              className="rounded-md px-2 py-1.5 text-sm hover:bg-accent aria-[current=page]:bg-accent"
+            <SidebarMenuButton
+              render={<Link to="/roadmap" activeProps={{ "data-active": true }} />}
               onClick={() => {
                 if (isMobile) setOpenMobile(false);
               }}
             >
-              {gt`Roadmap`}
-            </Link>
+              <MapIcon aria-hidden="true" />
+              <span>{gt`Roadmap`}</span>
+            </SidebarMenuButton>
           </SidebarGroup>
         }
       >
