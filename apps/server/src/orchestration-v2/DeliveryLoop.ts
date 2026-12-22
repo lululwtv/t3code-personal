@@ -22,6 +22,9 @@ export const DeliveryLoop = Schema.Struct({
       }),
     ),
   ),
+  ciObservation: DeliveryLoopView.fields.ciObservation,
+  pollCount: Schema.optionalKey(Schema.Int),
+  pollAfter: Schema.optionalKey(Schema.Int),
   headSha,
   publishedSha,
   ci,
@@ -158,7 +161,13 @@ export function reduceDeliveryLoop(
       if (stage === "publishing" && headSha === event.sha) return duplicate();
       if (stage !== "coding" && stage !== "publishing") return wrongStage;
       if (event.sha === headSha) return { ok: false, reason: "unchanged_sha" };
-      const { prUrl: _previousPr, ...current } = loop;
+      const {
+        prUrl: _previousPr,
+        pollCount: _count,
+        pollAfter: _after,
+        ciObservation: _observation,
+        ...current
+      } = loop;
       return accepted({
         ...current,
         stage: "publishing",
@@ -195,7 +204,8 @@ export function reduceDeliveryLoop(
       const ci = { status: event.status, url: event.url ?? null };
       if (loop.ci?.status === ci.status && loop.ci.url === ci.url) return duplicate();
       if (stage !== "ci") return wrongStage;
-      const checked = { ...loop, ci, updatedAt };
+      const { pollCount: _count, pollAfter: _after, ciObservation: _observation, ...rest } = loop;
+      const checked = { ...rest, ci, updatedAt };
       if (ci.status === "passed") return accepted({ ...checked, stage: "done" });
       const fixRounds = loop.fixRounds + 1;
       const escalated = fixRounds > loop.maxRounds;

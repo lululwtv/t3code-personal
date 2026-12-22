@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - Run real git in the disposable repository fixture.
+import * as NodeChildProcess from "node:child_process";
+import { DeliveryProbe } from "../../../orchestration-v2/DelegateDelivery.ts";
 // @effect-diagnostics nodeBuiltinImport:off - the restart fixture needs a real temporary database file.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -927,6 +930,116 @@ describe("delivery loops through owner MCP tools", () => {
     ),
   );
 
+  it.live(
+    "tracks verified delegate pushes and CI across restart without owner dispatch or turns",
+    () =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const cwd = NodePath.dirname(dbPath);
+          const git = (...args: string[]) =>
+            NodeChildProcess.execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+          git("init", "--bare", "remote.git");
+          git("init", "-b", "main");
+          git("remote", "add", "origin", NodePath.join(cwd, "remote.git"));
+          const commit = () => {
+            git(
+              "-c",
+              "user.name=fixture",
+              "-c",
+              "user.email=test@example.org",
+              "commit",
+              "--allow-empty",
+              "-m",
+              "fixture",
+            );
+            return git("rev-parse", "HEAD");
+          };
+          const first = commit();
+          git("push", "-q", "origin", "main");
+          const absent = commit();
+          let status: "failed" | "passed" | "none" | "pending" = "failed";
+          const fixture = yield* makeFixture;
+          const run = (restart: boolean) =>
+            Effect.gen(function* () {
+              const store = yield* OwnerWorkStore.OwnerWorkStore;
+              const sql = yield* SqlClient.SqlClient;
+              const project = liveThreadShell(OWNER).projectId;
+              const wait = (id: string, state: string) =>
+                store.watchRoadmap.pipe(
+                  Stream.filterEffect(() =>
+                    store.listRoadmap().pipe(
+                      Effect.map((rows) => {
+                        const loop = rows.find((r) => r.id === id)?.loop;
+                        return (loop?.ciObservation ?? loop?.ci?.status) === state;
+                      }),
+                    ),
+                  ),
+                  Stream.runHead,
+                );
+              const submit = Effect.fn(function* (id: string, sha: string) {
+                yield* sql`INSERT OR REPLACE INTO orchestration_v2_projection_subagents(subagent_id,thread_id,parent_node_id,provider,origin,status,updated_at,payload_json) VALUES(${id},${OWNER},'node','replay','test','completed',${sha},${JSON.stringify({ result: sha })})`;
+                yield* store.delegate(OWNER, id, [], {
+                  title: id,
+                  event: { type: "start", deliveryMode: "direct" },
+                });
+                yield* store.refreshDelegate(OWNER, id);
+              });
+              if (!restart) {
+                yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES(${project},'fixture',${cwd},'[]','now','now')`;
+                yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json) VALUES(${OWNER},${project},'fixture','replay','default','default','now','now','{}')`;
+                yield* submit("absent", absent);
+                yield* submit("fix", first);
+                yield* wait("fix", "failed");
+                const fix = commit();
+                git("push", "-q", "origin", "main");
+                status = "passed";
+                yield* submit("fix", fix);
+                yield* wait("fix", "passed");
+                const done = (yield* store.listRoadmap()).find((r) => r.id === "fix");
+                assert.equal(done?.loop?.publishedSha, fix);
+                assert.equal(done?.loop?.stage, "done");
+                const stale = yield* store.delegate(OWNER, "fix", undefined, undefined, {
+                  type: "ci",
+                  sha: first,
+                  status: "passed",
+                });
+                assert.deepEqual(stale, { ok: false, reason: "stale_sha" });
+                status = "none";
+                yield* submit("none", fix);
+                yield* wait("none", "none");
+                status = "pending";
+                yield* submit("restart", fix);
+                yield* wait("restart", "pending");
+                assert.equal(
+                  (yield* store.listRoadmap()).find((r) => r.id === "absent")?.loop?.stage,
+                  "coding",
+                );
+                yield* sql`UPDATE roadmap_delegates SET loop_json=json_set(loop_json,'$.pollAfter',0) WHERE item_id='restart'`;
+              } else {
+                yield* wait("restart", "passed");
+                assert.equal(
+                  (yield* store.listRoadmap()).find((r) => r.id === "restart")?.loop?.stage,
+                  "done",
+                );
+              }
+              assert.deepEqual(yield* store.load(OWNER), { items: [], dispatches: [] });
+              assert.deepEqual(fixture.turns, []);
+            }).pipe(
+              Effect.provide(serverLayer(fixture, dbPath, "runtime")),
+              Effect.provideService(DeliveryProbe, async (root, sha, mode) => {
+                assert.equal(root, cwd);
+                if (mode === "ci") return { status, url: "https://example.org/check" };
+                return git("ls-remote", "origin", "refs/heads/main").split("\t")[0] === sha
+                  ? { published: sha, prUrl: undefined }
+                  : null;
+              }),
+            );
+          yield* run(false);
+          status = "passed";
+          yield* run(true);
+        }),
+      ),
+  );
   it.effect("tracks delegated deliveries without wakes or queue reservations", () =>
     withTempDb((dbPath) =>
       Effect.gen(function* () {

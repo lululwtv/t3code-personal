@@ -1,3 +1,4 @@
+import { startDelivery } from "./DelegateDelivery.ts";
 import {
   ThreadId,
   type RoadmapEvent,
@@ -112,7 +113,13 @@ const decodeStages = Schema.decodeUnknownEffect(
 const LoopJson = Schema.fromJsonString(DeliveryLoop);
 const decodeLoop = Schema.decodeUnknownEffect(LoopJson);
 const encodeLoop = Schema.encodeEffect(LoopJson);
-const loopView = ({ heldStage: _heldStage, ownerProgress: _progress, ...view }: DeliveryLoop) => ({
+const loopView = ({
+  heldStage: _heldStage,
+  ownerProgress: _progress,
+  pollCount: _count,
+  pollAfter: _after,
+  ...view
+}: DeliveryLoop) => ({
   ...view,
   reviewedSha: null,
   verdict: null,
@@ -440,6 +447,7 @@ const make = Effect.gen(function* () {
 
   // Display-only deliveries never enter the dispatch queue or the owner wake stream.
   const roadmapChanges = yield* PubSub.unbounded<string>();
+  const signalDelivery = yield* startDelivery((owner) => PubSub.publish(roadmapChanges, owner));
   const delegate = Effect.fn("OwnerWorkStore.delegate")(
     function* (
       owner: string,
@@ -483,7 +491,12 @@ const make = Effect.gen(function* () {
           const event = create?.event ?? report;
           if (!event) return null;
           const loop = row ? yield* decodeLoop(row.loop_json) : null;
-          const result = reduceDeliveryLoop(loop, event, now);
+          const result =
+            event.type === "code_ready" &&
+            loop?.headSha === event.sha &&
+            (loop.stage === "ci" || loop.stage === "done")
+              ? { ok: true as const, duplicate: true, loop, requiredStep: requiredStep(loop) }
+              : reduceDeliveryLoop(loop, event, now);
           if (!result.ok) return result;
           const json = yield* encodeLoop(result.loop);
           const deps = yield* encodeDependencies([...new Set(dependencies)]);
@@ -495,7 +508,10 @@ const make = Effect.gen(function* () {
           return result;
         }),
       );
-      if (result?.ok) yield* PubSub.publish(roadmapChanges, owner);
+      if (result?.ok) {
+        yield* PubSub.publish(roadmapChanges, owner);
+        if (!result.duplicate) yield* signalDelivery;
+      }
       return result;
     },
     Effect.mapError((cause) => new PersistenceSqlError({ operation: "roadmapDelegate", cause })),
@@ -614,7 +630,9 @@ const make = Effect.gen(function* () {
     refreshDelegate: Effect.fn("OwnerWorkStore.refreshDelegate")((owner, id) =>
       sql`SELECT 1 FROM roadmap_delegates WHERE item_id=${id} AND owner_thread_id=${owner}`.pipe(
         Effect.flatMap((rows) =>
-          rows.length ? PubSub.publish(roadmapChanges, owner) : Effect.void,
+          rows.length
+            ? PubSub.publish(roadmapChanges, owner).pipe(Effect.andThen(signalDelivery))
+            : Effect.void,
         ),
         Effect.asVoid,
         Effect.mapError(
