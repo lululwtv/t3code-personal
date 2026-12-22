@@ -92,7 +92,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child agent with a task and no parent history. For follow-ups and handovers, use handoverContext for affected open commitments. For external messages include senderContext with source references. No secrets or private rule text in briefs. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`.",
+    "Project mains splitting implementation work supply dependsOn with prerequisite task IDs (display only). Start one child agent with a task and no parent history. For follow-ups and handovers, use handoverContext for affected open commitments. For external messages include senderContext with source references. No secrets or private rule text in briefs. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`.",
   parameters: OrchestratorMcpDelegateTaskInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,

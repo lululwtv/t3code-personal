@@ -927,6 +927,50 @@ describe("delivery loops through owner MCP tools", () => {
     ),
   );
 
+  it.effect("tracks delegated deliveries without wakes or queue reservations", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          const project = liveThreadShell(OWNER).projectId;
+          yield* (yield* ServerSettingsService).updateSettings({
+            projectMainThreadIds: { [project]: OWNER },
+            projectSettingsOverrides: { [project]: { deliveryMode: "direct" } },
+          });
+          const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+          const store = yield* OwnerWorkStore.OwnerWorkStore;
+          yield* loop.registerDelegate(OWNER, "one", "Build");
+          yield* loop.registerDelegate(OWNER, "two", "Publish", ["one"]);
+          yield* loop.registerDelegate(OWNER, "two", "Replay", []);
+          const edit = (dependsOn: string[]) =>
+            call(OWNER, "loop_start", { itemId: "one", dependsOn });
+          for (const id of ["two", "one", "missing"]) assert.isTrue((yield* edit([id])).isError);
+          const rows = yield* store.listRoadmap();
+          assert.lengthOf(rows, 2);
+          assert.deepEqual(rows.find((row) => row.id === "two")?.dependsOn, ["one"]);
+          structured(yield* call(OWNER, "loop_start", { itemId: "two", dependsOn: [] }));
+          structured(yield* edit(["two"]));
+          const step = (event: Record<string, unknown>) =>
+            call(OWNER, "loop_report", { itemId: "one", event });
+          structured(yield* step(ready));
+          structured(yield* step({ type: "published", sha: "abc" }));
+          assert.isTrue((yield* step({ type: "ci", sha: "old", status: "passed" })).isError);
+          structured(yield* step({ type: "ci", sha: "abc", status: "passed" }));
+          const done = (yield* store.listRoadmap()).find((row) => row.id === "one");
+          assert.equal(done?.status, "completed");
+          assert.deepEqual(Object.keys(done?.stageTimestamps ?? {}), [
+            "coding",
+            "publishing",
+            "ci",
+            "done",
+          ]);
+          assert.deepEqual(yield* store.load(OWNER), { items: [], dispatches: [] });
+          structured(yield* send("a", "Task A"));
+          assert.equal((yield* store.load(OWNER)).items[0]?.status, "active");
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+      }),
+    ),
+  );
   it.effect("only accepts the owning thread and excludes user controls from reports", () =>
     withTempDb((dbPath) =>
       Effect.gen(function* () {

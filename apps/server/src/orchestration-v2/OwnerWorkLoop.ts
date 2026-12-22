@@ -209,10 +209,18 @@ export class OwnerWorkLoop extends Context.Service<
       noticeId: number,
       outcome: OwnerWorkStore.NoticeOutcome,
     ) => Effect.Effect<boolean, OwnerWorkLoopError>;
+    readonly registerDelegate: (
+      owner: ThreadId,
+      id: string | null,
+      title: string,
+      deps?: readonly string[],
+      childThreadId?: ThreadId | null,
+    ) => Effect.Effect<void, OwnerWorkLoopError>;
     readonly startLoop: (input: {
       readonly callerThreadId: ThreadId;
       readonly itemId: string;
       readonly maxRounds?: number;
+      readonly dependsOn?: readonly string[];
     }) => Effect.Effect<DeliveryResult, OwnerWorkLoopError>;
     readonly reportLoop: (input: {
       readonly callerThreadId: ThreadId;
@@ -966,7 +974,10 @@ const make = Effect.gen(function* () {
     callerThreadId: ThreadId,
     itemId: string,
     event: DeliveryEvent,
+    dependsOn?: readonly string[],
   ) {
+    const passive = yield* store.delegate(callerThreadId, itemId, dependsOn, undefined, event);
+    if (passive) return passive;
     const now = DateTime.formatIso(yield* DateTime.now);
     const result = yield* applyWithNotices(callerThreadId, (state) => {
       const item = state.items.find((entry) => entry.id === itemId);
@@ -1003,9 +1014,27 @@ const make = Effect.gen(function* () {
       if (current.projectMainThreadIds[shell.projectId] !== caller) return false;
       return yield* store.finishNotice(noticeId, caller, shell.projectId, outcome);
     }, Effect.mapError(toLoopError)),
+    registerDelegate: Effect.fn("OwnerWorkLoop.registerDelegate")(function* (
+      owner,
+      id,
+      title,
+      deps,
+      childThreadId,
+    ) {
+      const shell = yield* threads.getThreadShell(owner);
+      const current = yield* settings.getSettings;
+      if (!isLive(shell) || current.projectMainThreadIds[shell.projectId] !== owner) return;
+      const { deliveryMode } = resolveProjectSettings(current, shell.projectId).settings;
+      yield* store.delegate(owner, id, deps, {
+        ...(childThreadId !== undefined ? { childThreadId } : {}),
+        title,
+        event: { type: "start", deliveryMode },
+      });
+    }, Effect.mapError(toLoopError)),
     startLoop: Effect.fn("OwnerWorkLoop.startLoop")(function* ({
       callerThreadId,
       itemId,
+      dependsOn,
       ...options
     }) {
       const shell = yield* threads
@@ -1014,11 +1043,16 @@ const make = Effect.gen(function* () {
       if (!shell) return { ok: false, reason: "unknown_item" } as const;
       const current = yield* settings.getSettings.pipe(Effect.mapError(toLoopError));
       const { deliveryMode } = resolveProjectSettings(current, shell.projectId).settings;
-      return yield* advanceLoop(callerThreadId, itemId, {
-        ...options,
-        type: "start",
-        deliveryMode,
-      });
+      return yield* advanceLoop(
+        callerThreadId,
+        itemId,
+        {
+          ...options,
+          type: "start",
+          deliveryMode,
+        },
+        dependsOn,
+      );
     }),
     reportLoop: Effect.fn("OwnerWorkLoop.reportLoop")(({ callerThreadId, itemId, event }) => {
       // Only trusted user controls may cancel a loop or release an escalation.
@@ -1608,6 +1642,7 @@ export const layer = Layer.effect(
       settleAfterTurn,
     } = yield* make;
     const engine = yield* Orchestrator.OrchestratorV2;
+    const roadmap = yield* OwnerWorkStore.OwnerWorkStore;
     yield* reconcileFollowUps;
     const recoverStartup = yield* snapshotStartupRecovery;
     yield* forkParked(
@@ -1618,6 +1653,14 @@ export const layer = Layer.effect(
           if (!TERMINAL_RUN_STATUSES.has(status)) return Effect.void;
           return settleAfterTurn(threadId, id, status);
         }
+        if (event.type === "subagent.updated")
+          return roadmap.refreshDelegate(event.threadId, event.payload.id).pipe(
+            Effect.catch(Effect.logWarning),
+            Effect.andThen(() => {
+              const dep = dependencyFromEvent(event);
+              return dep ? reconcileDependency(event.threadId, dep) : Effect.void;
+            }),
+          );
         const dependency = dependencyFromEvent(event);
         // A delayed terminal update can outlive the run it describes.
         if (dependency?.kind === "task") return reconcileDependency(event.threadId, dependency);

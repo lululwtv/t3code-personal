@@ -36,6 +36,8 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as OwnerWorkStore from "../orchestration-v2/OwnerWorkStore.ts";
+import * as OwnerWorkLoop from "../orchestration-v2/OwnerWorkLoop.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -205,6 +207,7 @@ const readDelegatedTaskStatusTranscript = Effect.fn("readDelegatedTaskStatusTran
         .replace(delegatedPrompt, () =>
           JSON.stringify(
             taskPrompt({
+              role: handover ? "implementation" : "research",
               task: delegatedPrompt,
               ...(handover ? { handoverContext: handover, senderContext } : {}),
             }),
@@ -381,7 +384,15 @@ describe("orchestrator MCP toolkit", () => {
           model: codexModel,
         }),
       ]);
+      const work = OwnerWorkLoop.layerService.pipe(
+        Layer.provideMerge(OwnerWorkStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+        Layer.provide(layerOrchestration),
+        Layer.provide(
+          ServerSettings.layerTest({ projectMainThreadIds: { [projectId]: parentThreadId } }),
+        ),
+      );
       const layerTest = layerOrchestratorToolkit.pipe(
+        Layer.provideMerge(work),
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provideMerge(layerOrchestration),
         Layer.provide(
@@ -486,6 +497,7 @@ describe("orchestrator MCP toolkit", () => {
         const delegationStartSequence = yield* orchestrator.getThreadEventSequence(parentThreadId);
         const delegatedCall = yield* invoke("delegate_task", {
           task: delegatedPrompt,
+          role: handover ? "implementation" : "research",
           ...(handover ? { title: delegatedPrompt, handoverContext: handover, senderContext } : {}),
           target: {
             providerInstanceId: codexInstanceId,
@@ -498,6 +510,11 @@ describe("orchestrator MCP toolkit", () => {
           delegatedCall.structuredContent,
         ).pipe(Effect.orDie);
         expect(delegatedStart.childRunId).not.toBeNull();
+        const store = yield* OwnerWorkStore.OwnerWorkStore;
+        const rows = yield* store.listRoadmap();
+        expect(rows.map((r) => r.id)).toEqual(handover ? [delegatedStart.taskId] : []);
+        if (handover) expect(rows[0]?.childThreadId).toEqual(delegatedStart.childThreadId);
+        expect((yield* store.load(parentThreadId)).dispatches).toEqual([]);
         yield* orchestrator
           .streamStoredEventsFrom({
             threadId: parentThreadId,

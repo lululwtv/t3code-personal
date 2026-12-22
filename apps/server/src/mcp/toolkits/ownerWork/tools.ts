@@ -109,8 +109,13 @@ export const OwnerWorkToolkit = Toolkit.make(
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("loop_start", {
     ...shared,
-    description: "Start or read an item's delivery loop.",
-    parameters: Schema.Struct({ itemId: ItemId, maxRounds: Schema.optionalKey(Schema.Number) }),
+    description:
+      "Start or read a delivery loop. For delegated tasks use taskId as itemId and supply dependsOn to replace dependencies ([] clears).",
+    parameters: Schema.Struct({
+      itemId: ItemId,
+      dependsOn: Schema.optionalKey(Schema.Array(Schema.String)),
+      maxRounds: Schema.optionalKey(Schema.Number),
+    }),
     success: LoopResult,
   })
     .annotate(Tool.Destructive, false)

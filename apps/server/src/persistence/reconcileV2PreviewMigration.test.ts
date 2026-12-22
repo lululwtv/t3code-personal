@@ -124,6 +124,7 @@ describe("V2 preview upgrade", () => {
         [143, "OwnerWorkNotices"],
         [144, "SlackOwnerWorkNotices"],
         [145, "SlackOriginWorkspace"],
+        [146, "RoadmapDelegates"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

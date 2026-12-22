@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -861,6 +862,10 @@ export const DeliveryLoopView = Schema.Struct({
 export type DeliveryLoopView = typeof DeliveryLoopView.Type;
 
 export const RoadmapItem = Schema.Struct({
+  dependsOn: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  childThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  childStatus: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  stageTimestamps: Schema.optionalKey(Schema.Record(Schema.String, IsoDateTime)),
   id: Schema.String,
   loop: Schema.NullOr(DeliveryLoopView),
   loopUnreadable: Schema.optionalKey(Schema.Literal(true)),

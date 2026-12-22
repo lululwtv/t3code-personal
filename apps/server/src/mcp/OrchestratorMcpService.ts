@@ -3170,6 +3170,26 @@ const make = Effect.gen(function* () {
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
       );
+      const register = Effect.fn("registerRoadmapDelegate")(function* (
+        owner: ThreadId,
+        id: string | null,
+        childThreadId?: ThreadId | null,
+      ) {
+        if (input.role !== "implementation" || (!id && !input.dependsOn?.length)) return;
+        const loop = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+        if (Option.isSome(loop))
+          yield* loop.value
+            .registerDelegate(
+              owner,
+              id,
+              firstLineTitle(input.title) ??
+                firstLineTitle(input.task)?.slice(0, 512) ??
+                "Implementation",
+              input.dependsOn,
+              childThreadId,
+            )
+            .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
+      });
       const roleSelection =
         input.role === "implementation" || input.role === "test"
           ? settings.coderModel
@@ -3189,6 +3209,7 @@ const make = Effect.gen(function* () {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
         // The task's child runs as an ordinary thread there; this thread keeps the task.
+        yield* register(scope.thread.threadId, null);
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
           ...(title === undefined ? {} : { title }),
@@ -3207,6 +3228,7 @@ const make = Effect.gen(function* () {
             environmentId,
           },
         });
+        yield* register(scope.thread.threadId, taskId);
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
@@ -3241,6 +3263,7 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "delegate-task",
       });
+      yield* register(parent.thread.id, null);
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       const defaultSelection =
         (input.target?.model === undefined ? roleSelection : undefined) ??
@@ -3383,6 +3406,7 @@ const make = Effect.gen(function* () {
             );
           }
           const taskId = taskEvent.event.payload.id;
+          yield* register(parent.thread.id, taskId, taskEvent.event.payload.childThreadId);
           const childThreadId = taskEvent.event.payload.childThreadId;
           const childRunEvent = result.storedEvents.find(
             (stored) =>

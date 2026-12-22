@@ -198,6 +198,7 @@ const OrchestratorMcpHandoverContext = Schema.Struct({
 });
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  dependsOn: Schema.optionalKey(Schema.Array(Schema.String)),
   task: OrchestratorMcpPrompt,
   handoverContext: Schema.optional(OrchestratorMcpHandoverContext),
   senderContext: Schema.optional(

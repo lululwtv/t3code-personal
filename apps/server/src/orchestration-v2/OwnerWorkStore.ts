@@ -18,7 +18,13 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import { PersistenceDecodeError, PersistenceSqlError } from "../persistence/Errors.ts";
-import { DeliveryLoop, requiredStep, type DeliveryResult } from "./DeliveryLoop.ts";
+import {
+  DeliveryLoop,
+  reduceDeliveryLoop,
+  type DeliveryEvent,
+  requiredStep,
+  type DeliveryResult,
+} from "./DeliveryLoop.ts";
 import { ownerWorkNotice, slackNotice } from "./OwnerWorkNotice.ts";
 import {
   dependencyKey,
@@ -97,6 +103,12 @@ const DependencyJson = Schema.fromJsonString(
 );
 const decodeDependency = Schema.decodeUnknownEffect(DependencyJson);
 const encodeDependency = Schema.encodeEffect(DependencyJson);
+const DependenciesJson = Schema.fromJsonString(Schema.Array(Schema.String));
+const encodeDependencies = Schema.encodeEffect(DependenciesJson);
+const decodeDependencies = Schema.decodeUnknownEffect(DependenciesJson);
+const decodeStages = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+);
 const LoopJson = Schema.fromJsonString(DeliveryLoop);
 const decodeLoop = Schema.decodeUnknownEffect(LoopJson);
 const encodeLoop = Schema.encodeEffect(LoopJson);
@@ -191,6 +203,17 @@ export class OwnerWorkStore extends Context.Service<
     readonly load: (
       ownerThreadId: string,
     ) => Effect.Effect<OwnerWorkState, PersistenceSqlError | PersistenceDecodeError>;
+    readonly delegate: (
+      owner: string,
+      id: string | null,
+      dependencies?: readonly string[],
+      create?: { childThreadId?: ThreadId | null; title: string; event: DeliveryEvent },
+      report?: DeliveryEvent,
+    ) => Effect.Effect<DeliveryResult | null, PersistenceSqlError>;
+    readonly refreshDelegate: (
+      owner: string,
+      id: string,
+    ) => Effect.Effect<void, PersistenceSqlError>;
     readonly listRoadmap: () => Effect.Effect<ReadonlyArray<RoadmapItem>, PersistenceSqlError>;
     readonly watchRoadmap: Stream.Stream<RoadmapEvent, PersistenceSqlError>;
     /** Load, transition and persist one owner's work in a single transaction. */
@@ -415,9 +438,74 @@ const make = Effect.gen(function* () {
     return result;
   });
 
+  // Display-only deliveries never enter the dispatch queue or the owner wake stream.
+  const roadmapChanges = yield* PubSub.unbounded<string>();
+  const delegate = Effect.fn("OwnerWorkStore.delegate")(
+    function* (
+      owner: string,
+      id: string | null,
+      dependencies?: readonly string[],
+      create?: { childThreadId?: ThreadId | null; title: string; event: DeliveryEvent },
+      report?: DeliveryEvent,
+    ) {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const result = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const [row] =
+            id === null
+              ? []
+              : yield* sql<{
+                  loop_json: string;
+                }>`SELECT loop_json FROM roadmap_delegates WHERE owner_thread_id=${owner} AND item_id=${id}`;
+          if (row && create) return null;
+          if (dependencies?.length) {
+            const edges = yield* sql<{
+              item_id: string;
+              dependencies: string;
+            }>`SELECT item_id,dependencies FROM roadmap_delegates WHERE owner_thread_id=${owner} UNION ALL SELECT item_id,'[]' AS dependencies FROM owner_work_items WHERE owner_thread_id=${owner}`;
+            const graph = new Map<string, readonly string[]>();
+            for (const edge of edges)
+              graph.set(edge.item_id, yield* decodeDependencies(edge.dependencies));
+            const seen = new Set<string>();
+            const pending = [...dependencies];
+            for (const key of pending) {
+              if (key === id || !graph.has(key))
+                return yield* new PersistenceSqlError({
+                  operation: "Unknown, self or cyclic roadmap dependency",
+                  cause: key,
+                });
+              if (seen.has(key)) continue;
+              seen.add(key);
+              pending.push(...(graph.get(key) ?? []));
+            }
+          }
+          if (id === null || (!row && !create)) return null;
+          const event = create?.event ?? report;
+          if (!event) return null;
+          const loop = row ? yield* decodeLoop(row.loop_json) : null;
+          const result = reduceDeliveryLoop(loop, event, now);
+          if (!result.ok) return result;
+          const json = yield* encodeLoop(result.loop);
+          const deps = yield* encodeDependencies([...new Set(dependencies)]);
+          if (create) {
+            yield* sql`INSERT INTO roadmap_delegates VALUES(${id},${owner},${create.title},${now},${json},${deps},json_object('coding',${now}),${create.childThreadId ?? null})`;
+          } else if (!result.duplicate || dependencies !== undefined) {
+            yield* sql`UPDATE roadmap_delegates SET loop_json=${json}, dependencies=coalesce(${dependencies === undefined ? null : deps},dependencies),stages=CASE WHEN ${result.duplicate ? 1 : 0}=1 THEN stages ELSE json_set(stages,${"$." + result.loop.stage},${now}) END WHERE item_id=${id} AND owner_thread_id=${owner}`;
+          }
+          return result;
+        }),
+      );
+      if (result?.ok) yield* PubSub.publish(roadmapChanges, owner);
+      return result;
+    },
+    Effect.mapError((cause) => new PersistenceSqlError({ operation: "roadmapDelegate", cause })),
+  );
   const listRoadmap = Effect.fn("OwnerWorkStore.listRoadmap")(function* (owner?: string) {
     const rows = yield* sql<
-      Omit<RoadmapItem, "project" | "ticket" | "ownerArchived" | "loop" | "loopUnreadable"> & {
+      Omit<
+        RoadmapItem,
+        "dependsOn" | "project" | "ticket" | "ownerArchived" | "loop" | "loopUnreadable"
+      > & {
         loopJson: string | null;
         ownerArchived: 0 | 1;
         projectId: ProjectId | null;
@@ -446,7 +534,62 @@ const make = Effect.gen(function* () {
       `.pipe(
       Effect.mapError((cause) => new PersistenceSqlError({ operation: "listRoadmap", cause })),
     );
-    return yield* Effect.forEach(
+    const delegates = yield* sql<{
+      id: string;
+      title: string;
+      threadId: ThreadId;
+      createdAt: string;
+      loopJson: string;
+      dependencies: string;
+      stages: string;
+      childThreadId: ThreadId | null;
+      childStatus: string | null;
+      archived: number;
+      projectId: ProjectId | null;
+      projectTitle: string | null;
+    }>`
+ SELECT d.item_id AS id,d.title,d.owner_thread_id AS "threadId",d.created_at AS "createdAt",d.loop_json AS "loopJson",d.dependencies,d.stages,coalesce(s.child_thread_id,d.child_thread_id) AS "childThreadId",s.status AS "childStatus", (t.archived_at IS NOT NULL) AS archived,t.project_id AS "projectId",p.title AS "projectTitle"
+ FROM roadmap_delegates d LEFT JOIN orchestration_v2_projection_subagents s ON s.subagent_id=d.item_id AND s.thread_id=d.owner_thread_id
+ LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id=d.owner_thread_id LEFT JOIN projection_projects p ON p.project_id=t.project_id
+ WHERE t.deleted_at IS NULL ${owner === undefined ? sql`` : sql`AND d.owner_thread_id=${owner}`}`.pipe(
+      Effect.mapError((cause) => new PersistenceSqlError({ operation: "roadmapDelegates", cause })),
+    );
+    const passive = yield* Effect.forEach(
+      delegates,
+      ({ dependencies, stages, loopJson, archived, projectId, projectTitle, ...row }) =>
+        Effect.gen(function* () {
+          const { loop, ...marker } = yield* readLoop(loopJson);
+          return {
+            ...row,
+            ...marker,
+            ownerArchived: !!archived,
+            project: projectId ? { id: projectId, title: projectTitle ?? projectId } : null,
+            waitsOn: null,
+            ticket: null,
+            updatedAt: loop?.updatedAt ?? row.createdAt,
+            loop: loop ? loopView(loop) : null,
+            dependsOn: yield* decodeDependencies(dependencies).pipe(
+              Effect.mapError(
+                (cause) => new PersistenceSqlError({ operation: "decodeDependencies", cause }),
+              ),
+            ),
+            stageTimestamps: yield* decodeStages(stages).pipe(
+              Effect.mapError(
+                (cause) => new PersistenceSqlError({ operation: "decodeStages", cause }),
+              ),
+            ),
+            status:
+              loop?.stage === "done"
+                ? "completed"
+                : row.childStatus === "cancelled"
+                  ? "cancelled"
+                  : !loop || row.childStatus === "failed" || row.childStatus === "interrupted"
+                    ? "stalled"
+                    : "active",
+          } satisfies RoadmapItem;
+        }),
+    );
+    const regular = yield* Effect.forEach(
       rows,
       ({ projectId, projectTitle, ticketKey, ticketUrl, loopJson, ...row }) =>
         Effect.gen(function* () {
@@ -454,6 +597,7 @@ const make = Effect.gen(function* () {
           return {
             ...row,
             ...marker,
+            dependsOn: [],
             loop: loop ? loopView(loop) : null,
             ownerArchived: row.ownerArchived === 1,
             project:
@@ -462,9 +606,22 @@ const make = Effect.gen(function* () {
           };
         }),
     );
+    return [...regular, ...passive];
   });
 
   return OwnerWorkStore.of({
+    delegate,
+    refreshDelegate: Effect.fn("OwnerWorkStore.refreshDelegate")((owner, id) =>
+      sql`SELECT 1 FROM roadmap_delegates WHERE item_id=${id} AND owner_thread_id=${owner}`.pipe(
+        Effect.flatMap((rows) =>
+          rows.length ? PubSub.publish(roadmapChanges, owner) : Effect.void,
+        ),
+        Effect.asVoid,
+        Effect.mapError(
+          (cause) => new PersistenceSqlError({ operation: "refreshDelegate", cause }),
+        ),
+      ),
+    ),
     changes: Stream.fromPubSub(committed),
     hasAssigner: Effect.fn("OwnerWorkStore.hasAssigner")(function* (owner, sender) {
       const cutoff = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { hours: 24 }));
@@ -496,6 +653,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // Subscribe before reading so a commit during the snapshot cannot be missed.
         const subscription = yield* PubSub.subscribe(committed);
+        const extra = yield* PubSub.subscribe(roadmapChanges);
         const items = yield* listRoadmap();
         const previous = Map.groupBy(items, (item) => item.threadId);
         // A missing thread projection leaves only item IDs to match on the first upsert.
@@ -503,7 +661,7 @@ const make = Effect.gen(function* () {
         previous.delete(null);
         return Stream.concat(
           Stream.make({ type: "snapshot" as const, items }),
-          Stream.fromSubscription(subscription).pipe(
+          Stream.merge(Stream.fromSubscription(subscription), Stream.fromSubscription(extra)).pipe(
             Stream.mapEffect((owner) =>
               Effect.map(listRoadmap(owner), (rows) => ({
                 type: "upsert" as const,
