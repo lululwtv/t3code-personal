@@ -159,8 +159,11 @@ async function existingPath(path: string): Promise<string> {
     return await NodeFSP.realpath(path);
   } catch (error) {
     if (!hasFsCode(error, "ENOENT")) throw error;
-    if (await NodeFSP.lstat(path).catch(() => undefined))
-      throw new CodexRuntimeHomeError({ message: `Dangling link at ${path}` });
+    const entry = await NodeFSP.lstat(path).catch((cause) => {
+      if (!hasFsCode(cause, "ENOENT")) throw cause;
+    });
+    if (entry && !entry.isSymbolicLink()) return NodeFSP.realpath(path);
+    if (entry) throw new CodexRuntimeHomeError({ message: `Dangling link at ${path}` });
     return NodePath.join(await existingPath(NodePath.dirname(path)), NodePath.basename(path));
   }
 }
