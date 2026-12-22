@@ -1028,6 +1028,15 @@ describe("delivery loops through owner MCP tools", () => {
                   }),
                 );
                 yield* wait("none", "none");
+                const noChecks = () =>
+                  store
+                    .listRoadmap()
+                    .pipe(Effect.map((rows) => rows.find((row) => row.id === "none")?.loop));
+                assert.isUndefined((yield* noChecks())?.noCiConfirmed);
+                yield* sql`UPDATE roadmap_delegates SET loop_json=json_set(loop_json,'$.pollCount',24) WHERE item_id='none'`;
+                const final = yield* noChecks();
+                assert.equal(final?.noCiConfirmed, true);
+                assert.equal(final?.ci, null);
                 status = "pending";
                 yield* submit("restart", fix);
                 yield* wait("restart", "pending");

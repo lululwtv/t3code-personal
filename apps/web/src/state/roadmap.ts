@@ -7,6 +7,12 @@ import type {
 } from "@t3tools/contracts";
 import { chunksOf } from "effect/Array";
 
+export function roadmapDisplayItem(item: RoadmapItem, pending: boolean): RoadmapItem {
+  if (pending || item.loop?.stage === "escalated") return { ...item, status: "stalled" };
+  if (item.loop?.noCiConfirmed && item.status === "active") return { ...item, status: "completed" };
+  return item;
+}
+
 export const deliverySteps = ["coding", "publishing", "ci", "done"] as const;
 
 export function deliveryProgress(stage: DeliveryLoopView["stage"]) {

@@ -60,7 +60,7 @@ function MapNode({
       className={cn(
         "absolute grid h-[72px] w-44 grid-cols-[16px_minmax(0,1fr)] gap-2 rounded-lg border bg-card p-2.5 text-left transition-[opacity,border-color] duration-300 hover:border-muted-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring motion-reduce:transition-none",
         selected ? "border-primary ring-1 ring-primary" : "border-border",
-        dimmed && "opacity-35",
+        dimmed && "border-border/40 [&>span]:opacity-35",
       )}
     >
       <span
@@ -69,6 +69,7 @@ function MapNode({
           "mt-0.5 flex size-4 items-center justify-center rounded-full border-2 border-muted-foreground",
           item.status === "completed" && "border-success bg-success text-background",
           item.status === "active" && "border-4 border-primary",
+          item.status === "stalled" && "border-4 border-warning",
           (item.status === "blocked" || item.status === "ready") && "border-dashed",
         )}
       >
@@ -82,6 +83,7 @@ function MapNode({
           className={cn(
             "mt-1 block truncate text-xs text-muted-foreground",
             item.status === "active" && "text-primary",
+            item.status === "stalled" && "text-warning",
           )}
         >
           {label}
@@ -113,11 +115,16 @@ export function RoadmapMap({
     active: gt`In progress`,
     blocked: gt`Blocked`,
     paused: gt`Paused`,
-    stalled: gt`Stalled`,
+    stalled: gt`Needs you`,
     completed: gt`Done`,
     cancelled: gt`Cancelled`,
     superseded: gt`Superseded`,
   };
+  const labelFor = (item: RoadmapItem) =>
+    item.status === "completed" && item.loop?.noCiConfirmed
+      ? gt`Pushed, no CI`
+      : status[item.status];
+  const attention = items.filter((item) => item.status === "stalled").length;
   const active = graph.nodes.filter((node) => node.item.status === "active");
   const pending = graph.nodes.filter(
     (node) => !["completed", "cancelled", "superseded"].includes(node.item.status),
@@ -155,6 +162,11 @@ export function RoadmapMap({
           className="flex-1 text-sm text-muted-foreground"
           role="status"
         >{gt`${items.filter((item) => item.status === "completed").length} done, ${items.filter((item) => item.status === "active").length} in progress`}</p>
+        {attention > 0 && (
+          <span className="text-sm font-medium text-warning">
+            {gt`Needs you`} · {attention}
+          </span>
+        )}
         {(showOlder || graph.hidden > 0) && (
           <Button
             size="sm"
@@ -248,7 +260,7 @@ export function RoadmapMap({
                 )}
                 key={node.item.id}
                 {...node}
-                label={status[node.item.status]}
+                label={labelFor(node.item)}
                 selected={selected?.id === node.item.id}
                 dimmed={
                   !!selected &&
@@ -262,12 +274,20 @@ export function RoadmapMap({
           </div>
         </div>
       )}
-      <div className="mt-3 min-h-36 border-t pt-3" aria-live="polite">
+      <div className="mt-3 border-t pt-3" aria-live="polite">
         {selected ? (
           <>
             <div className="flex flex-wrap items-center gap-3">
               <strong className="text-sm">{roadmapItemTitle(selected.title, selected.id)}</strong>
-              <span className="text-sm text-muted-foreground">{status[selected.status]}</span>
+              <span
+                className={
+                  selected.status === "stalled"
+                    ? "text-sm text-warning"
+                    : "text-sm text-muted-foreground"
+                }
+              >
+                {labelFor(selected)}
+              </span>
               {ownerLink && (
                 <Link {...ownerLink} className="text-sm text-primary underline underline-offset-4">
                   {selected.ownerArchived ? gt`View archived chat` : gt`Open chat`}
@@ -299,7 +319,7 @@ export function RoadmapMap({
                     return item ? (
                       <div key={id}>
                         <Button variant="link" size="sm-multiline" onClick={() => pick(id)}>
-                          {roadmapItemTitle(item.title, item.id)} ({status[item.status]})
+                          {roadmapItemTitle(item.title, item.id)} ({labelFor(item)})
                         </Button>
                       </div>
                     ) : (

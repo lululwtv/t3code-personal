@@ -18,6 +18,7 @@ import { Button } from "../components/ui/button";
 import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { SidebarInset } from "../components/ui/sidebar";
 import { orchestrationEnvironment } from "../state/orchestration";
+import { useQuietThreadShells } from "../state/entities";
 import {
   deliveryFixRounds,
   deliveryProgress,
@@ -25,6 +26,7 @@ import {
   groupRoadmap,
   roadmapOutcome,
   roadmapOwnerLink,
+  roadmapDisplayItem,
   roadmapOwners,
   roadmapItemTitle,
   threadTokenSummary,
@@ -72,6 +74,20 @@ function EnvironmentRoadmap({
     orchestrationEnvironment.roadmap({ environmentId, input: {} }),
   );
   const groups = groupRoadmap(data ?? []);
+  const shells = useQuietThreadShells();
+  const pending = new Set(
+    shells
+      .filter(
+        (thread) =>
+          thread.environmentId === environmentId &&
+          (thread.hasPendingApprovals || thread.hasPendingUserInput),
+      )
+      .map((thread) => thread.id),
+  );
+  const displayItems =
+    data?.map((item) =>
+      roadmapDisplayItem(item, !!item.childThreadId && pending.has(item.childThreadId)),
+    ) ?? [];
   const { firstItem, batches } = roadmapOwners(groups);
   const [showUsage, setShowUsage] = useState(false);
   const diagnostics = useEnvironmentScope(environmentId, AuthDiagnosticsReadScope);
@@ -104,8 +120,8 @@ function EnvironmentRoadmap({
       )}
       {data && data.length > 0 && (
         <>
-          <RoadmapLive environmentId={environmentId} items={data} />
-          <RoadmapMap environmentId={environmentId} items={data} />
+          <RoadmapLive environmentId={environmentId} items={displayItems} />
+          <RoadmapMap environmentId={environmentId} items={displayItems} />
         </>
       )}
       {canShow && (
