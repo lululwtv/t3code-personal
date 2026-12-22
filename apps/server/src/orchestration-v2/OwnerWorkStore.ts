@@ -1,4 +1,4 @@
-import { startDelivery } from "./DelegateDelivery.ts";
+import { deliveryBase, startDelivery } from "./DelegateDelivery.ts";
 import {
   ThreadId,
   type RoadmapEvent,
@@ -457,6 +457,13 @@ const make = Effect.gen(function* () {
       report?: DeliveryEvent,
     ) {
       const now = DateTime.formatIso(yield* DateTime.now);
+      const [project] =
+        create && id
+          ? yield* sql<{
+              cwd: string;
+            }>`SELECT p.workspace_root cwd FROM orchestration_v2_projection_threads t JOIN projection_projects p ON p.project_id=t.project_id WHERE t.thread_id=${owner}`
+          : [];
+      const base = project ? yield* deliveryBase(project.cwd) : undefined;
       const result = yield* sql.withTransaction(
         Effect.gen(function* () {
           const [row] =
@@ -498,7 +505,9 @@ const make = Effect.gen(function* () {
               ? { ok: true as const, duplicate: true, loop, requiredStep: requiredStep(loop) }
               : reduceDeliveryLoop(loop, event, now);
           if (!result.ok) return result;
-          const json = yield* encodeLoop(result.loop);
+          const json = yield* encodeLoop(
+            base ? { ...result.loop, deliveryBase: base } : result.loop,
+          );
           const deps = yield* encodeDependencies([...new Set(dependencies)]);
           if (create) {
             yield* sql`INSERT INTO roadmap_delegates VALUES(${id},${owner},${create.title},${now},${json},${deps},json_object('coding',${now}),${create.childThreadId ?? null})`;

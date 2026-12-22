@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Bound git and gh subprocesses share the probe abort signal.
 import * as NodeChildProcess from "node:child_process";
+import { delegatedCompletionReport } from "./delegatedCompletion.ts";
 import * as NodeUtil from "node:util";
 import { parseGitRemoteRepository } from "@t3tools/shared/git";
 import * as Context from "effect/Context";
@@ -17,11 +18,35 @@ const encodeStages = Schema.encodeEffect(
 );
 const run = NodeUtil.promisify(NodeChildProcess.execFile);
 const full = /^[a-f0-9]{40}$/;
+export const deliveryBase = (cwd: string) =>
+  Effect.promise(async (signal) => {
+    try {
+      const { stdout } = await run("git", ["ls-remote", "origin", "refs/heads/main"], {
+        cwd,
+        signal,
+        timeout: 5000,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      });
+      const sha = stdout.split("\t")[0];
+      return sha && full.test(sha) ? sha : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+
+function deliveryCandidates(result: string | null) {
+  const structured = delegatedCompletionReport(result).completion?.commitShas;
+  const values = structured ?? result?.match(/\b[0-9a-f]{40}\b/gi) ?? [];
+  const unique = [...new Set(values.map((value) => value.toLowerCase()))];
+  return unique.length <= 16 && unique.every((value) => full.test(value)) ? unique : [];
+}
+
 const observe = async (
   cwd: string,
   sha: string,
   mode: "direct" | "pr" | "ci",
   signal: AbortSignal,
+  base?: string,
 ) => {
   const command = async (bin: string, args: string[]) =>
     (await run(bin, args, { cwd, signal, timeout: 15000, maxBuffer: 1048576 })).stdout.trim();
@@ -90,6 +115,13 @@ const observe = async (
     published = merge;
     prUrl = url.trim();
   }
+  if (
+    !base ||
+    !full.test(base) ||
+    published === base ||
+    (await api("compare/" + base + "..." + published + "?per_page=1", ".status")) !== "ahead"
+  )
+    return null;
   const relation = await api("compare/" + published + "...main?per_page=1", ".status");
   return relation === "identical" || relation === "ahead" ? { published, prUrl } : null;
 };
@@ -119,48 +151,59 @@ export const startDelivery = Effect.fn("DelegateDelivery.start")(function* (
  LEFT JOIN orchestration_v2_projection_subagents s ON s.subagent_id=d.item_id AND s.thread_id=d.owner_thread_id
  WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL AND json_valid(d.loop_json) AND json_extract(d.loop_json,'$.stage') IN ('coding','publishing','ci')`;
     let next = Infinity;
-    const cache = new Map<string, ReturnType<typeof observe>>();
+    const cache = new Map<string, Promise<Awaited<ReturnType<typeof observe>> | undefined>>();
     for (const row of rows) {
       yield* Effect.gen(function* () {
         let loop = yield* decodeLoop(row.json);
         const previousObservation = loop.ciObservation;
         const ci = loop.stage === "ci";
-        const hint = row.result?.match(/\b[0-9a-f]{40}\b/i)?.[0]?.toLowerCase();
-        if (
-          ci &&
-          hint &&
-          loop.headSha &&
-          full.test(loop.headSha) &&
-          hint !== loop.headSha &&
-          hint !== loop.publishedSha
-        )
-          return;
-        const sha = ci ? loop.publishedSha : hint;
-        if (!sha || !full.test(sha)) return;
+        const candidates = deliveryCandidates(row.result);
         const now = DateTime.toEpochMillis(yield* DateTime.now);
-        const key = row.stamp + ":" + sha;
-        if (!ci) {
+        const base = loop.deliveryBase;
+        if (!base || !full.test(base) || row.status !== "completed") return;
+        const mode = ci ? "ci" : loop.deliveryMode;
+        const read = (candidate: string) =>
+          Effect.promise((signal) => {
+            const key = [row.cwd, candidate, mode, base].join("\0");
+            const request =
+              cache.get(key) ??
+              probe(row.cwd, candidate, mode, signal, base).catch(() => undefined);
+            cache.set(key, request);
+            return request;
+          });
+        let sha: string;
+        let fact: Awaited<ReturnType<typeof observe>>;
+        if (ci) {
           if (
-            row.status !== "completed" ||
-            attempted.get(row.id) === key ||
-            (loop.ci?.status === "failed" && loop.headSha === sha)
+            !loop.publishedSha ||
+            !full.test(loop.publishedSha) ||
+            !candidates.includes(loop.headSha ?? "") ||
+            (loop.pollCount ?? 0) >= 24
           )
             return;
-          attempted.set(row.id, key);
-        } else {
-          if ((loop.pollCount ?? 0) >= 24 || (row.status && row.status !== "completed")) return;
           if (loop.pollAfter && loop.pollAfter > now) {
             next = Math.min(next, loop.pollAfter);
             return;
           }
+          sha = loop.publishedSha;
+          fact = (yield* read(sha)) ?? null;
+        } else {
+          const key = [row.stamp, ...candidates].join(":");
+          if (!candidates.length || attempted.get(row.id) === key) return;
+          attempted.set(row.id, key);
+          const matches = [];
+          for (const candidate of candidates) {
+            if (candidate === base) continue;
+            const observation = yield* read(candidate);
+            if (observation === undefined) return;
+            if (observation && "published" in observation) matches.push({ candidate, observation });
+          }
+          const match = matches[0];
+          if (matches.length !== 1 || !match) return;
+          sha = match.candidate;
+          fact = match.observation;
+          if (loop.ci?.status === "failed" && loop.headSha === sha) return;
         }
-        const mode = ci ? "ci" : loop.deliveryMode;
-        const cacheKey = row.cwd + "\0" + sha + mode;
-        const fact = yield* Effect.promise((signal) => {
-          const read = cache.get(cacheKey) ?? probe(row.cwd, sha, mode, signal).catch(() => null);
-          cache.set(cacheKey, read);
-          return read;
-        });
         const at = DateTime.formatIso(yield* DateTime.now);
         const stages: Record<string, string> = {};
         function apply(event: DeliveryEvent) {

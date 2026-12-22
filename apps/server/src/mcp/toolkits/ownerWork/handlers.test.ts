@@ -954,8 +954,9 @@ describe("delivery loops through owner MCP tools", () => {
             );
             return git("rev-parse", "HEAD");
           };
-          const first = commit();
+          const base = commit();
           git("push", "-q", "origin", "main");
+          const first = commit();
           const absent = commit();
           let status: "failed" | "passed" | "none" | "pending" = "failed";
           const fixture = yield* makeFixture;
@@ -987,8 +988,16 @@ describe("delivery loops through owner MCP tools", () => {
               if (!restart) {
                 yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES(${project},'fixture',${cwd},'[]','now','now')`;
                 yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json) VALUES(${OWNER},${project},'fixture','replay','default','default','now','now','{}')`;
+                for (const id of ["absent", "fix", "none", "restart", "old", "ambiguous"]) {
+                  yield* store.delegate(OWNER, id, [], {
+                    title: id,
+                    event: { type: "start", deliveryMode: "direct" },
+                  });
+                }
+                git("push", "-q", "origin", first + ":main");
+                yield* submit("old", base);
                 yield* submit("absent", absent);
-                yield* submit("fix", first);
+                yield* submit("fix", base + " " + first);
                 yield* wait("fix", "failed");
                 const fix = commit();
                 git("push", "-q", "origin", "main");
@@ -1005,11 +1014,28 @@ describe("delivery loops through owner MCP tools", () => {
                 });
                 assert.deepEqual(stale, { ok: false, reason: "stale_sha" });
                 status = "none";
-                yield* submit("none", fix);
+                yield* submit("ambiguous", first + " " + fix);
+                yield* submit(
+                  "none",
+                  JSON.stringify({
+                    status: "completed",
+                    commitShas: [fix],
+                    issueUrls: [],
+                    prUrls: [],
+                    blockers: [],
+                    links: [],
+                    summary: first,
+                  }),
+                );
                 yield* wait("none", "none");
                 status = "pending";
                 yield* submit("restart", fix);
                 yield* wait("restart", "pending");
+                for (const id of ["old", "ambiguous"])
+                  assert.equal(
+                    (yield* store.listRoadmap()).find((r) => r.id === id)?.loop?.stage,
+                    "coding",
+                  );
                 assert.equal(
                   (yield* store.listRoadmap()).find((r) => r.id === "absent")?.loop?.stage,
                   "coding",
@@ -1029,7 +1055,7 @@ describe("delivery loops through owner MCP tools", () => {
               Effect.provideService(DeliveryProbe, async (root, sha, mode) => {
                 assert.equal(root, cwd);
                 if (mode === "ci") return { status, url: "https://example.org/check" };
-                return git("ls-remote", "origin", "refs/heads/main").split("\t")[0] === sha
+                return sha !== absent && git("rev-list", "origin/main").split("\n").includes(sha)
                   ? { published: sha, prUrl: undefined }
                   : null;
               }),

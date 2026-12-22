@@ -25,6 +25,7 @@ export const DeliveryLoop = Schema.Struct({
   ciObservation: DeliveryLoopView.fields.ciObservation,
   pollCount: Schema.optionalKey(Schema.Int),
   pollAfter: Schema.optionalKey(Schema.Int),
+  deliveryBase: Schema.optionalKey(Schema.String),
   headSha,
   publishedSha,
   ci,
