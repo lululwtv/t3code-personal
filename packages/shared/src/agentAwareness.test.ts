@@ -9,13 +9,37 @@ import type {
 import { ProviderInstanceId, RuntimeRequestId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { projectThreadAwarenessV2 } from "./agentAwareness.ts";
+import { shouldAlertChat, projectThreadAwarenessV2 } from "./agentAwareness.ts";
 
 const NOW = "2026-05-22T12:00:00.000Z";
 
 const project = {
   title: "t3code",
 } satisfies Pick<Project, "title">;
+
+it("alerts for requests and mains, falling back to all chats without a live project main", () => {
+  const task = { id: "task", projectId: "project", archivedAt: null } as Parameters<
+    typeof shouldAlertChat
+  >[0];
+  const main = { ...task, id: "main" as typeof task.id };
+  const settings = {
+    notifyAllChats: false,
+    globalMainThreadId: null,
+    projectMainThreadIds: { [task.projectId]: main.id },
+  };
+  expect(shouldAlertChat(task, settings, main, false)).toBe(false);
+  expect(shouldAlertChat(task, settings, main, true)).toBe(true);
+  expect(shouldAlertChat(main, settings, main, false)).toBe(true);
+  expect(shouldAlertChat(task, { ...settings, globalMainThreadId: task.id }, main, false)).toBe(
+    true,
+  );
+  expect(shouldAlertChat(task, { ...settings, notifyAllChats: true }, main, false)).toBe(true);
+  expect(shouldAlertChat(task, settings, null, false)).toBe(true);
+  expect(
+    shouldAlertChat(task, settings, { ...main, archivedAt: DateTime.nowUnsafe() }, false),
+  ).toBe(true);
+  expect(shouldAlertChat(task, undefined, undefined, false)).toBe(true);
+});
 
 describe("projectThreadAwarenessV2", () => {
   const updatedAt = DateTime.makeUnsafe(NOW);

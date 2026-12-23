@@ -1,3 +1,4 @@
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import {
   isListedThreadLineage,
   type EnvironmentId,
@@ -13,6 +14,31 @@ import {
   backgroundWorkHoldsCompletion,
   monitorHoldsWakeCompletion,
 } from "./orchestrationV2PendingBackgroundWork.ts";
+
+type AlertThread = Pick<OrchestrationV2ThreadShell, "id" | "projectId" | "archivedAt">;
+export type ChatAlertSettings = Pick<
+  ServerSettings,
+  "notifyAllChats" | "projectMainThreadIds" | "globalMainThreadId"
+>;
+
+export function shouldAlertChat(
+  thread: AlertThread,
+  settings: ChatAlertSettings | null | undefined,
+  main: AlertThread | null | undefined,
+  needsUser: boolean,
+) {
+  return (
+    needsUser ||
+    !settings ||
+    settings.notifyAllChats ||
+    thread.id === settings.globalMainThreadId ||
+    !main ||
+    main.archivedAt != null ||
+    main.projectId !== thread.projectId ||
+    main.id !== settings.projectMainThreadIds?.[thread.projectId] ||
+    main.id === thread.id
+  );
+}
 
 export type AgentAwarenessPhase =
   | "starting"

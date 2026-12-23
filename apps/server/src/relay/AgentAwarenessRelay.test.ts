@@ -1,3 +1,4 @@
+import { ServerSettingsService } from "../serverSettings.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
@@ -163,6 +164,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
   options: {
     readonly respond?: (attempt: number) => Response;
     readonly failSecretRead?: (name: string) => boolean;
+    readonly mainId?: ThreadId;
     readonly linked?: boolean;
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
@@ -309,7 +311,12 @@ const makeTestRelay = Effect.fnUntraced(function* (
     deletedAt: null,
   };
   const relay = yield* AgentAwarenessRelay.make.pipe(
-    Effect.provide(EnvironmentKeys.layer),
+    Effect.provide([
+      ServerSettingsService.layerTest(
+        options.mainId ? { projectMainThreadIds: { [PROJECT_ID]: options.mainId } } : {},
+      ),
+      EnvironmentKeys.layer,
+    ]),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
     Effect.provideService(ServerEnvironment.ServerEnvironment, {
@@ -488,6 +495,29 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
+  it.effect("suppresses task failures until the main is archived", () =>
+    Effect.gen(function* () {
+      const mainId = ThreadId.make("main");
+      let archived = false;
+      const { relay, publications } = yield* makeTestRelay({
+        mainId,
+        readShell: (id) =>
+          Effect.succeed(
+            id === mainId
+              ? shell({ id, archivedAt: archived ? DateTime.makeUnsafe(NOW) : null })
+              : shell({ status: "failed", latestRunCompletedAt: DateTime.makeUnsafe(NOW) }),
+          ),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(
+        publications.some((p) => p.state !== null),
+        false,
+      );
+      archived = true;
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.at(-1)?.state?.phase, "failed");
+    }),
+  );
   it.effect("deduplicates state and republishes title changes", () =>
     Effect.gen(function* () {
       const { relay, currentShell, publications } = yield* makeTestRelay();

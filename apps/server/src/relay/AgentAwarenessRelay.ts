@@ -1,3 +1,5 @@
+import { shouldAlertChat } from "@t3tools/shared/agentAwareness";
+import { ServerSettingsService } from "../serverSettings.ts";
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import {
   isListedThreadLineage,
@@ -430,6 +432,7 @@ export const make = Effect.gen(function* () {
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
+  const settingsService = yield* ServerSettingsService;
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
@@ -598,12 +601,23 @@ export const make = Effect.gen(function* () {
     const project = Option.isSome(thread)
       ? yield* projects.getById(thread.value.projectId)
       : Option.none<Project>();
-    const snapshot = resolveAgentAwarenessRelayPublishSnapshot({
+    const candidate = resolveAgentAwarenessRelayPublishSnapshot({
       environmentId,
       thread,
       project,
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
     });
+    let snapshot = candidate;
+    if (threadShell && candidate.state && !candidate.state.phase.startsWith("waiting_for_")) {
+      const settings = yield* settingsService.getSettings.pipe(Effect.orElseSucceed(() => null));
+      const mainId = settings?.projectMainThreadIds[threadShell.projectId];
+      const main =
+        mainId && mainId !== threadId && !settings?.notifyAllChats
+          ? yield* readAwarenessThread(mainId)
+          : null;
+      if (!shouldAlertChat(threadShell, settings, main, false))
+        snapshot = { ...candidate, state: null };
+    }
     const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
     if (

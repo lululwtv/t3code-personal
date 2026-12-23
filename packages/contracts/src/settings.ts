@@ -1501,6 +1501,7 @@ export const ServerSettings = Schema.Struct({
   overnightSchedule: OvernightSchedule.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_OVERNIGHT_SCHEDULE)),
   ),
+  notifyAllChats: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   globalMainThreadId: Schema.NullOr(ThreadId).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2241,6 +2242,7 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Struct({ projectId: ProjectId, threadId: ThreadId }),
   ),
   syncTelegramMain: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  notifyAllChats: Schema.optionalKey(Schema.Boolean),
   globalMainThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   orchestratorOverrides: Schema.optionalKey(Schema.Record(ThreadId, Schema.Boolean)),
   projectMainThreadIds: Schema.optionalKey(Schema.Record(ProjectId, Schema.NullOr(ThreadId))),
