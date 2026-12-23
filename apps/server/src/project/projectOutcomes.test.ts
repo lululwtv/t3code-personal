@@ -29,6 +29,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import * as Settings from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
+import { saveOutcome } from "./outcomeReport.ts";
 import { classify, phoneText, startProjectOutcomes } from "./projectOutcomes.ts";
 
 it("keeps the decision after long formatted details", () => {
@@ -50,6 +51,7 @@ it("prioritizes failures, questions and unfinished results over low-signal repli
 
 it.effect("replays a missed result once and ignores an unchanged watch", () =>
   Effect.gen(function* () {
+    let calls = 0;
     const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
     const databaseLayer = layerFromPath(directory + "/statev2.sqlite").pipe(
       Layer.provide(NodeServices.layer),
@@ -81,7 +83,13 @@ it.effect("replays a missed result once and ignores an unchanged watch", () =>
       yield* create(main);
       yield* sql`INSERT INTO owner_work_items(item_id,owner_thread_id,source_id,seq,title,next_step,status,revision,accepted_at,created_at,updated_at) VALUES ('stuck',${main},'fixture',1,'Stuck','wait','active',1,'2026-01-01','2026-01-01','2026-01-01')`;
       yield* settings.updateSettings({ projectMainThreadIds: { [projectId]: main } });
-      const finish = Effect.fnUntraced(function* (id: string, text: string, reply = false) {
+      const finish = Effect.fnUntraced(function* (
+        id: string,
+        text: string,
+        reply = false,
+        outcome?: string,
+        status: "completed" | "waiting" | "failed" = "completed",
+      ) {
         const threadId = reply ? main : ThreadId.make(id);
         if (!reply) yield* create(threadId);
         if (!reply)
@@ -98,6 +106,10 @@ it.effect("replays a missed result once and ignores an unchanged watch", () =>
             modelSelection,
           });
         const run = (yield* engine.getThreadProjection(threadId)).runs.at(-1)!;
+        if (outcome) {
+          yield* saveOutcome(threadId, run.id, "blocked", "superseded");
+          yield* saveOutcome(threadId, run.id, outcome, "receipt " + id);
+        }
         const now = yield* DateTime.now;
         const base = { threadId, runId: run.id, occurredAt: now };
         yield* sink.write({
@@ -126,7 +138,7 @@ it.effect("replays a missed result once and ignores an unchanged watch", () =>
               ...base,
               id: EventId.make("end-" + id),
               type: "run.updated",
-              payload: { ...run, status: "completed", completedAt: now },
+              payload: { ...run, status, completedAt: now },
             },
           ],
         });
@@ -183,6 +195,39 @@ it.effect("replays a missed result once and ignores an unchanged watch", () =>
       yield* sql`UPDATE project_outcome_cursor SET seq=(SELECT seq FROM fixture_cursor)`;
       yield* Effect.scoped(replay(2));
       assert.lengthOf((yield* engine.getThreadProjection(main)).messages, 1);
+      yield* sql`UPDATE fixture_cursor SET seq=(SELECT seq FROM project_outcome_cursor WHERE id=1)`;
+      const before = calls;
+      for (const status of ["done", "unfinished", "blocked", "needs_user", "no_change"])
+        yield* finish(status, "An ambiguous answer", false, status);
+      yield* finish("failed", "Everything worked", false, "done", "failed");
+      yield* finish("waiting", "Nothing new", false, "no_change", "waiting");
+      yield* Effect.scoped(replay(7));
+      assert.equal(calls, before);
+      const results = (yield* engine.getThreadProjection(main)).messages.filter(
+        (m) => m.id !== received[0]!.id,
+      );
+      assert.lengthOf(results, 6);
+      for (const id of ["done", "unfinished", "blocked", "needs_user", "failed", "waiting"])
+        assert.isTrue(
+          results.some((m) => m.text.includes("receipt " + id)),
+          JSON.stringify(results.map((m) => m.text)),
+        );
+      assert.lengthOf(
+        yield* sql`SELECT id FROM project_outcomes WHERE decision_source='report'`,
+        7,
+      );
+      yield* sql`UPDATE project_outcomes SET delivered=0 WHERE decision_source='report'`;
+      yield* sql`UPDATE project_outcome_cursor SET seq=(SELECT seq FROM fixture_cursor) WHERE id=1`;
+      yield* Effect.scoped(replay(7));
+      assert.lengthOf((yield* engine.getThreadProjection(main)).messages, 7);
+      assert.equal(calls, before);
+      yield* finish("fallback", "An ambiguous answer");
+      yield* Effect.scoped(replay(1));
+      assert.equal(calls, before + 1);
+      assert.lengthOf(
+        yield* sql`SELECT id FROM project_outcomes WHERE source='fallback' AND decision_source='fallback'`,
+        1,
+      );
       const sent = new Map<number, string>();
       const poll = Effect.fnUntraced(function* () {
         const rows = yield* sql<{
@@ -231,7 +276,10 @@ it.effect("replays a missed result once and ignores an unchanged watch", () =>
           Events.layer.pipe(Layer.provide(databaseLayer)),
           Layer.mock(TextGeneration)({
             generateTranscriptionPostProcessing: () =>
-              Effect.succeed({ transcription: "HANDOVER: result" }),
+              Effect.sync(() => {
+                calls++;
+                return { transcription: "HANDOVER: result" };
+              }),
           }),
           layerWithRegistry(
             { name: "project-outcome-fixture" },

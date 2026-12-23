@@ -680,6 +680,32 @@ describe("delivery loops through owner MCP tools", () => {
   const decodeLoop = Schema.decodeUnknownSync(OwnerWorkToolkit.tools.loop_report.successSchema);
   const decodeList = Schema.decodeUnknownSync(OwnerWorkToolkit.tools.t3_work_list.successSchema);
   const ready = { type: "code_ready", sha: "abc" };
+  it.live("records only the watched caller run through MCP", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          const server = yield* McpServer.McpServer;
+          const sql = yield* SqlClient.SqlClient;
+          const reportOutcome = (summary: string) =>
+            server
+              .callTool({ name: "report_outcome", arguments: { status: "done", summary } })
+              .pipe(
+                Effect.provideService(Invocation.McpInvocationContext, {
+                  ...scopeOf(OWNER),
+                  outcomeRunId: RunId.make("fixture-run"),
+                }),
+                Effect.provideService(McpSchema.McpServerClient, client),
+              );
+          assert.isNotTrue((yield* reportOutcome("verified")).isError);
+          assert.isTrue((yield* reportOutcome("two\nlines")).isError);
+          assert.deepEqual(yield* sql`SELECT * FROM project_outcome_reports`, [
+            { thread_id: OWNER, run_id: "fixture-run", status: "done", summary: "verified" },
+          ]);
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+      }),
+    ),
+  );
 
   it.live.each([false, true])("recovers dispatch-free publishing (startup %s)", (startup) =>
     withTempDb((dbPath) =>

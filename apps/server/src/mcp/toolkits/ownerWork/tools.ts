@@ -83,6 +83,18 @@ const Dependency = Schema.Union([
 ]);
 
 export const OwnerWorkToolkit = Toolkit.make(
+  Tool.make("report_outcome", {
+    ...shared,
+    description: "Last call before answering, once. One line. Use unfinished for unverified work.",
+    parameters: Schema.Struct({
+      status: Schema.Literals(["done", "unfinished", "blocked", "needs_user", "no_change"]),
+      summary: Schema.String,
+    }),
+    success: Schema.Boolean,
+  })
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.Idempotent, true)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.watchedTaskOnly),
   Tool.make("notice_delivered", {
     ...shared,
     description: "Record verified Slack ts.",
@@ -114,7 +126,7 @@ export const OwnerWorkToolkit = Toolkit.make(
   Tool.make("loop_start", {
     ...shared,
     description:
-      "Start or read a delivery loop. For delegated tasks use taskId as itemId and supply dependsOn to replace dependencies ([] clears).",
+      "Start/read loop. Delegates: itemId=taskId. dependsOn replaces dependencies ([] clears).",
     parameters: Schema.Struct({
       itemId: ItemId,
       dependsOn: Schema.optionalKey(Schema.Array(Schema.String)),

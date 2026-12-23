@@ -41,6 +41,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
+import { watchesOutcome, outcomeInstruction } from "../project/outcomeReport.ts";
 import { ownerInstructionsApply, readOwnerInstructions } from "./OwnerInstructions.ts";
 import { replyPreferenceContext } from "./LearnedReplyPreference.ts";
 import {
@@ -1331,18 +1332,29 @@ export const layer: Layer.Layer<
         return;
       }
       const baseInstructions = ownerInstructionsResult?.success;
-      const orchestrating = yield* roleSettings.getSettings.pipe(
-        Effect.map((settings) => isOrchestratorThread(settings, projection.thread.id)),
+      const roleInstruction = yield* roleSettings.getSettings.pipe(
+        Effect.map((settings) =>
+          watchesOutcome(settings, projection.thread, run) && !providerMessage.idleCompaction
+            ? outcomeInstruction
+            : isOrchestratorThread(settings, projection.thread.id)
+              ? ORCHESTRATOR_INSTRUCTIONS
+              : undefined,
+        ),
         Effect.orElseSucceed(() => false),
       );
-      const ownerInstructions = orchestrating
-        ? {
-            ...baseInstructions,
-            ownerInstructions: [baseInstructions?.ownerInstructions, ORCHESTRATOR_INSTRUCTIONS]
-              .filter(Boolean)
-              .join("\n\n"),
-          }
-        : baseInstructions;
+      const inlineOutcome =
+        roleInstruction === outcomeInstruction &&
+        session.driver !== "codex" &&
+        session.driver !== "claudeAgent";
+      const ownerInstructions =
+        roleInstruction && !inlineOutcome
+          ? {
+              ...baseInstructions,
+              ownerInstructions: [baseInstructions?.ownerInstructions, roleInstruction]
+                .filter(Boolean)
+                .join("\n\n"),
+            }
+          : baseInstructions;
       // A compaction carries no inline history, so with a full summary still pending the native
       // session holds none of the conversation: compacting it would summarize nothing.
       if (
@@ -1499,7 +1511,7 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-      const messageText = withMessageSenderNote(
+      const originalText = withMessageSenderNote(
         providerMessage,
         projectComposerContextForProvider({
           text: providerMessage.text,
@@ -1507,6 +1519,10 @@ export const layer: Layer.Layer<
         }),
       );
       const slashCommand = isSlashCommandMessage(providerMessage);
+      const messageText =
+        inlineOutcome && !slashCommand && !isProviderCommand(providerMessage)
+          ? originalText + "\n\n" + outcomeInstruction
+          : originalText;
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||

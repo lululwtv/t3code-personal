@@ -54,6 +54,8 @@ import {
   MAX_REPORTED_DEPTH,
   toolOutcome,
 } from "../telemetry/ProviderDimensions.ts";
+import { watchesOutcome } from "../project/outcomeReport.ts";
+import { isLiveCallerShell } from "./threadAccess.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -341,11 +343,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const settingsFlags = serverSettings.getSettings.pipe(
     Effect.map((settings) => ({
+      settings,
       linkedEnvironments: settings.linkedEnvironmentsEnabled,
       agentFeedback: settings.agentFeedback.mode,
       workflows: settings.workflowsEnabled,
     })),
     Effect.orElseSucceed(() => ({
+      settings: undefined,
       linkedEnvironments: false,
       agentFeedback: "off" as const,
       workflows: false,
@@ -427,7 +431,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const { linkedEnvironments, agentFeedback, workflows } = yield* settingsFlags;
+    const { settings, linkedEnvironments, agentFeedback, workflows } = yield* settingsFlags;
     if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     // A hung forge CLI must not hold the request past the client's connect timeout, and an
@@ -441,9 +445,32 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.timeoutOption(FORGE_LOOKUP_WAIT),
             Effect.map(Option.getOrUndefined),
           );
+    const caller = limited.thread;
+    const outcomeRunId =
+      caller &&
+      !caller.subagent &&
+      settings &&
+      Object.keys(settings.projectMainThreadIds).length &&
+      Option.isSome(projections)
+        ? yield* Effect.gen(function* () {
+            const shell = yield* projections.value.getThreadShell(caller.threadId);
+            if (
+              !shell?.activeRunId ||
+              shell.deletedAt ||
+              !isLiveCallerShell(shell, caller.providerInstanceId) ||
+              !settings.projectMainThreadIds[shell.projectId]
+            )
+              return;
+            const { runs } = yield* projections.value.getThreadRecords(shell.id, ["runs"], {
+              runIds: [shell.activeRunId],
+            });
+            if (runs[0] && watchesOutcome(settings, shell, runs[0])) return shell.activeRunId;
+          }).pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
+      ...(outcomeRunId && { outcomeRunId }),
       delegationRead:
         limited.client?.linked === true &&
         request.headers[McpInvocationContext.DELEGATION_READ_HEADER] === "1",

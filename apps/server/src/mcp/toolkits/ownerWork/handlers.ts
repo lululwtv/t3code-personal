@@ -20,6 +20,8 @@ import {
 import * as OwnerWorkLoop from "../../../orchestration-v2/OwnerWorkLoop.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { saveOutcome } from "../../../project/outcomeReport.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import { OwnerWorkToolkit } from "./tools.ts";
 
 const REJECTIONS = {
@@ -159,6 +161,35 @@ const compactTransition = Effect.fn("compactTransition")(function* (
 });
 
 export const layer = McpToolAccess.toLayer(OwnerWorkToolkit, {
+  report_outcome: McpToolAccess.actsAsCaller(({ status, summary }) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+      if (
+        !scope.thread ||
+        !scope.outcomeRunId ||
+        Option.isNone(sql) ||
+        !summary.trim() ||
+        summary.length > 600 ||
+        /[\r\n\u2028\u2029]/u.test(summary)
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Needs a watched task run and one line of 1–600 characters.",
+        });
+      yield* saveOutcome(scope.thread.threadId, scope.outcomeRunId, status, summary.trim()).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql.value),
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Could not save outcome.",
+            }),
+        ),
+      );
+      return true;
+    }),
+  ),
   notice_delivered: McpToolAccess.actsAsCaller(({ noticeId, ts }) =>
     ownerCall((loop, caller) => loop.finishNotice(caller, noticeId, { ts })).pipe(
       Effect.map((recorded) => ({ recorded })),

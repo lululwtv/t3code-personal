@@ -62,6 +62,7 @@ import {
   buildCodexAdditionalContext,
   buildCodexOwnerContext,
 } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
+import { outcomeInstruction } from "../../apps/server/src/project/outcomeReport.ts";
 import { ORCHESTRATOR_INSTRUCTIONS } from "../../apps/server/src/orchestration-v2/ProviderTurnStartService.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
@@ -377,7 +378,7 @@ export const McpToolUseCase = Schema.Struct({
   rule: Schema.optional(Schema.String),
   privacy: Schema.optional(Schema.Literals(["commit-safe", "private"])),
   setup: Schema.Struct({
-    role: Schema.Literals(["top", "orchestrator", "delegated-child", "native-subagent"]),
+    role: Schema.Literals(["top", "task", "orchestrator", "delegated-child", "native-subagent"]),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** The Linked environments beta is on, so T3 lists its link tools. */
@@ -631,6 +632,7 @@ const forArm = (value: string, arm: Arm | undefined) =>
   arm === "raw" ? value.replace(`\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`, "") : value;
 const ownerTools = new Set(Object.keys(OwnerWorkToolkit.tools).map((name) => T3_PREFIX + name));
 const visibleT3Tools = (options: {
+  readonly task?: boolean;
   readonly orchestrator?: boolean;
   readonly subagent?: boolean;
   readonly links?: boolean;
@@ -640,7 +642,9 @@ const visibleT3Tools = (options: {
 }) =>
   t3Tools.filter(
     (tool) =>
-      (options.orchestrator || !ownerTools.has(tool.name)) &&
+      (tool.name === T3_PREFIX + "report_outcome"
+        ? options.task
+        : options.orchestrator || !ownerTools.has(tool.name)) &&
       !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
       (options.links === true || !hiddenWhileLinksOff.has(tool.name)) &&
       ((options.agentFeedback ?? "off") !== "off" || !hiddenWhileFeedbackOff.has(tool.name)) &&
@@ -659,6 +663,7 @@ const claudeQueryOptions = (
   browser = true,
   agentFeedback: Contracts.AgentFeedbackMode = "off",
   orchestrator = false,
+  task = false,
 ) => {
   // Refs whose text follows a capability read its flag; older ones ignore it.
   const input: Parameters<typeof makeClaudeQueryOptions>[0] & {
@@ -667,7 +672,9 @@ const claudeQueryOptions = (
   } = {
     modelSelection: { instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER), model },
     nativeThreadId: "mcp-tool-use-eval",
-    ...(orchestrator && { ownerInstructions: ORCHESTRATOR_INSTRUCTIONS }),
+    ...((orchestrator || task) && {
+      ownerInstructions: task ? outcomeInstruction : ORCHESTRATOR_INSTRUCTIONS,
+    }),
     resume: false,
     cwd: null,
     mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } },
@@ -685,8 +692,16 @@ export const t3SystemAppend = (
   browser = true,
   agentFeedback: Contracts.AgentFeedbackMode = "off",
   orchestrator = false,
+  task = false,
 ) => {
-  const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback, orchestrator);
+  const { systemPrompt } = claudeQueryOptions(
+    model,
+    device,
+    browser,
+    agentFeedback,
+    orchestrator,
+    task,
+  );
   if (isRecord(systemPrompt) && systemPrompt.type === "preset" && systemPrompt.append) {
     return systemPrompt.append;
   }
@@ -767,6 +782,7 @@ export const buildBase = (
   options: {
     readonly model: Model;
     readonly keepUserInstructions: boolean;
+    readonly task?: boolean;
     readonly orchestrator?: boolean;
     readonly subagent?: boolean;
     readonly links?: boolean;
@@ -812,6 +828,7 @@ export const buildBase = (
           options.browserAccess,
           options.agentFeedback,
           options.orchestrator,
+          options.task,
         ),
         options.arm,
       );
@@ -876,6 +893,7 @@ const buildCodexBase = (
   options: {
     readonly model: Model;
     readonly keepUserInstructions: boolean;
+    readonly task?: boolean;
     readonly orchestrator?: boolean;
     readonly effort?: string | undefined;
     readonly subagent?: boolean;
@@ -932,7 +950,8 @@ const buildCodexBase = (
   input.push(
     ...Object.entries({
       ...context,
-      ...(options.orchestrator && buildCodexOwnerContext(ORCHESTRATOR_INSTRUCTIONS)),
+      ...((options.orchestrator || options.task) &&
+        buildCodexOwnerContext(options.task ? outcomeInstruction : ORCHESTRATOR_INSTRUCTIONS)),
     }).map(([key, entry]) => message(`<${key}>${forArm(entry.value, options.arm)}</${key}>`)),
   );
   const nativeTools = input
@@ -3469,6 +3488,7 @@ const main = Effect.gen(function* () {
               model: flags.model,
               keepUserInstructions,
               effort: flags.effort,
+              task: role === "task",
               orchestrator: role === "orchestrator",
               subagent: role === "delegated-child",
               links,
@@ -3485,6 +3505,7 @@ const main = Effect.gen(function* () {
             const built = buildBase(capture.request.provider_native, {
               model: flags.model,
               keepUserInstructions,
+              task: role === "task",
               orchestrator: role === "orchestrator",
               subagent: role === "delegated-child",
               nativeSubagent: role === "native-subagent",
