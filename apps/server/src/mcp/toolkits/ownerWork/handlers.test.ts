@@ -719,7 +719,7 @@ describe("delivery loops through owner MCP tools", () => {
           if (restart) yield* prepare.pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
           yield* Effect.gen(function* () {
             if (!restart) yield* prepare;
-            yield* settle;
+            yield* awaitSent(3);
             const store = yield* OwnerWorkStore.OwnerWorkStore;
             assert.equal((yield* store.load(OWNER)).items[0]?.loop?.ownerProgress?.idleRuns, 1);
             for (let i = 0; i < 2; i++) {
