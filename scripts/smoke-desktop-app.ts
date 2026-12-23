@@ -119,6 +119,9 @@ try {
   try {
     step = `finding "${THREAD_TITLE}" in the sidebar`;
     const thread = page.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
+    const expandMain = page.getByRole("button", { name: "Expand Project main", exact: true });
+    await thread.or(expandMain).first().waitFor({ timeout: STEP_TIMEOUT_MS });
+    if (!(await thread.isVisible())) await expandMain.click({ timeout: STEP_TIMEOUT_MS });
     await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
     step = "opening the thread";
     await thread.click();
