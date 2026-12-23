@@ -29,13 +29,17 @@ export type ThreadListStatusInput = Pick<
   readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
 };
 
-export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRun"> & {
+export type ThreadUnseenCompletionInput = Pick<
+  EnvironmentThreadShell,
+  "latestRun" | "quietResult"
+> & {
   readonly lastVisitedAt?: string | null | undefined;
 };
 
 export type ThreadListRowStatusInput = ThreadListStatusInput & ThreadUnseenCompletionInput;
 
 export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolean {
+  if (thread.quietResult) return false;
   const completedAt = thread.latestRun?.completedAt;
   if (!completedAt) return false;
   if (thread.latestRun?.status === "interrupted" || thread.latestRun?.status === "cancelled") {

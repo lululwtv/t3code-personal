@@ -1,3 +1,4 @@
+import { groupMobileMainRows } from "@t3tools/client-runtime/state/thread-list";
 import { useGT, useMessages } from "gt-react-native";
 
 import { useContentTopInset } from "../../components/ui/useBarInset";
@@ -477,7 +478,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const pendingOrder = usePendingThreadOrder();
   const {
     layout: threadListV2Layout,
-    items: threadListV2Items,
+    items: flatThreadItems,
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
@@ -522,6 +523,12 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     onSelectThread(thread);
   };
+  const threadListV2Items = groupMobileMainRows(
+    flatThreadItems,
+    collapsedProjectFolderKeys,
+    selectedThreadKey,
+    props.searchQuery,
+  );
   const homeListItems = insertThreadListShelfSpacer(threadListV2Items);
   const hasAnyThreads =
     props.threads.some((thread) => thread.archivedAt === null) ||
@@ -625,7 +632,9 @@ export function HomeScreen(props: HomeScreenProps) {
           ),
         onNewThreadInProject,
         onToggle: toggleProjectFolder,
-        onToggleShowAll: toggleProjectFolderShowAll,
+        onToggleShowAll: item.folderKey.startsWith("main:v2-thread:")
+          ? toggleProjectFolder
+          : toggleProjectFolderShowAll,
         pane: sidebarSurface ? "sidebar" : "screen",
       });
     }

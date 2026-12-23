@@ -408,6 +408,58 @@ describe("sidebar render isolation", () => {
 });
 
 describe("sidebar thread click", () => {
+  it("keeps a pending approval visible under a collapsed main", async () => {
+    const activeProject = project("active");
+    const threads = [threadShell(activeProject.id, 0), threadShell(activeProject.id, 1)];
+    threads.push({ ...threadShell(activeProject.id, 2), hasPendingApprovals: true });
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          activeProject.environmentId,
+          {
+            environment: { capabilities: {} },
+            settings: {
+              projectMainThreadIds: { [activeProject.id]: threads[0]!.id },
+              globalMainThreadId: null,
+            },
+          } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    const routeThreadRef: ScopedThreadRef = {
+      environmentId: activeProject.environmentId,
+      threadId: threads[0]!.id,
+    };
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: routeThreadRef });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: {
+        environmentId: activeProject.environmentId,
+        projectId: activeProject.id,
+      },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+      { router: "/local/thread-0" },
+    );
+
+    await expect.element(screen.getByText("Thread 2").first()).toBeVisible();
+    expect(screen.getByText("Thread 1").elements()).toHaveLength(0);
+    await userEvent.click(screen.getByRole("button", { name: "Expand Thread 0" }).first());
+    await expect.element(screen.getByText("Thread 1").first()).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Collapse Thread 0" }).first());
+    vi.mocked(useServerConfigs).mockReset();
+  });
+
   // regression: #40715 macOS counts quick clicks on different rows, so the next row got detail 2 and was ignored
   it("opens another thread when the click arrives with a double-click count", async () => {
     const activeProject = project("active");

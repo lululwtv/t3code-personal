@@ -1,3 +1,4 @@
+import { serverEnvironment } from "./server.ts";
 import {
   type ActiveTurnComposerAction,
   resolveComposerDispatchMode,
@@ -50,6 +51,7 @@ const NO_HIDDEN_TAGS = Atom.make<ReadonlyArray<string> | null>(null);
 
 /** Threads across every connected environment, with run and request state for list rows. */
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({
+  alertSettingsAtom: serverEnvironment.settingsValueAtom,
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,

@@ -378,6 +378,7 @@ export function resolveProjectFolderDot(
   let hasWorking = false;
   for (const thread of threads) {
     const status = resolveThreadListRowStatus(thread);
+    if (thread.quietResult && (status === "failed" || status === "limited")) continue;
     if (status === "input" || status === "approval" || status === "request" || status === "limited")
       return "attention";
     if (status === "failed") hasFailed = true;
@@ -525,6 +526,64 @@ export interface ThreadListV2ProjectFolderListItem {
   readonly hiddenCount: number;
   readonly dot: ProjectFolderDot | null;
   readonly disabled: boolean;
+}
+
+export function groupMobileMainRows<
+  T extends {
+    readonly type: string;
+    readonly key: string;
+    readonly item?: { readonly thread: EnvironmentThreadShell; readonly pinned: boolean };
+  },
+>(
+  rows: readonly T[],
+  expanded: ReadonlySet<string>,
+  selected: string | null,
+  search: string,
+): readonly (T | ThreadListV2ProjectFolderMoreListItem)[] {
+  if (search.trim()) return rows;
+  const groups = new Map<string, T[]>();
+  const nested = new Set<string>();
+  for (const row of rows) {
+    if (row.type.endsWith("-shelf")) break;
+    if (row.item) groups.set(row.key, []);
+  }
+  for (const row of rows) {
+    if (row.type.endsWith("-shelf")) break;
+    if (!row.item || row.item.pinned) continue;
+    const { thread } = row.item;
+    if (!thread.projectMainId || thread.id === thread.projectMainId) continue;
+    const siblings = groups.get("v2-thread:" + thread.environmentId + ":" + thread.projectMainId);
+    if (!siblings) continue;
+    siblings.push(row);
+    nested.add(row.key);
+  }
+  if (!nested.size) return rows;
+  const result: (T | ThreadListV2ProjectFolderMoreListItem)[] = [];
+  for (const row of rows) {
+    if (nested.has(row.key)) continue;
+    result.push(row);
+    const children = groups.get(row.key);
+    if (!children?.length) continue;
+    const folderKey = "main:" + row.key;
+    const visible = expanded.has(folderKey)
+      ? children
+      : children.filter((child) => {
+          const thread = child.item!.thread;
+          return (
+            child.key === "v2-thread:" + selected ||
+            ["approval", "input", "request"].includes(resolveThreadListStatus(thread))
+          );
+        });
+    result.push(...visible);
+    if (visible.length < children.length || expanded.has(folderKey))
+      result.push({
+        type: "v2-project-folder-more",
+        key: folderKey,
+        folderKey,
+        hiddenCount: children.length - visible.length,
+      });
+  }
+  return result;
 }
 
 export interface ThreadListV2ProjectFolderMoreListItem {

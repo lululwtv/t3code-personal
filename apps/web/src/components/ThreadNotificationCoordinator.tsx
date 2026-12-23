@@ -1,3 +1,5 @@
+import { shouldAlertChat } from "@t3tools/shared/agentAwareness";
+import { serverEnvironment } from "../state/server";
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
 import {
@@ -323,7 +325,23 @@ export function startThreadNotifications(
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
-        if (state) present(environmentId, state, kind);
+        if (!state) return;
+        const settings = registry.get(serverEnvironment.settingsValueAtom(environmentId));
+        const mainId = settings?.projectMainThreadIds?.[state.raw.projectId];
+        const main = mainId
+          ? registry
+              .get(environmentThreadShells.environmentThreadIndexAtom(environmentId))
+              .get(mainId)
+          : null;
+        if (
+          shouldAlertChat(
+            state.raw,
+            settings,
+            main,
+            ["approval", "input", "request"].includes(state.status),
+          )
+        )
+          present(environmentId, state, kind);
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;

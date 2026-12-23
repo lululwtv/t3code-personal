@@ -4,6 +4,7 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import {
+  groupMobileMainRows,
   buildThreadListV2Items,
   buildThreadListV2ListItems,
   getThreadListV2OrderedSection,
@@ -774,7 +775,7 @@ function ChatsContent() {
     );
   }, [allPendingTasks, environmentFilter, projectRefs, searchQuery]);
   const snoozeLabelNow = `${now.slice(0, 16)}:00.000Z`;
-  const items = useMemo(
+  const flatItems = useMemo(
     () =>
       buildThreadListV2ListItems({
         items: layout.items,
@@ -807,6 +808,16 @@ function ChatsContent() {
     ],
   );
 
+  const items = useMemo(
+    () =>
+      groupMobileMainRows(
+        flatItems,
+        new Set(preferences.threadListCollapsedProjectFolders),
+        selectedThreadKey,
+        searchQuery,
+      ),
+    [flatItems, preferences.threadListCollapsedProjectFolders, selectedThreadKey, searchQuery],
+  );
   const projectIconFallbacksByKey = useMemo(
     () => homeProjectIconFallbacksByKey(projectScopes),
     [projectScopes],
@@ -1078,7 +1089,10 @@ function ChatsContent() {
           data: {
             hiddenCount: entry.hiddenCount,
             sidebarPane: inSidebar,
-            onPress: () => toggleProjectFolderShowAll(entry.folderKey),
+            onPress: () =>
+              entry.folderKey.startsWith("main:v2-thread:")
+                ? toggleProjectFolder(entry.folderKey)
+                : toggleProjectFolderShowAll(entry.folderKey),
           },
         });
       } else {

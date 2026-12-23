@@ -1,3 +1,4 @@
+import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
@@ -564,17 +565,22 @@ function useSidebarThreads(input: {
   );
   const routeMainKey = routeRowThreadKey === null ? null : mainTree.parent.get(routeRowThreadKey);
   const folderRouteKey = routeMainKey ?? routeRowThreadKey;
-  const [collapsedAtRoute, setCollapsedAtRoute] = useState<string | null>(null);
-  if (collapsedAtRoute !== null && collapsedAtRoute !== routeRowThreadKey)
-    setCollapsedAtRoute(null);
-  const mainExpanded = (key: string) =>
-    (routeMainKey === key && collapsedAtRoute !== routeRowThreadKey) ||
-    (projectExpandedById[`main:${key}`] ?? true);
+  const mainExpanded = (key: string) => projectExpandedById[`main:${key}`] ?? false;
+  const visibleChildren = (key: string) => {
+    const children = mainTree.children.get(key) ?? [];
+    return mainExpanded(key)
+      ? children
+      : children.filter(
+          (child) =>
+            threadShellKey(child) === routeRowThreadKey ||
+            ["input", "approval", "request"].includes(resolveThreadListStatus(child)),
+        );
+  };
   const expandRoots = (roots: readonly EnvironmentThreadShell[]) =>
     roots.flatMap((thread) => {
       const key = threadShellKey(thread);
-      const children = mainTree.children.get(key);
-      return children?.length && mainExpanded(key) ? [thread, ...children] : [thread];
+      const children = visibleChildren(key);
+      return children.length ? [thread, ...children] : [thread];
     });
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
@@ -662,11 +668,11 @@ function useSidebarThreads(input: {
     visibleActiveBranch,
     workingThreads,
     mainTree,
+    visibleChildren,
     mainExpanded,
     toggleMain: (key: string) => {
       const expanded = !mainExpanded(key);
       setProjectExpanded(`main:${key}`, expanded);
-      if (routeMainKey === key) setCollapsedAtRoute(expanded ? null : routeRowThreadKey);
     },
     threads,
     workingShelfEnabled,
@@ -1450,6 +1456,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     pinnedRoots,
     activeRoots,
     mainTree,
+    visibleChildren,
     visiblePinnedBranch,
     visibleActiveBranch,
     mainExpanded,
@@ -3977,8 +3984,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     ) => {
                       items.push(renderThreadRow(thread, section, folderRow));
                       const key = threadShellKey(thread);
-                      if (mainExpanded(key)) {
-                        for (const child of mainTree.children.get(key) ?? []) {
+                      {
+                        for (const child of visibleChildren(key)) {
                           items.push(
                             renderThreadRow(
                               child,

@@ -54,12 +54,23 @@ vi.mock(import("../state/presentation"), async (original) => {
     },
   };
 });
+vi.mock(import("../state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      settingsValueAtom: (() => alertSettings) as never,
+    },
+  };
+});
 vi.mock(import("../state/threads"), async (original) => {
   const actual = await original();
   return {
     ...actual,
     environmentThreadShells: {
       ...actual.environmentThreadShells,
+      environmentThreadIndexAtom: (() => mainIndex) as never,
       pendingSubagentRequestsAtom: (() => noRequestsAtom) as never,
       get delegatedUnderParentAtom() {
         return noDelegatedAtom as never;
@@ -90,6 +101,8 @@ import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
+const alertSettings = Atom.make({ projectMainThreadIds: { project: "" }, notifyAllChats: false });
+const mainIndex = Atom.make(new Map());
 const noRequestsAtom = Atom.make(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
 state.shells = { set: (id, value) => registry.set(shellAtom(id), value) };
@@ -241,6 +254,45 @@ function setup() {
   };
 }
 
+it("silences task results but routes approvals and restores notifications for all chats", async () => {
+  await using app = setup();
+  const main = { id: "main", title: "Main" };
+  const done = {
+    latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:05:00.000Z" },
+  };
+  const settings = { projectMainThreadIds: { project: "main" }, notifyAllChats: false };
+  registry.set(alertSettings, settings);
+  registry.set(mainIndex, new Map([["main", toV2ThreadShell({ ...thread, ...main })]]));
+  state.shells.set("one", shell({}, main));
+  app.start();
+  state.shells.set("one", shell(done, main));
+  expect(TestNotification.sent).toHaveLength(0);
+  state.shells.set("one", shell(done, { ...main, ...done }));
+  expect(TestNotification.sent.map((n) => n.options.body)).toEqual(["Main"]);
+  state.shells.set("one", shell({ hasPendingApprovals: true }, { ...main, ...done }));
+  expect(TestNotification.sent.at(-1)?.title).toBe("Approval needed");
+  TestNotification.sent.at(-1)?.dispatchEvent(new Event("click"));
+  expect(state.navigate).toHaveBeenCalledWith(
+    expect.objectContaining({ params: { environmentId: "one", threadId: "thread" } }),
+  );
+  registry.set(alertSettings, { ...settings, notifyAllChats: true });
+  state.shells.set(
+    "one",
+    shell(
+      {
+        latestTurn: {
+          ...done.latestTurn,
+          turnId: "again",
+          completedAt: "2026-09-13T07:06:00.000Z",
+        },
+      },
+      { ...main, ...done },
+    ),
+  );
+  expect(TestNotification.sent.at(-1)?.title).toBe("Thread completed");
+  expect(TestNotification.sent.at(-1)?.options.body).toBe(thread.title);
+});
+
 it.each(["hasPendingApprovals"] as const)(
   "badges %s and clears when notifications are disabled",
   async (flag) => {
@@ -260,6 +312,45 @@ it.each(["hasPendingApprovals"] as const)(
     expect(notification.close).toHaveBeenCalled();
   },
 );
+
+it("silences task results but routes approvals and restores notifications for all chats", async () => {
+  await using app = setup();
+  const main = { id: "main", title: "Main" };
+  const done = {
+    latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:05:00.000Z" },
+  };
+  const settings = { projectMainThreadIds: { project: "main" }, notifyAllChats: false };
+  registry.set(alertSettings, settings);
+  registry.set(mainIndex, new Map([["main", toV2ThreadShell({ ...thread, ...main })]]));
+  state.shells.set("one", shell({}, main));
+  app.start();
+  state.shells.set("one", shell(done, main));
+  expect(TestNotification.sent).toHaveLength(0);
+  state.shells.set("one", shell(done, { ...main, ...done }));
+  expect(TestNotification.sent.map((n) => n.options.body)).toEqual(["Main"]);
+  state.shells.set("one", shell({ hasPendingApprovals: true }, { ...main, ...done }));
+  expect(TestNotification.sent.at(-1)?.title).toBe("Approval needed");
+  TestNotification.sent.at(-1)?.dispatchEvent(new Event("click"));
+  expect(state.navigate).toHaveBeenCalledWith(
+    expect.objectContaining({ params: { environmentId: "one", threadId: "thread" } }),
+  );
+  registry.set(alertSettings, { ...settings, notifyAllChats: true });
+  state.shells.set(
+    "one",
+    shell(
+      {
+        latestTurn: {
+          ...done.latestTurn,
+          turnId: "again",
+          completedAt: "2026-09-13T07:06:00.000Z",
+        },
+      },
+      { ...main, ...done },
+    ),
+  );
+  expect(TestNotification.sent.at(-1)?.title).toBe("Thread completed");
+  expect(TestNotification.sent.at(-1)?.options.body).toBe(thread.title);
+});
 
 it.each(["hasPendingApprovals"] as const)(
   "notifies once per %s request, not again as queued runs start behind it",
