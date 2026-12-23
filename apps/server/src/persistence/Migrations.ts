@@ -155,6 +155,7 @@ import Migration0141 from "./Migrations/141_OwnerWorkLoops.ts";
 import Migration0142 from "./Migrations/142_OrchestratorMemory.ts";
 import Migration0143 from "./Migrations/143_OwnerWorkNotices.ts";
 import Migration0146 from "./Migrations/146_RoadmapDelegates.ts";
+import Migration0147 from "./Migrations/147_ProjectNotices.ts";
 import Migration0145 from "./Migrations/145_SlackOriginWorkspace.ts";
 import Migration0144 from "./Migrations/144_SlackOwnerWorkNotices.ts";
 
@@ -306,6 +307,7 @@ const migrationEntries = [
   [144, "SlackOwnerWorkNotices", Migration0144],
   [145, "SlackOriginWorkspace", Migration0145],
   [146, "RoadmapDelegates", Migration0146],
+  [147, "ProjectNotices", Migration0147],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
