@@ -298,7 +298,16 @@ const makeFixture = Effect.gen(function* () {
                       startedAt: DateTime.makeUnsafe(2),
                     },
                   ],
-          messages: [],
+          messages:
+            filter?.delegatedTaskMessagesOnly && finished.has("delegate-notice")
+              ? [
+                  {
+                    id: "delegate-notice",
+                    creationSource: "server",
+                    delegatedCompletion: { taskIds: ["task-1"] },
+                  },
+                ]
+              : [],
           subagents: [
             ...live.subagents,
             { id: "task-1", status: "running" },
@@ -671,6 +680,97 @@ describe("delivery loops through owner MCP tools", () => {
   const decodeLoop = Schema.decodeUnknownSync(OwnerWorkToolkit.tools.loop_report.successSchema);
   const decodeList = Schema.decodeUnknownSync(OwnerWorkToolkit.tools.t3_work_list.successSchema);
   const ready = { type: "code_ready", sha: "abc" };
+
+  it.live.each([false, true])(
+    "recovers publishing from a delegate notice (restart %s)",
+    (restart) =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          const prepare = Effect.gen(function* () {
+            structured(yield* send("a", "Task A"));
+            structured(yield* send("b", "Task B"));
+            structured(yield* send("c", "Task C"));
+            structured(yield* start());
+            structured(yield* report(ready));
+            structured(
+              yield* call(OWNER, "task_blocked", {
+                itemId,
+                dependency: { kind: "task", taskId: "task-1" },
+              }),
+            );
+            fixture.live.subagents.push({ id: "task-1", status: "completed" });
+            yield* (yield* OwnerWorkStore.OwnerWorkStore).resolveDependency(
+              { kind: "task", taskId: "task-1" },
+              { kind: "system" },
+            );
+            yield* fixture.finish(OWNER, "delegate-notice", "completed", { drain: !restart });
+            if (!restart) {
+              assert.deepEqual(ownerDispatches(fixture), []);
+              assert.equal(
+                (yield* (yield* OwnerWorkStore.OwnerWorkStore).load(OWNER)).items[0]?.loop
+                  ?.ownerProgress?.idleRuns,
+                0,
+              );
+            }
+            fixture.shells.set(OWNER, liveThreadShell(OWNER, { activeRunId: null }));
+            yield* fixture.finish(OWNER, "unrelated", "completed", { drain: !restart });
+          });
+          if (restart) yield* prepare.pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+          yield* Effect.gen(function* () {
+            if (!restart) yield* prepare;
+            yield* settle;
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            assert.equal((yield* store.load(OWNER)).items[0]?.loop?.ownerProgress?.idleRuns, 1);
+            for (let i = 0; i < 2; i++) {
+              const review = fixture.sent.get(
+                ownerDispatches(fixture)[i]!,
+              ) as ThreadManagementService.ThreadManagementSendInput;
+              yield* fixture.finish(PEER, review.messageId, "completed", { drain: true });
+            }
+            assert.equal(yield* statusOf(OWNER, itemId), "stalled");
+            assert.equal(yield* statusOf(OWNER, item("b")), "active");
+            assert.equal(yield* statusOf(OWNER, item("c")), "ready");
+            assert.equal(fixture.turns.filter((id) => id === "command:b").length, 1);
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        }),
+      ),
+  );
+
+  it.live("parks a user step across restart without holding the queue", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          structured(yield* send("a", "Task A"));
+          structured(yield* send("b", "Task B"));
+          const block = (reason: string) =>
+            call(OWNER, "task_blocked", { itemId, dependency: { kind: "user", reason } });
+          assert.isTrue((yield* block("  ")).isError);
+          const accepts = Schema.is(OwnerWorkToolkit.tools.task_blocked.parametersSchema);
+          for (const length of [0, 160, 161]) {
+            assert.equal(
+              accepts({ itemId, dependency: { kind: "user", reason: "x".repeat(length) } }),
+              length === 160,
+            );
+          }
+          const result = structured(yield* block("Confirm in another chat"));
+          assert.equal(result.changed?.waitsOn, "user:Confirm in another chat");
+          assert.equal(result.started?.id, item("b"));
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+        yield* Effect.gen(function* () {
+          yield* settle;
+          assert.equal(yield* statusOf(OWNER, itemId), "blocked");
+          const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+          yield* loop.control({ ownerThreadId: OWNER, ref: itemId, action: "resume" });
+          assert.equal(yield* statusOf(OWNER, itemId), "ready");
+          yield* loop.control({ ownerThreadId: OWNER, ref: itemId, action: "cancel" });
+          assert.equal(yield* statusOf(OWNER, itemId), "cancelled");
+          assert.deepEqual(fixture.turns, ["command:a", "command:b"]);
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+      }),
+    ),
+  );
 
   const target = { workspace: "T12345678", channel: "C12345678", threadTs: "1734567890.000001" };
   const slackFixture = (

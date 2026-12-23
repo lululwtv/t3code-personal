@@ -100,6 +100,7 @@ const DependencyJson = Schema.fromJsonString(
     Schema.Struct({ kind: Schema.Literal("pull_request_merge"), url: Schema.String }),
     Schema.Struct({ kind: Schema.Literal("task"), taskId: Schema.String }),
     Schema.Struct({ kind: Schema.Literal("approval"), requestId: Schema.String }),
+    Schema.Struct({ kind: Schema.Literal("user"), reason: Schema.String }),
     Schema.Struct({ kind: Schema.Literal("access"), ref: Schema.String }),
   ]),
 );
@@ -279,10 +280,14 @@ export class OwnerWorkStore extends Context.Service<
       ReadonlyArray<WorkDispatch>,
       PersistenceSqlError | PersistenceDecodeError
     >;
-    readonly activeDeliveries: (
-      target?: string,
-    ) => Effect.Effect<
-      ReadonlyArray<{ owner: string; target: string; dispatchId: string; messageId: string }>,
+    readonly activeDeliveries: (target?: string) => Effect.Effect<
+      ReadonlyArray<{
+        owner: string;
+        target: string;
+        dispatchId: string;
+        messageId: string;
+        taskId: string | null;
+      }>,
       PersistenceSqlError
     >;
   }
@@ -806,7 +811,7 @@ const make = Effect.gen(function* () {
       }>`
         SELECT owner_thread_id, dependency_json FROM owner_work_items
         WHERE (status = 'blocked' OR (status = 'paused' AND held_status = 'blocked'))
-          AND dependency_json IS NOT NULL
+          AND dependency_json IS NOT NULL AND dependency_key NOT LIKE 'user:%'
       `.pipe(Effect.mapError(sqlError("blockedOwnerWorkDependencies")));
       return yield* Effect.forEach(rows, (row) =>
         decodeDependency(row.dependency_json).pipe(
@@ -831,9 +836,16 @@ const make = Effect.gen(function* () {
       return rows.map((row) => ({ ownerThreadId: row.owner_thread_id, runId: row.pending_run_id }));
     }),
     activeDeliveries: Effect.fn("OwnerWorkStore.activeDeliveries")(function* (target) {
-      return yield* sql<{ owner: string; target: string; dispatchId: string; messageId: string }>`
+      return yield* sql<{
+        owner: string;
+        target: string;
+        dispatchId: string;
+        messageId: string;
+        taskId: string | null;
+      }>`
         SELECT d.owner_thread_id AS owner, COALESCE(d.reviewer, d.owner_thread_id) AS target,
           d.dispatch_id AS dispatchId,
+          CASE WHEN d.kind = 'task' THEN substr(d.dispatch_id, length(d.item_id || '#' || d.revision || '@task:') + 1) END AS taskId,
           CASE WHEN d.kind = 'source' THEN w.source_message_id
             ELSE COALESCE(json_extract(d.follow_up, '$.messageId'), 'owner-work-message:' || d.dispatch_id)
           END AS messageId

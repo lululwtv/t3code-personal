@@ -2,8 +2,8 @@ import type { OwnerQueueAction, OwnerQueueEntry } from "@t3tools/contracts";
 import { reduceDeliveryLoop, requiredStep, type DeliveryLoop } from "./DeliveryLoop.ts";
 /**
  * Durable owner work loop (#49): one work item per stable source ID, one current item at a time.
- * Only `taskCompleted` moves to a different item; blocks, pauses and dependency wakes park or
- * resume the current one. No timer drives it, so a parked list reserves nothing.
+ * Completion, retry exhaustion and explicit user-step waits release the next queued item.
+ * User pauses and cancellations leave the queue parked.
  */
 
 export type WorkActor =
@@ -21,6 +21,7 @@ export type WorkDependency =
   | { readonly kind: "pull_request_merge"; readonly url: string }
   | { readonly kind: "task"; readonly taskId: string }
   | { readonly kind: "approval"; readonly requestId: string }
+  | { readonly kind: "user"; readonly reason: string }
   | { readonly kind: "access"; readonly ref: string };
 
 export type WorkItemStatus =
@@ -142,6 +143,7 @@ export type WorkResult =
       /** True when the input was a replay and nothing changed. */
       readonly duplicate: boolean;
       readonly blockedItemId?: string;
+      readonly startedAfterEscalation?: WorkDispatch | null;
       /** The dispatch this transition reserved, if any. */
       readonly next: WorkDispatch | null;
     }
@@ -173,6 +175,8 @@ export const dependencyKey = (dependency: WorkDependency): string => {
       return `task:${dependency.taskId}`;
     case "approval":
       return `approval:${dependency.requestId}`;
+    case "user":
+      return `user:${dependency.reason}`;
     case "access":
       return `access:${dependency.ref}`;
   }
@@ -489,13 +493,15 @@ function reserveWake(state: OwnerWorkState, item: WorkItem, stalled: boolean, ru
   const dispatches = stalled
     ? cancelDispatches(state.dispatches, new Set([item.id]))
     : state.dispatches;
-  return changed(
-    {
-      items: replace(state, stalled ? { ...item, status: "stalled" } : item).items,
-      dispatches: [...dispatches, next],
-    },
-    next,
-  );
+  const reserved = {
+    items: replace(state, stalled ? { ...item, status: "stalled" } : item).items,
+    dispatches: [...dispatches, next],
+  };
+  if (stalled && currentItem(state)?.id === item.id) {
+    const advanced = advanceQueue(reserved);
+    return { ...changed(advanced.state, next), startedAfterEscalation: advanced.next };
+  }
+  return changed(reserved, next);
 }
 
 /** Only a non-duplicate report reaches here. The current delivery owns this progress. */
@@ -658,9 +664,19 @@ const finish = (
     }).items,
     dispatches: cancelDispatches(state.dispatches, new Set([item.id])),
   };
-  if (completed.items.some((entry) => entry.status === "stalled" && !entry.dependency))
-    return changed(completed);
-  if (isDeferredWork(item)) return changed(completed);
+  if (isDeferredWork(item) || hasParkedQueue(completed)) return changed(completed);
+  return advanceQueue(completed);
+};
+
+const hasParkedQueue = (state: OwnerWorkState) =>
+  state.items.some(
+    (item) =>
+      item.status === "stalled" &&
+      !item.dependency &&
+      latestDelivery(state, item)?.kind !== "escalate",
+  );
+
+function advanceQueue(completed: OwnerWorkState) {
   const ready = completed.items.filter((entry) => entry.status === "ready").toSorted(bySeq)[0];
   if (!ready || currentItem(completed)) return changed(completed);
   if (
@@ -673,7 +689,7 @@ const finish = (
   // never sent while the previous item was open.
   const started = start(completed, ready, "prompt");
   return changed(started.state, started.next);
-};
+}
 
 /** Shortest claim matched against a receipt or answer; shorter text matches too easily. */
 export const MIN_EVIDENCE_LENGTH = 8;
@@ -814,15 +830,24 @@ export function blockTask(
   }
   if (item.status === "paused") return { ok: false, reason: "held" };
   if (item.status !== "active") return { ok: false, reason: "not_active" };
-  return changed({
-    items: replace(state, { ...item, status: "blocked", dependency: input.dependency }).items,
+  const blocked = {
+    items: replace(state, {
+      ...item,
+      status: "blocked",
+      dependency: input.dependency,
+      pendingRunId: null,
+    }).items,
     dispatches: cancelDispatches(state.dispatches, new Set([item.id])),
-  });
+  };
+  return input.dependency.kind === "user" && currentItem(state)?.id === item.id
+    ? advanceQueue(blocked)
+    : changed(blocked);
 }
 
 export function expireBlocked(state: OwnerWorkState, now: number): WorkResult {
   const items = state.items.map((item) =>
     item.status === "blocked" &&
+    item.dependency?.kind !== "user" &&
     item.blockedSince &&
     now - Date.parse(item.blockedSince) > 72 * 3600_000
       ? { ...item, status: "stalled" as const }
@@ -831,12 +856,7 @@ export function expireBlocked(state: OwnerWorkState, now: number): WorkResult {
   if (!items.some((item, index) => item !== state.items[index])) return unchanged(state);
   const next = { ...state, items };
   const ready = items.filter((item) => item.status === "ready").toSorted(bySeq)[0];
-  if (
-    !ready ||
-    currentItem(next) ||
-    items.some((item) => item.status === "stalled" && !item.dependency)
-  )
-    return changed(next);
+  if (!ready || currentItem(next) || hasParkedQueue(next)) return changed(next);
   const started = start(next, ready, "prompt");
   return changed(started.state, started.next);
 }

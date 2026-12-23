@@ -69,6 +69,10 @@ const CompactTransition = Schema.Struct({
 });
 
 const Dependency = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("user"),
+    reason: Schema.NonEmptyString.check(Schema.isMaxLength(160)),
+  }),
   Schema.Struct({ kind: Schema.Literal("task"), taskId: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("approval"), requestId: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("access"), ref: Schema.NonEmptyString }),
@@ -146,7 +150,7 @@ export const OwnerWorkToolkit = Toolkit.make(
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("task_blocked", {
     ...shared,
-    description: "Park item/task. Watch PRs first. Full list: t3_work_list.",
+    description: "Park item/task. Watch PRs first. User steps need itemId.",
     parameters: Schema.Struct({
       itemId: Schema.optional(ItemId),
       task: Schema.optional(

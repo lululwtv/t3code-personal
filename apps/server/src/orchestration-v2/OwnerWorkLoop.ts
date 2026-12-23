@@ -765,7 +765,10 @@ const make = Effect.gen(function* () {
 
   const deliverNext = (result: WorkResult) =>
     result.ok && result.next !== null && result.next.status === "pending"
-      ? deliver(result.next)
+      ? Effect.gen(function* () {
+          yield* deliver(result.next!);
+          if (result.startedAfterEscalation) yield* deliver(result.startedAfterEscalation);
+        })
       : Effect.void;
 
   const applyWithNotices = Effect.fn("OwnerWorkLoop.applyWithNotices")(function* <
@@ -1318,6 +1321,14 @@ const make = Effect.gen(function* () {
           message: "Provide either an existing itemId or a new task.",
         });
       }
+      if (
+        input.dependency.kind === "user" &&
+        (task || !input.dependency.reason.trim() || input.dependency.reason.length > 160)
+      ) {
+        return yield* new OwnerWorkLoopError({
+          message: "Use an existing item and a user step of 1–160 characters.",
+        });
+      }
       const dependency = yield* exactDependency(input.callerThreadId, input.dependency);
       const result = yield* run(input.callerThreadId, (state) =>
         task !== undefined
@@ -1331,7 +1342,8 @@ const make = Effect.gen(function* () {
             })
           : blockTask(state, { itemId: itemId!, actor: { kind: "owner" }, dependency }),
       );
-      if (result.ok) yield* reconcileDependency(input.callerThreadId, dependency);
+      if (result.ok && dependency.kind !== "user")
+        yield* reconcileDependency(input.callerThreadId, dependency);
       return result;
     }),
     pullRequestSettled: Effect.fn("OwnerWorkLoop.pullRequestSettled")(function* (input) {
@@ -1465,14 +1477,31 @@ const make = Effect.gen(function* () {
       const deliveries = yield* store.activeDeliveries(target);
       for (const delivery of deliveries) {
         const threadId = ThreadId.make(delivery.target);
+        let messageId = MessageId.make(delivery.messageId);
+        const taskId = delivery.taskId;
+        if (taskId !== null) {
+          // A delegate completion can batch several tasks under one server message.
+          const shell = yield* threads.getThreadShell(threadId);
+          if (!isLive(shell) || shell.activeRunId != null) continue;
+          const { messages } = yield* projection.getThreadRecords(threadId, ["messages"], {
+            delegatedTaskMessagesOnly: true,
+            messageRoles: ["user"],
+          });
+          const notice = messages.findLast(
+            (message) =>
+              message.creationSource === "server" &&
+              message.delegatedCompletion?.taskIds.some((id) => id === taskId),
+          );
+          if (!notice) continue;
+          messageId = notice.id;
+        }
         const { runs } = yield* projection.getThreadRecords(threadId, ["runs"], {
-          runForMessageId: MessageId.make(delivery.messageId),
+          runForMessageId: messageId,
         });
         const source = runs[0];
         if (
           !source ||
-          (source.userMessageId !== delivery.messageId &&
-            !source.batchedWakeMessageIds?.includes(MessageId.make(delivery.messageId)))
+          (source.userMessageId !== messageId && !source.batchedWakeMessageIds?.includes(messageId))
         )
           continue;
         let ended = source;
@@ -1493,7 +1522,7 @@ const make = Effect.gen(function* () {
         if (
           !ended ||
           ended.threadId !== threadId ||
-          (expectedRunId !== undefined && ended.id !== expectedRunId) ||
+          (taskId === null && expectedRunId !== undefined && ended.id !== expectedRunId) ||
           (ended.status !== "completed" &&
             ended.status !== "failed" &&
             ended.status !== "interrupted")
