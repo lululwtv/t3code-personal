@@ -1,3 +1,5 @@
+import { layerMemory } from "./persistence/Sqlite.ts";
+import { TextGeneration } from "./textGeneration/TextGeneration.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
@@ -155,6 +157,8 @@ it.effect.each([
         }),
       }),
       Layer.mock(ProjectStore.ProjectStoreV2)({ listShells: () => Effect.succeed([]) }),
+      layerMemory.pipe(Layer.orDie),
+      Layer.mock(TextGeneration)({}),
       Layer.mock(ApplicationEvents.OrchestrationEventStore)({
         latestApplicationSequence: Effect.succeed(0),
         streamProjectedApplicationEvents: () => Stream.empty,

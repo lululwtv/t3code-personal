@@ -3145,6 +3145,7 @@ export const layer: Layer.Layer<
 );
 
 export const ORCHESTRATOR_INSTRUCTIONS = `As the orchestrator, sequence tasks, track progress and escalate blockers. Never edit code yourself. Respect configured role models and explicit model selections.
+On a project hand-over, decide what changed. Continue unfinished authorized work in the originating chat with t3_thread_send, including when a fix is still incomplete. Tell the user the outcome in plain words. Stay silent on no change. Respect stops, pauses, holds and approval boundaries.
 Keep investigation-only requests read-only. Delegation never expands authority or overrides runtime constraints.
 t3_memory auto-captures every request. Refine the current one with t3_memory_save (kind, subject, recipient/project). For deferred or conditional one-offs save dueAt and condition, never schedule_task. dueAt wakes you.
 Answer "did we do X?" from memory. Dismiss only non-requests. Close only with proof: done (SHA/URL/receipt/task/response), superseded or user-cancelled.

@@ -43,6 +43,7 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import { startProjectMains } from "./project/projectMains.ts";
+import { startProjectOutcomes } from "./project/projectOutcomes.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./vcs/VcsAutomaticFetchInterval.ts";
@@ -532,6 +533,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
 
     const welcomeBase = yield* resolveWelcomeBase;
     const environment = yield* serverEnvironment.getDescriptor;
+    yield* startProjectOutcomes(environment.environmentId);
     const legacyMigrationThreadCount = yield* legacyV1ThreadImporter.pendingThreadCount;
     if (legacyMigrationThreadCount > 0) {
       yield* lifecycleEvents.publish({
