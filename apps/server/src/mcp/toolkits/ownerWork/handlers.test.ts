@@ -681,6 +681,62 @@ describe("delivery loops through owner MCP tools", () => {
   const decodeList = Schema.decodeUnknownSync(OwnerWorkToolkit.tools.t3_work_list.successSchema);
   const ready = { type: "code_ready", sha: "abc" };
 
+  it.live.each([false, true])("recovers dispatch-free publishing (startup %s)", (startup) =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          for (const id of ["a", "b", "c", "d"]) structured(yield* send(id, id));
+          structured(yield* start());
+          structured(yield* report(ready));
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`DELETE FROM owner_work_dispatches WHERE item_id = ${itemId}`;
+          yield* sql`UPDATE owner_work_items SET source_command_id = NULL WHERE item_id = ${itemId}`;
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+        const idle = { ...fixture.shells.get(OWNER)!, activeRunId: null };
+        if (startup) fixture.shells.set(OWNER, idle);
+        yield* Effect.gen(function* () {
+          if (!startup) {
+            yield* fixture.finish(OWNER, "older", "completed", { drain: true });
+            assert.deepEqual(ownerDispatches(fixture), []);
+            fixture.shells.set(OWNER, idle);
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`INSERT INTO orchestration_v2_projection_subagents
+              (subagent_id,thread_id,parent_node_id,provider,origin,status,updated_at,payload_json)
+              VALUES ('delegate',${OWNER},'root','codex','mcp','running','now','{}')`;
+            yield* fixture.finish(OWNER, "delegating", "completed", { drain: true });
+            assert.deepEqual(ownerDispatches(fixture), []);
+            yield* sql`UPDATE orchestration_v2_projection_subagents SET status='completed' WHERE subagent_id='delegate'`;
+            yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests
+              (runtime_request_id,thread_id,node_id,kind,status,created_at,payload_json)
+              VALUES ('approval',${OWNER},'root','approval','pending','now','{}')`;
+            yield* fixture.finish(OWNER, "waiting", "completed", { drain: true });
+            assert.deepEqual(ownerDispatches(fixture), []);
+            yield* sql`UPDATE orchestration_v2_projection_runtime_requests SET status='resolved' WHERE runtime_request_id='approval'`;
+            yield* fixture.finish(OWNER, "later", "completed", { drain: true });
+          }
+          yield* awaitSent(1);
+          const store = yield* OwnerWorkStore.OwnerWorkStore;
+          for (let i = 0; i < 2; i++) {
+            const dispatch = (yield* store.load(OWNER)).dispatches.at(-1)!;
+            assert.equal(dispatch.kind, "prompt");
+            yield* fixture.finish(OWNER, `owner-work-message:${dispatch.id}`, "completed", {
+              drain: true,
+            });
+          }
+          assert.deepEqual(
+            (yield* store.load(OWNER)).items.map((entry) => entry.status),
+            ["stalled", "active", "ready", "ready"],
+          );
+          assert.include([...fixture.receipts.values()], "thread.mark-unread");
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        const count = fixture.turns.length;
+        yield* settle.pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        assert.equal(fixture.turns.length, count);
+      }),
+    ),
+  );
+
   it.live.each([false, true])(
     "recovers publishing from a delegate notice (restart %s)",
     (restart) =>

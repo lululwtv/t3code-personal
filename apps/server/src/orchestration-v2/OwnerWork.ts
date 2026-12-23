@@ -518,6 +518,22 @@ export function applyLoopTransition(state: OwnerWorkState, item: WorkItem, loop:
     : changed(replace(state, next));
 }
 
+export function recoverUndispatched(state: OwnerWorkState, itemId: string): WorkResult {
+  const item = currentItem(state);
+  if (
+    !item ||
+    item.id !== itemId ||
+    item.dependency ||
+    item.pendingRunId !== null ||
+    latestDelivery(state, item)
+  )
+    return unchanged(state);
+  const progress = item.loop?.ownerProgress;
+  if (progress && progress.idleRuns >= MAX_RESUMES) return reserveWake(state, item, true);
+  const started = start(state, item, "prompt");
+  return changed(started.state, started.next);
+}
+
 export function runEnded(
   state: OwnerWorkState,
   input: { readonly dispatchId: string; readonly runId: string; readonly userMessageId: string },

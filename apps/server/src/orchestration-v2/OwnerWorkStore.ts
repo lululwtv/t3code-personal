@@ -32,6 +32,7 @@ import {
   dependencyKey,
   dependencyResolved,
   ownerWorkCheckpoint,
+  recoverUndispatched,
   type OwnerWorkState,
   type WorkActor,
   type WorkDependency,
@@ -280,6 +281,14 @@ export class OwnerWorkStore extends Context.Service<
       ReadonlyArray<WorkDispatch>,
       PersistenceSqlError | PersistenceDecodeError
     >;
+    readonly undispatched: (
+      target?: string,
+    ) => Effect.Effect<ReadonlyArray<{ owner: string; itemId: string }>, PersistenceSqlError>;
+    readonly recoverIdle: (
+      owner: string,
+      itemId: string,
+      settings: ServerSettings,
+    ) => Effect.Effect<WorkResult | undefined, PersistenceSqlError | PersistenceDecodeError>;
     readonly activeDeliveries: (target?: string) => Effect.Effect<
       ReadonlyArray<{
         owner: string;
@@ -834,6 +843,37 @@ const make = Effect.gen(function* () {
         ),
       );
       return rows.map((row) => ({ ownerThreadId: row.owner_thread_id, runId: row.pending_run_id }));
+    }),
+    undispatched: Effect.fn("OwnerWorkStore.undispatched")(function* (target) {
+      return yield* sql<{ owner: string; itemId: string }>`
+        SELECT w.owner_thread_id AS owner, w.item_id AS itemId FROM owner_work_items w
+        WHERE w.status = 'active' AND w.dependency_json IS NULL AND w.pending_run_id IS NULL
+          ${target === undefined ? sql`` : sql`AND w.owner_thread_id = ${target}`}
+          AND NOT EXISTS (SELECT 1 FROM owner_work_dispatches d
+            WHERE d.item_id = w.item_id AND d.revision = w.revision)
+      `.pipe(
+        Effect.mapError((cause) => new PersistenceSqlError({ operation: "undispatched", cause })),
+      );
+    }),
+    recoverIdle: Effect.fn("OwnerWorkStore.recoverIdle")(function* (owner, itemId, settings) {
+      const result = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const busy = yield* sql`
+          SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ${owner}
+            AND status IN ('queued','preparing','starting','running','waiting')
+          UNION ALL SELECT 1 FROM orchestration_v2_projection_subagents WHERE thread_id = ${owner}
+            AND status NOT IN ('completed','failed','cancelled','interrupted')
+          UNION ALL SELECT 1 FROM orchestration_v2_projection_runtime_requests
+            WHERE thread_id = ${owner} AND status = 'pending' LIMIT 1
+        `;
+            if (busy.length) return;
+            return yield* applyRaw(owner, (state) => recoverUndispatched(state, itemId), settings);
+          }),
+        )
+        .pipe(Effect.mapError(sqlError("recoverIdle")));
+      if (result) yield* publish([result], [owner]);
+      return result;
     }),
     activeDeliveries: Effect.fn("OwnerWorkStore.activeDeliveries")(function* (target) {
       return yield* sql<{

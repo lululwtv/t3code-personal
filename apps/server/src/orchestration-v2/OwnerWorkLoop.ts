@@ -1475,6 +1475,16 @@ const make = Effect.gen(function* () {
       if (Option.isNone(projections)) return;
       const projection = projections.value;
       const deliveries = yield* store.activeDeliveries(target);
+      for (const { owner, itemId } of yield* store.undispatched(target)) {
+        const shell = yield* threads.getThreadShell(ThreadId.make(owner));
+        if (!isLive(shell) || shell.activeRunId != null || shell.latestRunStopRequested) continue;
+        const result = yield* store.recoverIdle(owner, itemId, yield* settings.getSettings);
+        if (result && result.ok && !result.duplicate) {
+          yield* deliverNext(result);
+          yield* retain(owner);
+          yield* wakeSlack(owner);
+        }
+      }
       for (const delivery of deliveries) {
         const threadId = ThreadId.make(delivery.target);
         let messageId = MessageId.make(delivery.messageId);
