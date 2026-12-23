@@ -877,6 +877,16 @@ export function GeneralSettingsPanel() {
       <SettingsSection id="notifications" title={gt`Notifications`}>
         <NotificationSettings />
         <SettingsRow
+          {...setting("notify-all-chats")}
+          control={
+            <Switch
+              checked={settings.notifyAllChats}
+              onCheckedChange={(notifyAllChats) => updateSettings({ notifyAllChats })}
+              aria-label={gt`Notify me about all chats`}
+            />
+          }
+        />
+        <SettingsRow
           {...setting("in-app-notifications")}
           description={
             <T>

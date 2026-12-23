@@ -18464,6 +18464,7 @@
   "921adb918d97c345": ["다음 항목이 재설정됩니다: ", ["settings"], "."],
   "ca14743711c0ef6a": "테마 설정을 복원할 수 없습니다",
   "6fe6f36c8f891637": "자동 정리까지의 비활성 일수",
+  "3d78c534c534a044": "apps/mobile/src/state/threads.ts든 채팅 vite.config.ts림 ThreadUnseenCompletionInputresolveThreadListV2RowStatus",
   "6274c9c302ffafc6": "사이드바",
   "d3fcfd3978110b84": "프로젝트 그룹화 기본값으로 재설정",
   "dc07aa37cbf0c321": "프로젝트 그룹화",

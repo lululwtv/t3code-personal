@@ -1,3 +1,6 @@
+import { serverEnvironment } from "../../state/server.ts";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { environmentPresentations } from "../../state/environments.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg } from "gt-i18n";
@@ -49,6 +52,7 @@ function isAndroidLiveUpdateSettingsSupported(): boolean {
 /** Settings → Notifications: Device Notifications and iOS Live Activities / Android Live Updates. */
 export function NotificationsScreen() {
   const m = useMessages();
+  const environments = useAtomValue(environmentPresentations.presentationsAtom);
   const account = useAtomValue(cloudAccountAtom);
   const accountLoaded = useAtomValue(cloudAccountLoadedAtom);
   const registration = useAtomValue(pushRegistrationAtom);
@@ -268,6 +272,25 @@ export function NotificationsScreen() {
   return (
     <SettingsPage>
       <GroupedSection title={m(msg("Agent activity"))}>
+        {Array.from(environments, ([environmentId, env]) =>
+          env.serverConfig && env.connection.phase === "connected" ? (
+            <ToggleRow
+              key={environmentId}
+              title={m(msg("Notify me about all chats"))}
+              description={env.entry.target.label}
+              value={env.serverConfig.settings.notifyAllChats}
+              disabled={
+                !appAtomRegistry.get(serverEnvironment.updateSettings.permissionAtom(environmentId))
+              }
+              onChange={(notifyAllChats) =>
+                void runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
+                  environmentId,
+                  input: { patch: { notifyAllChats } },
+                })
+              }
+            />
+          ) : null,
+        )}
         <ToggleRow
           title={m(msg("Device Notifications"))}
           description={m(

@@ -1,3 +1,5 @@
+import { useServerConfigs } from "../../state/entities";
+import { useSettingsWriter } from "./useSettingsWriter";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
@@ -220,6 +222,8 @@ function ConfiguredSettingsNotificationsRouteScreen() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const { getToken, isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
+  const configs = useServerConfigs();
+  const writeSettings = useSettingsWriter();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const notificationStatus = useAtomValue(notificationStatusAtom);
   const setNotificationStatus = useAtomSet(notificationStatusAtom);
@@ -547,6 +551,21 @@ function ConfiguredSettingsNotificationsRouteScreen() {
         }}
       >
         <SettingsSection title={gt`Agent activity`}>
+          {Array.from(configs, ([environmentId, config]) => (
+            <SettingsSwitchRow
+              key={environmentId}
+              icon="bell.badge"
+              label={gt`Notify me about all chats`}
+              subtitle={savedConnectionsById[environmentId]?.environmentLabel ?? environmentId}
+              value={config.settings.notifyAllChats}
+              disabled={
+                !appAtomRegistry.get(serverEnvironment.updateSettings.permissionAtom(environmentId))
+              }
+              onValueChange={(notifyAllChats) =>
+                void writeSettings([], [{ environmentId, patch: { notifyAllChats } }])
+              }
+            />
+          ))}
           <SettingsSwitchRow
             icon="bell.badge"
             label={gt`Device Notifications`}

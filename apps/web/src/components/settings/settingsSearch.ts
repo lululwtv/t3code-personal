@@ -825,6 +825,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("notification sound alert completion input approval desktop")],
   },
   {
+    id: "notify-all-chats",
+    title: msg("Notify me about all chats"),
+    to: "/settings/general",
+    searchTerms: [msg("Thread notifications")],
+  },
+  {
     id: "in-app-notifications",
     title: msg("In-app notifications"),
     to: "/settings/general",
