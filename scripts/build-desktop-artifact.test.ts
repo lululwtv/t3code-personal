@@ -357,6 +357,17 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         { from: optional, to: "owner/claude-tool-denials.json" },
       ]);
       assert.deepEqual(ownerResources(yield* config("mac", undefined)), []);
+      const resources = (yield* config("mac", undefined)).extraResources as ReadonlyArray<{
+        from: string;
+        to: string;
+      }>;
+      const guides = resources.find((resource) => resource.to === "working-modes");
+      assert.isDefined(guides);
+      for (const mode of ["i-have-adhd", "poteto-mode"]) {
+        for (const file of ["SKILL.md", "LICENSE"]) {
+          assert.isTrue(yield* fs.exists(path.join(guides.from, mode, file)));
+        }
+      }
       assert.deepEqual(ownerResources(yield* config("linux", root)), []);
     }).pipe(Effect.scoped),
   );

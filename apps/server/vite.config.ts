@@ -98,6 +98,7 @@ export default mergeConfig(
       },
     },
     pack: {
+      copy: ["working-modes"],
       plugins: [
         {
           // Every server module reads its version from this manifest import.

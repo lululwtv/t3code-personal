@@ -2924,6 +2924,10 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         }),
     extraResources: [
       ...DESKTOP_EXTRA_RESOURCES,
+      {
+        from: path.resolve(import.meta.dirname, "../apps/server/working-modes"),
+        to: "working-modes",
+      },
       ...ownerResources,
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
