@@ -7116,6 +7116,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         yield* message("message:turn-start-commands:rolled-back", "user", "Own prompt", 5);
         yield* message("message:turn-start-commands:compact", "user", "\u00a0 /Compact\n", 1);
         yield* message("message:turn-start-commands:goal", "user", "/goal ship it", 2);
+        yield* message("message:turn-start-commands:stop", "user", " Stop ADHD mode! ", 0);
         yield* message("message:turn-start-commands:plain", "user", "Plain prompt", 3);
         yield* message("message:turn-start-commands:later", "user", "/compact later", 4);
         yield* message("message:turn-start-commands:assistant", "assistant", "/compact", 6);
@@ -7231,6 +7232,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.deepEqual(
           context.messages.map((item) => item.id),
           [
+            "message:turn-start-commands:stop",
             "message:turn-start-commands:compact",
             "message:turn-start-commands:goal",
             "message:turn-start-commands:later",
@@ -7260,6 +7262,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         });
         for (const [table, index] of [
           ["messages", "orchestration_v2_projection_messages_deferred_command_idx"],
+          ["messages", "orchestration_v2_projection_messages_mode_stop_idx"],
           ["subagents", "orchestration_v2_projection_subagents_routable_idx"],
           ["context_transfers", "orchestration_v2_projection_context_transfers_fork_idx"],
         ] as const) {

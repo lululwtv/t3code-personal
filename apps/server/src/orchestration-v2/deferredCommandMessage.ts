@@ -10,3 +10,5 @@ const whitespace = `'${JAVASCRIPT_TRIM_WHITESPACE}'`;
  * partial index on it is only used when the read spells this text the same way.
  */
 export const DEFERRED_COMMAND_MESSAGE_CONDITION = `role = 'user' AND json_valid(payload_json) AND trim(${text}, ${whitespace}) GLOB '/*'`;
+
+export const MODE_STOP_CONDITION = `role = 'user' AND json_valid(payload_json) AND lower(rtrim(trim(${text}, ${whitespace}), '.!')) IN ('stop adhd mode', 'normal mode', 'stop poteto mode')`;
