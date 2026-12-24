@@ -2417,6 +2417,29 @@ effectIt.effect.each([
   }),
 );
 
+effectIt.effect("retains a chat mode stop when starting another provider after compaction", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      previousTurn: { runStatus: "completed", turnStatus: "completed" },
+    });
+    const projection = harness.projection();
+    const source = projection.messages.find((message) => message.role === "user")!;
+    harness.setProjection({
+      ...projection,
+      messages: [
+        { ...source, id: MessageId.make("mode-stop"), text: "Stop poteto mode!" },
+        { ...source, id: MessageId.make("compact-chat"), text: "/compact" },
+        ...projection.messages,
+      ],
+    });
+    yield* harness.start;
+    const start = harness.startRootRun.mock.calls[0]?.[0];
+    expect(start?.workingModeInstructions).toContain("[T3 ADHD mode]");
+    expect(start?.workingModeInstructions).not.toContain("[T3 poteto mode]");
+  }),
+);
+
 effectIt.effect("starts without orchestrator instructions when settings cannot be read", () =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({

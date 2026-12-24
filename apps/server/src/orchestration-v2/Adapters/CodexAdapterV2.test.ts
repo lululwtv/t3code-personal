@@ -1,4 +1,5 @@
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
+import { workingModeInstructions } from "../../provider/WorkingModes.ts";
 import {
   makeProviderTextDeltaCoalescer,
   type ProviderTextDeltaUpdate,
@@ -3372,6 +3373,99 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.isTrue(Exit.isSuccess(stopped), "Stop must reach the turn Codex accepted");
       yield* harness.firstTerminal;
       assert.equal(harness.terminalEvents()[0]?.status, "interrupted");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([0, 1, 2, 3])("sends working modes once per session (mask %i)", (mask) =>
+    Effect.gen(function* () {
+      const rules = workingModeInstructions(
+        { adhdMode: !!(mask & 1), potetoMode: !!(mask & 2) },
+        [],
+      );
+      const prompt = "Check the fixture.";
+      const nativeThreadId = "modes-thread";
+      const entries: Array<CodexReplay.CodexAppServerReplayEntry> = [];
+      for (const ordinal of [1, 2]) {
+        const nativeTurnId = "modes-" + ordinal;
+        const frames = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt });
+        if (ordinal === 1) entries.push(...frames.slice(0, 5));
+        const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId,
+          codexInput: [{ type: "text", text: prompt }],
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          hasT3Mcp: false,
+        });
+        entries.push(
+          {
+            type: "expect_outbound",
+            label: "mode prompt",
+            frame: {
+              id: ordinal + 2,
+              method: "turn/start",
+              params: {
+                ...params,
+                ...(ordinal === 1 && rules
+                  ? {
+                      additionalContext: {
+                        t3_code_working_modes: { kind: "application", value: rules },
+                      },
+                    }
+                  : {}),
+              },
+            },
+          },
+          ...frames.slice(6, 7).map((entry) => withReplayRequestId(entry, ordinal + 2)),
+          {
+            type: "emit_inbound",
+            label: "done",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+              },
+            },
+          },
+        );
+      }
+      const requests: unknown[] = [];
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({ scenario: "working-modes", entries }),
+        undefined,
+        (method, params) =>
+          Effect.sync(() => {
+            if (method === "turn/start") requests.push(params);
+          }),
+      );
+      for (const ordinal of [1, 2]) {
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("modes-" + ordinal),
+            text: prompt,
+          }),
+          runId: RunId.make("run-" + ordinal),
+          rootNodeId: NodeId.make("node-" + ordinal),
+          runOrdinal: ordinal,
+          providerTurnOrdinal: ordinal,
+          workingModeInstructions: rules,
+        });
+        yield* harness.awaitTerminal(ordinal);
+      }
+      assert.lengthOf(requests, 2);
     }).pipe(
       Effect.scoped,
       Effect.provide(

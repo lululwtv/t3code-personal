@@ -54,6 +54,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import { isOrchestratorThread } from "@t3tools/shared/model";
+import { workingModeInstructions } from "../provider/WorkingModes.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   makeRestoreMissingWorktree,
@@ -1332,16 +1333,19 @@ export const layer: Layer.Layer<
         return;
       }
       const baseInstructions = ownerInstructionsResult?.success;
-      const roleInstruction = yield* roleSettings.getSettings.pipe(
-        Effect.map((settings) =>
-          watchesOutcome(settings, projection.thread, run) && !providerMessage.idleCompaction
-            ? outcomeInstruction
-            : isOrchestratorThread(settings, projection.thread.id)
-              ? ORCHESTRATOR_INSTRUCTIONS
-              : undefined,
-        ),
-        Effect.orElseSucceed(() => false),
-      );
+      const settings = yield* roleSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+      const modes =
+        settings && (session.driver === "codex" || session.driver === "claudeAgent")
+          ? workingModeInstructions(settings, projection.messages)
+          : "";
+      const roleInstruction =
+        settings &&
+        watchesOutcome(settings, projection.thread, run) &&
+        !providerMessage.idleCompaction
+          ? outcomeInstruction
+          : settings && isOrchestratorThread(settings, projection.thread.id)
+            ? ORCHESTRATOR_INSTRUCTIONS
+            : undefined;
       const inlineOutcome =
         roleInstruction === outcomeInstruction &&
         session.driver !== "codex" &&
@@ -2966,6 +2970,7 @@ export const layer: Layer.Layer<
           : session;
       return runExecution.startRootRun({
         ...ownerInstructions,
+        ...(modes ? { workingModeInstructions: modes } : {}),
         ...(ownerApplies ? { ownerSkills: true as const } : {}),
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,

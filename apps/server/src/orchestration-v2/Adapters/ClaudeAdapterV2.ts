@@ -2729,6 +2729,7 @@ export function makeClaudeQueryOptions(input: {
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
+  readonly workingModeInstructions?: string;
   readonly ownerInstructions?: string;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
@@ -2897,6 +2898,7 @@ export function makeClaudeQueryOptions(input: {
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
                 : "")),
         ...launchAppendSystemPrompt,
+        ...(input.workingModeInstructions ? [input.workingModeInstructions] : []),
         ...(ownerInstructions === undefined ? [] : [ownerInstructions]),
       ].join("\n\n"),
     },
@@ -15214,6 +15216,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             onStop,
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
+            ...(turnInput.workingModeInstructions
+              ? { workingModeInstructions: turnInput.workingModeInstructions }
+              : {}),
             ...(turnInput.ownerInstructions === undefined
               ? {}
               : { ownerInstructions: turnInput.ownerInstructions }),

@@ -617,6 +617,7 @@ export interface ProviderAdapterV2EnsureThreadInput {
 
 export interface ProviderAdapterV2TurnInput {
   readonly ownerInstructions?: string;
+  readonly workingModeInstructions?: string;
   /** Set by the server when a local owner sent the message, so owner-configured skills may load. */
   readonly ownerSkills?: true;
   readonly claudeCustomHomeDisallowedTools?: readonly string[];

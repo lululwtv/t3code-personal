@@ -1,5 +1,6 @@
 import { prepareClaudeRuntimeHome } from "../../provider/Drivers/ClaudeRuntimeHome.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- workflow fixtures use files and the fake Claude CLI uses Node streams
+import { workingModeInstructions } from "../../provider/WorkingModes.ts";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -3833,6 +3834,52 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ),
         ),
       ),
+  );
+
+  it.effect.each([0, 1, 2, 3])("sends working modes once per session (mask %i)", (mask) =>
+    Effect.gen(function* () {
+      const rules = workingModeInstructions(
+        { adhdMode: !!(mask & 1), potetoMode: !!(mask & 2) },
+        [],
+      );
+      const prompt = "Check the fixture.";
+      const harness = yield* makeWakeHarnessWithOptions();
+      for (const ordinal of [1, 2]) {
+        yield* harness.runtime.startTurn({
+          ...makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("modes-" + ordinal),
+            providerTurnOrdinal: ordinal,
+            text: prompt,
+            attachments: [],
+          }),
+          workingModeInstructions: rules,
+        });
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: "modes-result-" + ordinal, result: "Done." }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+      }
+      const system = harness.getOpenedOptions()?.systemPrompt;
+      const append = typeof system === "object" && "append" in system ? (system.append ?? "") : "";
+      assert.equal(harness.processQueues.length, 1);
+      assert.equal(append.split("[T3 ADHD mode]").length, mask & 1 ? 2 : 1);
+      assert.equal(append.split("[T3 poteto mode]").length, mask & 2 ? 2 : 1);
+      assert.lengthOf(harness.offeredMessages, 2);
+      assert.notInclude(JSON.stringify(harness.offeredMessages), "[T3 ");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
   );
 
   describe("ClaudeAdapterV2 session title sync", () => {

@@ -2369,6 +2369,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
         });
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
+        const sessionModes = new Map<string, string>();
         const additionalContextByThread = yield* Ref.make(
           new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),
         );
@@ -6158,6 +6159,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           Effect.gen(function* () {
             const closing = threadClosings.get(payload.threadId);
             deliveredOwnerWork.delete(payload.threadId);
+            sessionModes.delete(payload.threadId);
             threadClosings.delete(payload.threadId);
             pinnedStdioMcpServers.delete(payload.threadId);
             if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
@@ -8636,10 +8638,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               updated.set(threadId, pendingTurn);
               return updated;
             });
+            const firstRequest = !sessionModes.has(threadId);
+            const modes = sessionModes.get(threadId) ?? turnInput.workingModeInstructions ?? "";
+            const modeContext = modes
+              ? { t3_code_working_modes: { kind: "application" as const, value: modes } }
+              : {};
             yield* Ref.update(additionalContextByThread, (current) => {
               const next = new Map(current);
-              if (turnStartParams.additionalContext)
-                next.set(threadId, turnStartParams.additionalContext);
+              if (turnStartParams.additionalContext || modes)
+                next.set(threadId, { ...turnStartParams.additionalContext, ...modeContext });
               else next.delete(threadId);
               return next;
             });
@@ -8663,10 +8670,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ...(yield* Ref.get(settledTurns)),
               ...(yield* Ref.get(activeTurns)),
             ]);
+            if (firstRequest && modes) {
+              request = {
+                ...request,
+                additionalContext: { ...request.additionalContext, ...modeContext },
+              };
+            }
             pendingTurn.startSent = true;
             const started = yield* client
               .request("turn/start", request)
               .pipe(withAppServerDeadline("turn/start"));
+            sessionModes.set(threadId, modes);
             const previousTurn =
               previousTurns.get(started.turn.id) ??
               (yield* Ref.get(activeTurns)).get(started.turn.id);
@@ -9444,6 +9458,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const nativeThreadId = yield* getNativeThreadId(unloadInput.providerThread);
               sessionApprovals.delete(nativeThreadId);
               deliveredOwnerWork.delete(nativeThreadId);
+              sessionModes.delete(nativeThreadId);
               // Archive also unloads, inline and without thread/closed; resumeNativeThread
               // unarchives it on the next turn.
               if (unloadInput.archive === true) {

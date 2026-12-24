@@ -362,6 +362,9 @@ export function layerWithRegistry<Error>(
             ? { projectMainThreadIds: { [ProjectId.make("project")]: options.projectMainThreadId } }
             : {}),
           ...(options.globalMainThreadId ? { globalMainThreadId: options.globalMainThreadId } : {}),
+          // Recorded requests predate the optional guides and must not depend on the checkout path.
+          adhdMode: false,
+          potetoMode: false,
           responseStreamingMode: "turn",
           ...(options.continueThreadsAfterServerUpdate === undefined
             ? {}
