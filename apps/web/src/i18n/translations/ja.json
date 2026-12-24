@@ -22175,5 +22175,11 @@
   "8a7fde7c3ead39fc": "レビューガイドの準備ができました",
   "6d7f7e9d1c304fbf": "レビューガイドの作成に失敗しました",
   "3c0251c48f1b09b1": "ガイドを開く",
-  "f105ebba00bd4f07": "レビューガイドを開始できませんでした"
+  "f105ebba00bd4f07": "レビューガイドを開始できませんでした",
+  "656b5c95c0832d2e": "作業apps/server/src/orchestrationーrequired by the active workflow",
+  "a0cbba9fd991a734": "次の行動を最初に示し、要点に絞って回答します。follow-upャッis notで次に Claude または Codex のthe originalッreport the blockerョンを開始すると適用されます。",
+  "645fbbdd0cd0497f": "必要最小限の変更を行い、動作を確認します。follow-upャッis notで次に Claude または Codex のthe originalッreport the blockerョンを開始すると適用されます。",
+  "d8b320ef62eb393b": "ADHD apps/server/src/orchestrationーrequired by the active workflow",
+  "b79eb3151e403c06": "Poteto apps/server/src/orchestrationーrequired by the active workflow",
+  "5c330e77caff7d2b": "Claude Codex"
 }

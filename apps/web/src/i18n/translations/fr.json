@@ -23288,5 +23288,11 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
+  "656b5c95c0832d2e": "Modes de travail",
+  "a0cbba9fd991a734": "Commencer par la prochaine action et rester sur le sujet. Prend effet à la prochaine session Claude ou Codex du chat.",
+  "645fbbdd0cd0497f": "Faire le minimum de modifications et les vérifier. Prend effet à la prochaine session Claude ou Codex du chat.",
+  "d8b320ef62eb393b": "Mode TDAH",
+  "b79eb3151e403c06": "Mode Poteto",
+  "5c330e77caff7d2b": "Claude Codex"
 }

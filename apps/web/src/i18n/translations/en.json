@@ -22911,5 +22911,11 @@
   "8a7fde7c3ead39fc": "Review guide ready",
   "6d7f7e9d1c304fbf": "Review guide failed",
   "3c0251c48f1b09b1": "Open guide",
-  "f105ebba00bd4f07": "Could not start a review guide"
+  "f105ebba00bd4f07": "Could not start a review guide",
+  "656b5c95c0832d2e": "Working modes",
+  "a0cbba9fd991a734": "Lead with the next action and keep replies focused. Applies when a chat next starts a Claude or Codex session.",
+  "645fbbdd0cd0497f": "Make the smallest change and verify it. Applies when a chat next starts a Claude or Codex session.",
+  "d8b320ef62eb393b": "ADHD mode",
+  "b79eb3151e403c06": "Poteto mode",
+  "5c330e77caff7d2b": "Claude Codex"
 }

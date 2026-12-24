@@ -874,6 +874,29 @@ export function GeneralSettingsPanel() {
 
   return (
     <SettingsPageContainer>
+      <SettingsSection id="working-modes" title={gt`Working modes`}>
+        {(["adhdMode", "potetoMode"] as const).map((key) => (
+          <SettingsRow
+            key={key}
+            serverScoped
+            settingKeys={[key]}
+            {...setting(key === "adhdMode" ? "adhd-mode" : "poteto-mode")}
+            description={
+              key === "adhdMode"
+                ? gt`Lead with the next action and keep replies focused. Applies when a chat next starts a Claude or Codex session.`
+                : gt`Make the smallest change and verify it. Applies when a chat next starts a Claude or Codex session.`
+            }
+            control={
+              <ScopedSwitch
+                settingKeys={[key]}
+                checked={settings[key]}
+                onCheckedChange={(checked) => updateSettings({ [key]: Boolean(checked) })}
+                aria-label={key === "adhdMode" ? gt`ADHD mode` : gt`Poteto mode`}
+              />
+            }
+          />
+        ))}
+      </SettingsSection>
       <SettingsSection id="notifications" title={gt`Notifications`}>
         <NotificationSettings />
         <SettingsRow

@@ -24826,5 +24826,11 @@
   "8a7fde7c3ead39fc": "Przewodnik przeglądu gotowy",
   "6d7f7e9d1c304fbf": "Przewodnik przeglądu nie powiódł się",
   "3c0251c48f1b09b1": "Otwórz przewodnik",
-  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu"
+  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu",
+  "656b5c95c0832d2e": "Tryby pracy",
+  "a0cbba9fd991a734": "Zacznij od następnego kroku i skup się na temacie. Obowiązuje od następnej sesji Claude lub Codex na czacie.",
+  "645fbbdd0cd0497f": "Wprowadź najmniejszą potrzebną zmianę i ją sprawdź. Obowiązuje od następnej sesji Claude lub Codex na czacie.",
+  "d8b320ef62eb393b": "Tryb ADHD",
+  "b79eb3151e403c06": "Tryb Poteto",
+  "5c330e77caff7d2b": "Claude Codex"
 }

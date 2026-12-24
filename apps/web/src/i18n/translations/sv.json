@@ -23034,5 +23034,11 @@
   "8a7fde7c3ead39fc": "Granskningsguiden är klar",
   "6d7f7e9d1c304fbf": "Granskningsguiden misslyckades",
   "3c0251c48f1b09b1": "Öppna guiden",
-  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide"
+  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide",
+  "656b5c95c0832d2e": "Arbetslägen",
+  "a0cbba9fd991a734": "Börja med nästa steg och håll dig till ämnet. Gäller från nästa Claude- eller Codex-session i chatten.",
+  "645fbbdd0cd0497f": "Gör minsta möjliga ändring och verifiera den. Gäller från nästa Claude- eller Codex-session i chatten.",
+  "d8b320ef62eb393b": "ADHD-läge",
+  "b79eb3151e403c06": "Poteto-läge",
+  "5c330e77caff7d2b": "Claude Codex"
 }

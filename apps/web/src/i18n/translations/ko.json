@@ -22008,5 +22008,11 @@
   "8a7fde7c3ead39fc": "검토 가이드 준비됨",
   "6d7f7e9d1c304fbf": "검토 가이드 실패",
   "3c0251c48f1b09b1": "가이드 열기",
-  "f105ebba00bd4f07": "검토 가이드를 시작할 수 없습니다"
+  "f105ebba00bd4f07": "검토 가이드를 시작할 수 없습니다",
+  "656b5c95c0832d2e": "작업 모드",
+  "a0cbba9fd991a734": "다음 행동부터 안\"a0cbba9fd991a734\"하yield* Ref.get(additionalContextByThread) 핵심에 집중합니다. 채팅에서 다음 Claude 또는 Codex 세션을 시작할 때 적용됩니다.",
+  "645fbbdd0cd0497f": "최소한으로 변apps/web/src/routes/_chat.settings.tsx하yield* Ref.get(additionalContextByThread) 확인합니다. 채팅에서 다음 Claude 또는 Codex 세션을 시작할 때 적용됩니다.",
+  "d8b320ef62eb393b": "ADHD 모드",
+  "b79eb3151e403c06": "Poteto 모드",
+  "5c330e77caff7d2b": "Claude Codex"
 }

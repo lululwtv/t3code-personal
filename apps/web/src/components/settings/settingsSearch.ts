@@ -819,6 +819,20 @@ const SETTINGS_SEARCH_ITEMS = [
     scope: "project-defaults",
   },
   {
+    id: "adhd-mode",
+    title: msg("ADHD mode"),
+    to: "/settings/general",
+    searchTerms: [msg("Claude Codex")],
+    scope: "environment-defaults",
+  },
+  {
+    id: "poteto-mode",
+    title: msg("Poteto mode"),
+    to: "/settings/general",
+    searchTerms: [msg("Claude Codex")],
+    scope: "environment-defaults",
+  },
+  {
     id: "thread-notifications",
     title: msg("Thread notifications"),
     to: "/settings/general",
