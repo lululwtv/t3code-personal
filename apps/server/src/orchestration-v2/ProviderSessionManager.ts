@@ -1,4 +1,4 @@
-import { listenForBrowser, removeBrowserDirectories } from "./BrowserNotice.ts";
+import { browserEnvironment, listenForBrowser, removeBrowserDirectories } from "./BrowserNotice.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -644,6 +644,8 @@ export const layerWithOptions = (
         ProviderThreadId,
         NonNullable<ReturnType<typeof listenForBrowser>>
       >();
+      const browserHost =
+        (yield* HostProcess.Platform) === "darwin" ? yield* HostProcess.Environment : undefined;
       const runBrowserNotice = Effect.runForkWith(yield* Effect.context<never>());
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
@@ -3120,6 +3122,9 @@ export const layerWithOptions = (
                     const id = input.providerThread.id;
                     browserTurns.get(id)?.stop();
                     browserTurns.delete(id);
+                    // Claude creates its SDK query lazily, after the first turn starts.
+                    if (runtime.driver === "claudeAgent" && browserHost)
+                      browserEnvironment(input.threadId, browserHost);
                     const listener = listenForBrowser(input, runtime, runBrowserNotice);
                     if (listener) browserTurns.set(id, listener);
                   }
