@@ -148,7 +148,11 @@ export function taskPrompt(input: OrchestratorMcpDelegateTaskInput): string {
     input.role === undefined || input.role === "general"
       ? input.task
       : `Act as the ${input.role} sub-agent for this task.\n\n${input.task}`;
-  const message = withHandoverContext(brief, input.handoverContext);
+  const instructions =
+    input.role === "computer-use"
+      ? 'Use computer use only for the authorized step in the named app or page. Keep all approvals and holds. Never inspect or report other tabs. Start with cua.getApp("Google Chrome") for Chrome or cua.getApp with the named app. A tab error saying "The browser access host is unavailable" does not mean the app is blocked. Stop for passwords, MFA codes, security keys, passkeys or macOS permission prompts.\n\n'
+      : "";
+  const message = withHandoverContext(instructions + brief, input.handoverContext);
   const sender = input.senderContext
     ? `\n\nSender context supplied by the delegating agent. Verify against the original conversation and user authorization before any send.\n${JSON.stringify(input.senderContext)}`
     : "";

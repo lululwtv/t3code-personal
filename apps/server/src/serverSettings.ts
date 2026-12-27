@@ -804,6 +804,7 @@ const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "coderModel",
   "reviewerModel",
   "tracerModel",
+  "computerUseModel",
   "messageWriterModel",
   "overnightSchedule",
   "sourceControlWriterModelSelection",

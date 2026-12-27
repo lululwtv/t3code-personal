@@ -1486,6 +1486,9 @@ export const ServerSettings = Schema.Struct({
     ),
   ),
   tracerModel: ModelSelection.pipe(Schema.withDecodingDefault(Effect.succeed(astraRole("medium")))),
+  computerUseModel: ModelSelection.pipe(
+    Schema.withDecodingDefault(Effect.succeed(astraRole("medium"))),
+  ),
   messageWriterModel: ModelSelection.pipe(
     Schema.withDecodingDefault(
       Effect.succeed({
@@ -2237,6 +2240,7 @@ export const ServerSettingsPatch = Schema.Struct({
   coderModel: Schema.optionalKey(ModelSelection),
   reviewerModel: Schema.optionalKey(ModelSelection),
   tracerModel: Schema.optionalKey(ModelSelection),
+  computerUseModel: Schema.optionalKey(ModelSelection),
   messageWriterModel: Schema.optionalKey(ModelSelection),
   overnightSchedule: Schema.optionalKey(OvernightSchedule),
   retireCoordinatorThread: Schema.optionalKey(ThreadId),

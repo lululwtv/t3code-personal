@@ -3197,9 +3197,11 @@ const make = Effect.gen(function* () {
             ? settings.reviewerModel
             : input.role === "research"
               ? settings.tracerModel
-              : input.role === "message-writing"
-                ? settings.messageWriterModel
-                : undefined;
+              : input.role === "computer-use"
+                ? settings.computerUseModel
+                : input.role === "message-writing"
+                  ? settings.messageWriterModel
+                  : undefined;
       const title = firstLineTitle(input.title);
       const environmentId =
         input.target === undefined
@@ -3270,7 +3272,17 @@ const make = Effect.gen(function* () {
         resolveProjectSettings(settings, parent.thread.projectId).settings.defaultModelSelection;
       const target = yield* resolveTargetRechecking({
         parent,
-        target: input.target,
+        target:
+          input.role === "computer-use" &&
+          !input.target?.model &&
+          !input.target?.driverKind &&
+          !input.target?.providerInstanceId
+            ? {
+                ...input.target,
+                providerInstanceId: settings.computerUseModel.instanceId,
+                model: settings.computerUseModel.model,
+              }
+            : input.target,
         ...(defaultSelection !== null ? { defaultSelection } : {}),
         providers,
         cwd: yield* parentWorkspaceCwd(parent),

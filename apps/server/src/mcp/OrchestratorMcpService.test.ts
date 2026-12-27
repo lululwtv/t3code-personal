@@ -2540,6 +2540,7 @@ describe("OrchestratorMcpService provider resolution", () => {
   it.effect.each([
     { role: "implementation", configured: false, explicit: false },
     { role: "test", configured: false, explicit: false },
+    { role: "computer-use", configured: false, explicit: false },
     { role: "research", configured: false, explicit: false },
     { role: "message-writing", configured: false, explicit: false },
     { role: "message-writing", configured: true, explicit: false },
@@ -2646,7 +2647,10 @@ describe("OrchestratorMcpService provider resolution", () => {
             ...(role !== "review" && role !== "message-writing"
               ? {
                   options: [
-                    { id: "reasoningEffort", value: role === "research" ? "medium" : "low" },
+                    {
+                      id: "reasoningEffort",
+                      value: role === "research" || role === "computer-use" ? "medium" : "low",
+                    },
                     ...standard,
                   ],
                 }
