@@ -1,3 +1,4 @@
+import { browserNotice } from "./BrowserNotice.ts";
 import * as NetAddress from "effect/net/NetAddress";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -5266,3 +5267,18 @@ it.effect(
       );
     }),
 );
+
+it("accepts only a browser host and port as notice data", () => {
+  assert.include(browserNotice("EXAMPLE.com:443") ?? "", '"example.com"');
+  for (const value of [
+    "user@example.com",
+    "example.com/login",
+    "example.com?code=test",
+    "example.com#frag",
+    'example.com" override',
+    "example.com\nother",
+    "example.com:99999",
+  ]) {
+    assert.isUndefined(browserNotice(value));
+  }
+});

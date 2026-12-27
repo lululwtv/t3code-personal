@@ -1,3 +1,4 @@
+import { listenForBrowser, removeBrowserDirectories } from "./BrowserNotice.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -639,6 +640,17 @@ export const layerWithOptions = (
         );
       });
       const layerScope = yield* Effect.scope;
+      const browserTurns = new Map<
+        ProviderThreadId,
+        NonNullable<ReturnType<typeof listenForBrowser>>
+      >();
+      const runBrowserNotice = Effect.runForkWith(yield* Effect.context<never>());
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const turn of browserTurns.values()) turn.stop();
+          removeBrowserDirectories();
+        }),
+      );
       // Group signals stop providers before restart capture; drop post-signal events so recovery owns that state.
       const shutdownSignal = { received: false };
       const onShutdownSignal = () => {
@@ -3103,7 +3115,27 @@ export const layerWithOptions = (
           startTurn: (input) =>
             busyTurn(input, () =>
               agentFeedbackMode.pipe(
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
+                Effect.flatMap((agentFeedback) => {
+                  if (runtime.driver === "codex" || runtime.driver === "claudeAgent") {
+                    const id = input.providerThread.id;
+                    browserTurns.get(id)?.stop();
+                    browserTurns.delete(id);
+                    const listener = listenForBrowser(input, runtime, runBrowserNotice);
+                    if (listener) browserTurns.set(id, listener);
+                  }
+                  return runtime.startTurn({ ...input, agentFeedback }).pipe(
+                    Effect.onError(() =>
+                      Effect.sync(() => {
+                        const id = input.providerThread.id;
+                        const listener = browserTurns.get(id);
+                        if (listener?.attemptId === input.attemptId) {
+                          listener.stop();
+                          browserTurns.delete(id);
+                        }
+                      }),
+                    ),
+                  );
+                }),
                 turnMetrics("send", input.modelSelection.model),
               ),
             ),
@@ -3421,6 +3453,25 @@ export const layerWithOptions = (
                 }
                 return next;
               });
+            }
+            if (nativeEvent.type === "runtime_request.updated") {
+              for (const turn of browserTurns.values()) turn.request(nativeEvent.runtimeRequest);
+            } else if (nativeEvent.type === "provider_turn.updated") {
+              const turn = nativeEvent.providerTurn;
+              const listener = browserTurns.get(turn.providerThreadId);
+              if (listener && listener.attemptId === turn.runAttemptId) {
+                if (turn.status === "running") listener.start(turn.id);
+                else if (listener.matches(turn.id)) {
+                  listener.stop();
+                  browserTurns.delete(turn.providerThreadId);
+                }
+              }
+            } else if (nativeEvent.type === "turn.terminal") {
+              const listener = browserTurns.get(nativeEvent.providerThreadId);
+              if (listener?.matches(nativeEvent.providerTurnId)) {
+                listener.stop();
+                browserTurns.delete(nativeEvent.providerThreadId);
+              }
             }
             const tracked = retryStalls.track(nativeEvent);
             const event = tracked.event;

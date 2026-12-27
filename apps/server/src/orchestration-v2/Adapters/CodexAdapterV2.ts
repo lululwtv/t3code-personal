@@ -1,3 +1,4 @@
+import { browserEnvironment } from "../BrowserNotice.ts";
 import { pipe } from "effect/Function";
 import { OWNER_WORK_CONTEXT_KEY } from "../OwnerWorkStore.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -1795,7 +1796,8 @@ function codexStdioMcpServerNames(mcpServers: unknown): ReadonlyArray<string> {
     .map(([name]) => name);
 }
 
-function codexThreadRuntimeParams(input: {
+function threadRuntimeParams(input: {
+  readonly browserEnv: NodeJS.ProcessEnv | undefined;
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly stdioMcpServers?: ReadonlyArray<string>;
@@ -1830,6 +1832,11 @@ function codexThreadRuntimeParams(input: {
         ? {}
         : {
             [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId,
+            ...Object.fromEntries(
+              Object.entries(browserEnvironment(input.threadId, input.browserEnv ?? {})).map(
+                ([key, value]) => ["shell_environment_policy.set." + key, value],
+              ),
+            ),
             // Codex starts the user's stdio MCP servers per thread, outside the shell policy.
             ...Object.fromEntries(
               (input.stdioMcpServers ?? []).map((name) => [
@@ -2241,6 +2248,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
 
   const mergedEnvironment = codexRuntimeEnvironment(homeLayout, nativeEnvironment);
   return yield* makeCodexAdapterV2({
+    browserPlatform: yield* HostProcess.Platform,
     instanceId,
     autoInvokedSkills: AUTO_INVOKED_SKILL_NAMES,
     homeLayout,
@@ -2262,6 +2270,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
 });
 
 export interface CodexAdapterV2Options {
+  readonly browserPlatform?: NodeJS.Platform;
   /** Skills considered on each owner request. */
   readonly autoInvokedSkills?: ReadonlyArray<string>;
   readonly homeLayout?: CodexRuntimeHome;
@@ -2368,6 +2377,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           settings: resolvedRuntime?.config ?? adapterOptions.settings,
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
         });
+        const codexThreadRuntimeParams = (
+          params: Omit<Parameters<typeof threadRuntimeParams>[0], "browserEnv">,
+        ) =>
+          threadRuntimeParams({
+            ...params,
+            browserEnv:
+              adapterOptions.browserPlatform === "darwin"
+                ? (resolvedRuntime?.environment ?? adapterOptions.environment)
+                : undefined,
+          });
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
         const sessionModes = new Map<string, string>();
         const additionalContextByThread = yield* Ref.make(

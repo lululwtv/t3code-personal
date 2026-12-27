@@ -281,12 +281,22 @@ function normalizeThreadRequest(frame: unknown, ignoredConfigKeys: ReadonlySet<s
     delete params.threadSource;
   }
   if (typeof config !== "object" || config === null) return { ...record, params };
+  const shell = "shell_environment_policy.set.";
+  const launcher = (config as Record<string, unknown>)[shell + "BROWSER"];
+  const hasBrowserShim =
+    typeof launcher === "string" &&
+    launcher.startsWith("/tmp/t3-open-") &&
+    launcher.endsWith("/open");
   const owned = Object.fromEntries(
     Object.entries(config as Record<string, unknown>).filter(
       ([key]) =>
         key !== "mcp_servers" &&
         !key.startsWith("mcp_servers.") &&
-        key !== "shell_environment_policy.set.T3CODE_THREAD_ID",
+        key !== "shell_environment_policy.set.T3CODE_THREAD_ID" &&
+        !(
+          hasBrowserShim &&
+          ["BROWSER", "PATH", "ZDOTDIR", "T3_ORIGINAL_ZDOTDIR"].some((name) => key === shell + name)
+        ),
     ),
   );
   for (const key of ignoredConfigKeys) delete owned[key];

@@ -1,3 +1,4 @@
+import { browserEnvironment } from "../BrowserNotice.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import {
   compactDynamicToolOutput,
@@ -1901,6 +1902,9 @@ export const layerQueryRunner: Layer.Layer<
               }
             : {}),
           [PortScanner.AGENT_THREAD_ENV]: input.threadId,
+          ...(platform === "darwin"
+            ? browserEnvironment(input.threadId, sdkOptions.env ?? hostEnvironment)
+            : {}),
           // Claude keys task lists by session, so /clear would start an empty one.
           CLAUDE_CODE_TASK_LIST_ID: claudeTaskListId(
             sdkOptions.env ?? hostEnvironment,
