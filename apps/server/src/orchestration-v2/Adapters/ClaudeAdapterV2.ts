@@ -6021,6 +6021,7 @@ interface ActiveClaudeTurnContext {
     }
   >;
   // Claude may settle a turn with a result that echoes only a steer's uuid.
+  readonly browserMoves: Set<string>;
   readonly steerUuids: Set<string>;
   // A completed result whose turn stays open while Claude still holds a steer; it settles the
   // turn if Claude drops that steer instead of starting it.
@@ -13213,6 +13214,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 message,
                 activeContext: context,
               });
+              if (
+                message.task_type === "local_bash" &&
+                message.tool_use_id &&
+                context.browserMoves.delete(message.tool_use_id) &&
+                message.is_backgrounded !== true &&
+                tailedCall
+              ) {
+                yield* moveBrowserShell(liveQuery, message.tool_use_id).pipe(
+                  Effect.forkIn(sessionScope),
+                );
+              }
             } else {
               const launch =
                 message.tool_use_id === undefined
@@ -15753,6 +15765,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               gatedFramesBeforeEcho: 0,
               heldRootFrames: [],
               pendingSteers: new Map(),
+              browserMoves: new Set(),
               steerUuids: new Set(),
               heldResult: undefined,
               executedModel: undefined,
@@ -16152,6 +16165,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ),
         );
 
+        const moveBrowserShell = (live: ClaudeLiveQueryContext, id: string) =>
+          Effect.suspend(() => live.query.backgroundTasks(id)).pipe(
+            Effect.timeoutOption(BACKGROUND_MOVE_TIMEOUT_MS),
+            Effect.ignoreCause,
+          );
         // Move subagents to the background so a steer reaches Claude without waiting for them to finish.
         const backgroundForegroundSubagents = Effect.fnUntraced(function* (
           live: ClaudeLiveQueryContext,
@@ -16343,7 +16361,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 currentTurn.appContextOffered = appContextOffered;
               }
             };
-            yield* backgroundForegroundSubagents(existing, backgroundDeadline);
+            // The launcher identifies the turn, not the tool. Never guess among parallel shells.
+            const shells = turnInput.browserNotice
+              ? [...currentTurn.toolCalls.values()].filter(
+                  (call) =>
+                    call.toolName === "Bash" &&
+                    call.parentNodeId === call.rootNodeId &&
+                    call.input.type === "record" &&
+                    call.input.value.run_in_background !== true,
+                )
+              : [];
+            if (!turnInput.browserNotice)
+              yield* backgroundForegroundSubagents(existing, backgroundDeadline);
             if (liveSteerSelection !== undefined) {
               yield* applySelectionLive(existing, liveSteerSelection);
             }
@@ -16390,6 +16419,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   : Effect.void,
               ),
             );
+            const shell = shells.length === 1 ? shells[0] : undefined;
+            if (
+              shell &&
+              currentTurn.toolCalls.get(shell.nativeItemId) === shell &&
+              (yield* Ref.get(activeTurn)) === currentTurn
+            ) {
+              // The SDK cannot move a Bash call until it publishes its local task id.
+              currentTurn.browserMoves.add(shell.nativeItemId);
+              if (
+                [...(yield* Ref.get(toolUseIdsByTaskId)).values()].includes(shell.nativeItemId) &&
+                currentTurn.browserMoves.delete(shell.nativeItemId)
+              ) {
+                yield* moveBrowserShell(existing, shell.nativeItemId);
+              }
+            }
           },
           (effect, turnInput) =>
             effect.pipe(

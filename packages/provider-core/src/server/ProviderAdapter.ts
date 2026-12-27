@@ -665,6 +665,7 @@ export function resumeTurnInput(
 }
 
 export interface ProviderAdapterV2SteerInput {
+  readonly browserNotice?: true;
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly providerThread: OrchestrationV2ProviderThread;

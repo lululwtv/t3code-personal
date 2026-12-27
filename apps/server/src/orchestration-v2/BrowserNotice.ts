@@ -102,6 +102,7 @@ export function listenForBrowser(
       runFork(
         runtime
           .steerTurn({
+            browserNotice: true,
             threadId: input.threadId,
             runId: input.runId,
             providerThread: input.providerThread,
