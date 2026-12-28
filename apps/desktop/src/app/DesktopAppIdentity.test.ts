@@ -172,7 +172,9 @@ describe("DesktopAppIdentity", () => {
       return withIdentity(
         Effect.gen(function* () {
           const identity = yield* DesktopAppIdentity.DesktopAppIdentity;
+          assert.isUndefined(yield* identity.cachedCommitHash);
           yield* identity.configure;
+          assert.equal(yield* identity.cachedCommitHash, "abcdef123456");
 
           const runtimeName = calls.setName[0];
           assert.isDefined(runtimeName);
