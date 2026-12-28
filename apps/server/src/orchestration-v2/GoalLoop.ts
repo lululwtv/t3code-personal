@@ -279,7 +279,9 @@ export function runReceiptMatches(
   run: Pick<OrchestrationV2Run, "id" | "threadId">,
   snippet: string,
   projection: Outcomes,
+  minimumQuoteLength = 8,
 ): boolean {
+  const loose = snippet.length >= minimumQuoteLength;
   return (
     projection.turnItems.some((item) => {
       if (item.threadId !== run.threadId || item.runId !== run.id || item.status !== "completed")
@@ -288,21 +290,25 @@ export function runReceiptMatches(
         return (
           (item.exitCode === undefined || item.exitCode === 0) &&
           !item.outputIndicatesFailure &&
-          item.output?.includes(snippet) === true
+          ((loose && item.output?.includes(snippet) === true) ||
+            (snippet.startsWith("$ ") &&
+              !!item.output?.trim() &&
+              snippet === `$ ${item.input}\n${item.output.trimEnd()}`))
         );
       }
       if (item.type !== "dynamic_tool" || !item.toolName || item.output == null) return false;
       if (typeof item.output === "object" && "isError" in item.output && item.output.isError)
         return false;
       const output = typeof item.output === "string" ? item.output : JSON.stringify(item.output);
-      return output.includes(snippet);
+      return loose && output.includes(snippet);
     }) ||
-    projection.subagents.some(
-      (task) =>
-        task.threadId === run.threadId &&
-        task.runId === run.id &&
-        task.status === "completed" &&
-        task.result?.includes(snippet) === true,
-    )
+    (loose &&
+      projection.subagents.some(
+        (task) =>
+          task.threadId === run.threadId &&
+          task.runId === run.id &&
+          task.status === "completed" &&
+          task.result?.includes(snippet) === true,
+      ))
   );
 }

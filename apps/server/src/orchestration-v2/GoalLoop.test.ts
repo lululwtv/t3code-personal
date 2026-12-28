@@ -1,6 +1,12 @@
-import { MessageId, RunId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
-import { makeGoalLoop, parseGoalLoopCommand, recoverGoalLoop } from "./GoalLoop.ts";
+import {
+  runReceiptMatches,
+  makeGoalLoop,
+  parseGoalLoopCommand,
+  recoverGoalLoop,
+} from "./GoalLoop.ts";
 
 const goal = makeGoalLoop(
   MessageId.make("fixture-goal"),
@@ -62,4 +68,44 @@ it("does not reset stalled work when fresh receipts accompany the same next step
   const second = recoverGoalLoop(first, run(2), "same step", "receipt 2");
   expect(second.attempts).toBe(1);
   expect(recoverGoalLoop(second, run(3), "same step", "receipt 3").status).toBe("needs_user");
+});
+
+it("accepts only the complete short command transcript from this successful run", () => {
+  const threadId = ThreadId.make("fixture");
+  const current = { id: run(1), threadId };
+  const matches = (quote: string, exitCode = 0, runId = run(1)) =>
+    runReceiptMatches(current, quote, {
+      messages: [],
+      subagents: [],
+      turnItems: [
+        {
+          id: TurnItemId.make("command"),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          title: null,
+          startedAt: null,
+          completedAt: null,
+          updatedAt: DateTime.nowUnsafe(),
+          status: "completed",
+          type: "command_execution",
+          input: "sh check",
+          output: "start\nend\n",
+          exitCode,
+        },
+      ],
+    });
+  const quote = "$ sh check\nstart\nend";
+  expect(matches(quote)).toBe(true);
+  expect(matches("end")).toBe(false);
+  expect(matches(quote + "\nDONE")).toBe(false);
+  expect(matches("$ sh check\nstart end")).toBe(false);
+  expect(matches("$ sh check\nend")).toBe(false);
+  expect(matches(quote, 1)).toBe(false);
+  expect(matches(quote, 0, run(2))).toBe(false);
 });

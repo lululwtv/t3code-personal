@@ -53,7 +53,7 @@ const REJECTIONS = {
   wrong_run:
     "Complete this item from its delivered turn or a later running turn in the same chat. Check `t3_work_list`.",
   unverified_evidence:
-    "The evidence must quote output from this run's own tool, command or delegate results. For read-only work, pass `readOnly: true` and quote the evidence in your final answer.",
+    "You must quote output from this run's successful tool, command or delegate result (at least 8 consecutive characters). For short output, use $ followed by a space and the exact recorded command, then a newline and its complete output, e.g. `$ sh check\nstart\nend`. Do not rerun finished work. For read-only work, pass `readOnly: true` and quote the evidence in your final answer.",
 } as const;
 
 // A queued item's body stays opaque until it starts.

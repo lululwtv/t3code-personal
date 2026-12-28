@@ -555,14 +555,13 @@ const make = Effect.gen(function* () {
       ...(delegateTaskId && { delegateTaskId }),
     };
     const snippet = evidence.trim();
-    if ((!delegateTaskId && !messages.has(userMessageId)) || snippet.length < MIN_EVIDENCE_LENGTH)
-      return { run, receipt: false };
+    if (!delegateTaskId && !messages.has(userMessageId)) return { run, receipt: false };
     const records = yield* projections.value.getThreadRecords(
       threadId,
       ["messages", "turnItems", "subagents"],
       { turnItemRunIds: [live.id], messageRunIds: [live.id] },
     );
-    return { run, receipt: runReceiptMatches(live, snippet, records) };
+    return { run, receipt: runReceiptMatches(live, snippet, records, MIN_EVIDENCE_LENGTH) };
   });
 
   /** The settled final answer of a finished run, from projections only. */
