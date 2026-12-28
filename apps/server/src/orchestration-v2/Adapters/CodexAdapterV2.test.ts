@@ -6098,6 +6098,138 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect.each(["commentary", "empty", "exhausted"] as const)(
+    "continues a turn cut short before a tool call (%s)",
+    (scenario) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "cut-thread";
+        const prompt = "Check the result.";
+        const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId: "cut", prompt });
+        const complete = (id: string, phase?: string, failed = false) => {
+          entries.push({
+            type: "emit_inbound",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: {
+                  ...makeCodexReplayTurn({ id, status: failed ? "failed" : "completed" }),
+                  itemsView: "summary",
+                  items: phase
+                    ? [
+                        {
+                          type: "agentMessage",
+                          id: "message-" + id,
+                          text: "Checking.",
+                          phase,
+                          memoryCitation: null,
+                          delivery: null,
+                          questions: null,
+                        },
+                      ]
+                    : [],
+                  error: failed
+                    ? {
+                        message: "No tool output found for custom tool call call_test",
+                        codexErrorInfo: "other",
+                        additionalDetails: null,
+                      }
+                    : null,
+                },
+              },
+            },
+          });
+        };
+        complete("cut", scenario === "empty" ? undefined : "commentary");
+        const retries = scenario === "exhausted" ? 3 : scenario === "empty" ? 1 : 2;
+        for (let attempt = 1; attempt <= retries; attempt++) {
+          const id = attempt * 3 + 1;
+          entries.push(
+            {
+              type: "expect_outbound",
+              frame: { id, method: "thread/unsubscribe", params: { threadId: nativeThreadId } },
+            },
+            { type: "emit_inbound", frame: { id, result: { status: "unsubscribed" } } },
+            {
+              type: "emit_inbound",
+              frame: { method: "thread/closed", params: { threadId: nativeThreadId } },
+            },
+            {
+              type: "expect_outbound",
+              frame: {
+                id: id + 1,
+                method: "thread/resume",
+                params: {
+                  threadId: nativeThreadId,
+                  excludeTurns: true,
+                  cwd: "/workspace",
+                  config: {
+                    ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+                    [T3_THREAD_ENV_KEY]: "thread-" + scenario,
+                  },
+                },
+              },
+            },
+            { type: "emit_inbound", frame: { id: id + 1, result: {} } },
+          );
+          const nativeTurnId = "retry-" + attempt;
+          entries.push(
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId,
+              prompt:
+                "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.",
+            })
+              .slice(-3)
+              .map((entry, index) => (index < 2 ? withReplayRequestId(entry, id + 2) : entry)),
+          );
+          complete(
+            nativeTurnId,
+            scenario === "exhausted"
+              ? "commentary"
+              : attempt === retries
+                ? "final_answer"
+                : undefined,
+            scenario === "commentary" && attempt === 1,
+          );
+        }
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({ scenario, entries }),
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(scenario),
+            text: prompt,
+          }),
+        );
+        yield* harness.firstTerminal;
+        const terminal = harness.terminalEvents()[0]!;
+        assert.lengthOf(harness.terminalEvents(), 1);
+        assert.equal(terminal.status, scenario === "exhausted" ? "failed" : "completed");
+        if (scenario === "exhausted") assert.include(terminal.failure?.message ?? "", "3");
+        const notices = harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "error" &&
+          event.turnItem.retry
+            ? [event.turnItem.id]
+            : [],
+        );
+        assert.equal(new Set(notices).size, 1);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect("reports a thread another Codex client is writing to as in use", () =>
     Effect.gen(function* () {
       const nativeThreadId = "thread-open-elsewhere";

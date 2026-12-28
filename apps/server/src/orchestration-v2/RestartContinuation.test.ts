@@ -23,7 +23,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as ServerSettings from "../serverSettings.ts";
 import { restartContinuationRun, continueRestartedRun } from "./RestartContinuation.ts";
-import { continuationStartRetryDelayMs } from "./RestartBackgroundNote.ts";
+import { continuationStartRetryDelayMs, cutTurnAttempts } from "./RestartBackgroundNote.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -147,6 +147,20 @@ it("continues a live turn whose session the adapter never marked running", () =>
     assert.equal(restartContinuationRun(withSessionStatus(status), now)?.id, runId, status);
   for (const status of ["stopped", "error"])
     assert.isUndefined(restartContinuationRun(withSessionStatus(status), now), status);
+});
+
+it("counts cut-turn retries only along the same restart chain", () => {
+  const original = makeProjection().runs[0]!;
+  const resumed = {
+    ...original,
+    id: RunId.make("resumed"),
+    restartContinuationOfRunId: original.id,
+  };
+  const items = [
+    { type: "error", runId: original.id, failure: { code: "turnCutShort" }, retry: { attempt: 2 } },
+  ] as unknown as OrchestrationV2ThreadProjection["turnItems"];
+  assert.equal(cutTurnAttempts(resumed, [original, resumed], items), 3);
+  assert.equal(cutTurnAttempts({ ...original, id: RunId.make("other") }, [original], items), 0);
 });
 
 it.effect.each(["completed"] as const)(

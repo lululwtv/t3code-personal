@@ -16,7 +16,37 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import * as DateTime from "effect/DateTime";
 import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 
+export const CONTINUE_PROMPT =
+  "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
+export const MAX_CONTINUATION_CHAIN = 3;
+
 type Work = OrchestrationV2RestartCancelledBackgroundWork;
+
+// The retry row belongs to the interrupted run. Each subsequent server restart
+// that actually prompted the provider also consumes one continuation.
+export function cutTurnAttempts(
+  source: OrchestrationV2Run,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  items: ReadonlyArray<OrchestrationV2TurnItem>,
+): number {
+  let restarts = 0;
+  for (
+    let run: OrchestrationV2Run | undefined = source;
+    run && restarts <= MAX_CONTINUATION_CHAIN;
+  ) {
+    const id = run.id;
+    const retry = items.findLast(
+      (item) => item.runId === id && item.type === "error" && item.failure.code === "turnCutShort",
+    );
+    if (retry?.type === "error" && retry.retry) return retry.retry.attempt + restarts;
+    const previous: OrchestrationV2Run["restartContinuationOfRunId"] =
+      run.restartContinuationOfRunId;
+    if (previous === undefined) break;
+    run = runs.find((candidate) => candidate.id === previous);
+    restarts++;
+  }
+  return 0;
+}
 type Attempt = Pick<OrchestrationV2RunAttempt, "id" | "runId">;
 
 const MAX_LABEL_LENGTH = 160;
