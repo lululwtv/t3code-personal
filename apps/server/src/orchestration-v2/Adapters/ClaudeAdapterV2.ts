@@ -2887,6 +2887,8 @@ export function makeClaudeQueryOptions(input: {
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
+      // A resumed Claude session otherwise ignores changed appends until compaction.
+      snapshot: false,
       append: [
         buildRuntimeInstructions({
           harness: "Claude Code",
@@ -4405,12 +4407,12 @@ export function claudeEffectiveQueryPolicyKey(
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"],
   nativeConfig?: string,
-  ownerInstructionsDigest?: string,
+  instructionsDigest?: string,
 ): string {
   return JSON.stringify({
     workspace,
     nativeConfig,
-    ownerInstructionsDigest,
+    instructionsDigest,
     runtimePolicy: claudeRuntimeQueryPolicyKey({
       ...queryPolicy,
       ...(mcpOverrides.allowedTools === undefined
@@ -14930,14 +14932,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ],
               }
             : queryPolicy;
-          const ownerInstructionsDigest =
-            turnInput.ownerInstructions === undefined
+          const instructionsDigest =
+            turnInput.ownerInstructions === undefined && !turnInput.workingModeInstructions
               ? undefined
               : NodeCrypto.createHash("sha256")
-                  .update(turnInput.ownerInstructions)
+                  .update(
+                    encodeClaudeJson([
+                      turnInput.ownerInstructions,
+                      turnInput.workingModeInstructions,
+                    ]),
+                  )
                   .digest("base64url");
           const ownerPolicyKey = claudeOwnerPolicyKey(
-            ownerInstructionsDigest,
+            instructionsDigest,
             effectiveQueryPolicy.disallowedTools,
           );
           const openedQueryPolicyKey = claudeEffectiveQueryPolicyKey(
@@ -14945,14 +14952,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             mcpOverrides,
             turnInput.runtimePolicy.workspace,
             nativeConfigStamp,
-            ownerInstructionsDigest,
+            instructionsDigest,
           );
           const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
             effectiveQueryPolicy,
             mcpOverrides,
             undefined,
             undefined,
-            ownerInstructionsDigest,
+            instructionsDigest,
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);

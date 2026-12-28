@@ -3836,15 +3836,15 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
-  it.effect.each([0, 1, 2, 3])("sends working modes once per session (mask %i)", (mask) =>
+  it.effect.each([0, 1, 2, 3])("refreshes changed working modes (mask %i)", (mask) =>
     Effect.gen(function* () {
       const rules = workingModeInstructions(
         { adhdMode: !!(mask & 1), potetoMode: !!(mask & 2) },
         [],
       );
       const prompt = "Check the fixture.";
-      const harness = yield* makeWakeHarnessWithOptions();
-      for (const ordinal of [1, 2]) {
+      const harness = yield* makeWakeHarnessWithOptions({ freshQueueOnReopen: true });
+      for (const ordinal of [1, 2, 3]) {
         yield* harness.runtime.startTurn({
           ...makeClaudeTestTurnInput({
             threadId: harness.threadId,
@@ -3855,19 +3855,23 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             text: prompt,
             attachments: [],
           }),
-          workingModeInstructions: rules,
+          ...(ordinal === 3 ? {} : { workingModeInstructions: rules }),
         });
+        const system = harness.getOpenedOptions()?.systemPrompt;
+        assert.isTrue(
+          typeof system === "object" && "snapshot" in system && system.snapshot === false,
+        );
+        const append =
+          typeof system === "object" && "append" in system ? (system.append ?? "") : "";
+        assert.equal(harness.processQueues.length, ordinal === 3 && mask ? 2 : 1);
+        assert.equal(append.split("[T3 ADHD mode]").length, ordinal !== 3 && mask & 1 ? 2 : 1);
+        assert.equal(append.split("[T3 poteto mode]").length, ordinal !== 3 && mask & 2 ? 2 : 1);
         yield* harness.offerAndWait(
           makeResultFrame({ uuid: "modes-result-" + ordinal, result: "Done." }),
         );
         yield* Queue.take(harness.terminalReceipts);
       }
-      const system = harness.getOpenedOptions()?.systemPrompt;
-      const append = typeof system === "object" && "append" in system ? (system.append ?? "") : "";
-      assert.equal(harness.processQueues.length, 1);
-      assert.equal(append.split("[T3 ADHD mode]").length, mask & 1 ? 2 : 1);
-      assert.equal(append.split("[T3 poteto mode]").length, mask & 2 ? 2 : 1);
-      assert.lengthOf(harness.offeredMessages, 2);
+      assert.lengthOf(harness.offeredMessages, 3);
       assert.notInclude(JSON.stringify(harness.offeredMessages), "[T3 ");
     }).pipe(
       Effect.scoped,
