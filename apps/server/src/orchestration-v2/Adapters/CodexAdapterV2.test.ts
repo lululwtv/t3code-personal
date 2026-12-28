@@ -6106,6 +6106,37 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const prompt = "Check the result.";
         const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId: "cut", prompt });
         const complete = (id: string, phase?: string, failed = false) => {
+          if (!phase && !failed) {
+            for (const method of ["item/started", "item/completed"])
+              entries.push({
+                type: "emit_inbound",
+                frame: {
+                  method,
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: id,
+                    item: {
+                      type: "userMessage",
+                      id: "user-" + id,
+                      content: [{ type: "text", text: prompt, text_elements: [] }],
+                    },
+                  },
+                },
+              });
+          }
+          if (phase === "commentary")
+            entries.push({
+              type: "emit_inbound",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: id,
+                  startedAtMs: 1782622441000,
+                  item: { type: "agentMessage", id: "message-" + id, text: "", phase },
+                },
+              },
+            });
           entries.push({
             type: "emit_inbound",
             frame: {
@@ -6114,7 +6145,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 threadId: nativeThreadId,
                 turn: {
                   ...makeCodexReplayTurn({ id, status: failed ? "failed" : "completed" }),
-                  itemsView: "summary",
+                  itemsView: phase ? "summary" : "notLoaded",
                   items: phase
                     ? [
                         {
@@ -6186,7 +6217,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           complete(
             nativeTurnId,
             scenario === "exhausted"
-              ? "commentary"
+              ? attempt === 1
+                ? "commentary"
+                : undefined
               : attempt === retries
                 ? "final_answer"
                 : undefined,
@@ -6214,10 +6247,15 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           event.type === "turn_item.updated" &&
           event.turnItem.type === "error" &&
           event.turnItem.retry
-            ? [event.turnItem.id]
+            ? [event.turnItem]
             : [],
         );
-        assert.equal(new Set(notices).size, 1);
+        assert.equal(new Set(notices.map((item) => item.id)).size, 1);
+        assert.equal(
+          notices.filter((item) => item.status === "completed").length,
+          scenario === "exhausted" ? 0 : 1,
+        );
+        assert.equal(notices.at(-1)?.retry?.attempt, retries);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(

@@ -1519,7 +1519,7 @@ interface ActiveCodexTurnContext {
   capacityRetryAttempt?: number;
   cutRetry?: ActiveCodexProviderRetry;
   runtimeRequestIds?: Set<string>;
-  hasAnswer?: boolean;
+  answer?: "final" | "other";
   goalContinuation?: boolean;
   nativeRetryPending?: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
   closedCommandItemIds?: ReadonlySet<string>;
@@ -3061,7 +3061,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         ) {
           const providerRetry = yield* Ref.modify(providerRetries, (current) => {
             const retry = current.get(context.providerTurnId);
-            if (retry === undefined) {
+            // Commentary and tool calls can precede another cut. Settle this row at turn completion.
+            if (retry === undefined || retry === context.cutRetry) {
               return [undefined, current] as const;
             }
             const updated = new Map(current);
@@ -6604,7 +6605,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.type === "plan") {
-              context.hasAnswer = true;
+              context.answer ??= "other";
               yield* planDeltas.complete({
                 turnId: payload.turnId,
                 itemId: payload.item.id,
@@ -6680,7 +6681,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.phase !== "commentary" || payload.item.questions?.length)
-              context.hasAnswer = true;
+              context.answer ??= "other";
             if (payload.item.delivery === "async" && payload.item.questions?.length) {
               const artifacts = yield* buildUserInputRequestArtifacts({
                 context,
@@ -6744,6 +6745,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               itemId: payload.item.id,
               finalText: payload.item.text,
             });
+            if (finalAnswer && text.trim()) context.answer = "final";
             yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
               const itemIds = current.get(payload.turnId);
               if (itemIds === undefined || !itemIds.has(payload.item.id)) {
@@ -7772,9 +7774,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   turnItem: codexRetryTurnItem(
                     input.context,
                     providerRetry,
-                    input.status === "failed" &&
-                      providerRetry.context !== input.context &&
-                      providerRetry.context !== undefined
+                    (providerRetry === input.context.cutRetry &&
+                      input.status === "completed" &&
+                      input.context.answer !== "final") ||
+                      (input.status === "failed" &&
+                        providerRetry.context !== input.context &&
+                        providerRetry.context !== undefined)
                       ? "interrupted"
                       : providerTurnStatusToTerminal(input.status),
                     input.completedAt,
@@ -8415,6 +8420,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             };
             const items = payload.turn.items;
             const last = items.findLast((item) => item.type === "agentMessage");
+            if (last && (last.phase === "final_answer" || last.phase == null) && last.text.trim())
+              context.answer = "final";
             const attempts = context.cutRetry?.retry.attempt ?? context.input.cutTurnAttempts ?? 0;
             const missingOutput =
               status === "failed" &&
@@ -8426,10 +8433,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               status === "completed" &&
               payload.turn.error == null &&
               context.latestProviderFailure === undefined &&
-              !context.hasAnswer &&
+              context.answer === undefined &&
               (last
                 ? last.phase === "commentary" && !last.questions?.length
-                : payload.turn.itemsView === "summary" ||
+                : // Codex can omit the entire item list even after recording the prompt.
+                  attempts > 0 ||
+                  context.promptPending === false ||
+                  payload.turn.itemsView === "summary" ||
                   payload.turn.itemsView === "full" ||
                   [...context.messagePhases.values()].at(-1) === "commentary") &&
               !items.some(
@@ -8444,7 +8454,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               !context.hookStopReason &&
               !compacted &&
               !context.goalContinuation &&
-              !context.pendingSteers?.size &&
+              context.pendingSteers === undefined &&
               !context.asyncMessageIds.size &&
               !/^\/(?:compact|review|goal|init|clear)(?:\s|$)/i.test(
                 context.input.message.text.trimStart(),
