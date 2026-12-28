@@ -275,6 +275,48 @@ describe("OwnerWork transitions", () => {
     const resumed = ok(holdTask(later, { actor: user, action: "resume", itemId: id("a") }));
     assert.equal(status(resumed.state, "a"), "ready");
   });
+  it("limits review wakes to the current assignment after either kind of stop", () => {
+    const open = (key: string) =>
+      delivered(
+        ok(
+          recordRequest(empty, {
+            ...request(key, peer),
+            source: { ...source(key), sender: { threadId: peer.threadId } },
+          }),
+        ).state,
+      );
+    const end = (key: string) => ({
+      dispatchId: id(key) + "#1",
+      runId: "run-" + key,
+      userMessageId: key,
+    });
+    const wake = ok(runEnded(open("new"), end("new")));
+    const plain = OwnerWorkLoop.dispatchPrompt(wake.state, wake.next!);
+    for (const stopped of [
+      ok(runEnded(open("old"), { ...end("old"), interruptedByAgent: true })),
+      ok(holdTask(open("old"), { itemId: id("old"), actor: user, action: "pause" })),
+    ]) {
+      const prior = stopped.state.items[0]!;
+      const render = (items: OwnerWorkState["items"]) =>
+        OwnerWorkLoop.dispatchPrompt(
+          { ...wake.state, items: [...items, ...wake.state.items] },
+          wake.next!,
+        );
+      assert.equal(
+        render([{ ...prior, source: { ...source("old"), sender: { threadId: "other" } } }]),
+        plain,
+      );
+      const text = render([prior]);
+      assert.include(text, "Task old");
+      assert.include(text, "unless the user asks");
+      assert.isBelow(
+        render(Array.from({ length: 10 }, (_, seq) => ({ ...prior, seq, title: "x".repeat(500) })))
+          .length,
+        plain.length + 600,
+      );
+    }
+  });
+
   it("binds a wake to the assigning thread, the actual delivery and its current revision", () => {
     const assignment = {
       ...request("a", peer),

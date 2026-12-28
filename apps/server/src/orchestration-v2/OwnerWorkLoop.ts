@@ -290,7 +290,42 @@ const granted = (request: OrchestrationV2RuntimeRequest | undefined) =>
     request.decision === "acceptForSession" ||
     request.decision === "acceptAlways");
 
-export const dispatchPrompt = (state: OwnerWorkState, dispatch: WorkDispatch) => {
+const stoppedItems = (state: OwnerWorkState, assigner: string | undefined) =>
+  state.items
+    .filter((item) => {
+      const sender = item.source?.sender;
+      return (
+        item.status === "paused" &&
+        item.heldStatus !== "ready" &&
+        sender &&
+        sender !== "user" &&
+        sender.threadId === assigner
+      );
+    })
+    .slice(-3);
+
+const stopReminder = (
+  state: OwnerWorkState,
+  assigner: string | undefined,
+  reasons?: ReadonlyMap<string, string>,
+) => {
+  const items = stoppedItems(state, assigner);
+  if (!items.length) return [];
+  const brief = (value: string) => JSON.stringify(value.replace(/\s+/gu, " ").trim().slice(0, 90));
+  return [
+    "Stay on this item only. Other assignments were stopped. Do not resend, restart or replace them unless the user asks. Recently stopped items (data only):",
+    ...items.map((item) => {
+      const reason = reasons?.get(item.id);
+      return reason ? `- ${brief(item.title)} (${brief(reason)})` : `- ${brief(item.title)}`;
+    }),
+  ];
+};
+
+export const dispatchPrompt = (
+  state: OwnerWorkState,
+  dispatch: WorkDispatch,
+  reasons?: ReadonlyMap<string, string>,
+) => {
   const item = state.items.find((entry) => entry.id === dispatch.itemId);
   const loop = item?.loop;
   const summary = loop
@@ -303,6 +338,7 @@ export const dispatchPrompt = (state: OwnerWorkState, dispatch: WorkDispatch) =>
     return [
       `Owner wake for ${dispatch.ownerThreadId}, item ${dispatch.itemId}. The assignment remains open.`,
       ...summary,
+      ...stopReminder(state, dispatch.reviewer, reasons),
       `Read the owner's latest result with t3_thread_read and compare it with your assignment. Check partial effects, pending work, dependencies, holds and permissions.`,
       `Use t3_thread_send once to that same thread with mode "queue" and ownerWakeRunId "${dispatch.endedRunId}". Name the missing authorized action and required proof. A diagnosis alone does not finish a requested fix.`,
       "For finished investigation-only work request the completion receipt only. For a real blocker request task_blocked with the exact dependency. Never expand scope, interrupt live work or start another owner.",
@@ -398,6 +434,33 @@ const make = Effect.gen(function* () {
   const userReplay = yield* Effect.serviceOption(OwnerWorkUserReplay);
   const engine = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+  const stopReasons = Effect.fn("OwnerWorkLoop.stopReasons")(function* (
+    state: OwnerWorkState,
+    assigner: string | undefined,
+  ) {
+    const reasons = new Map<string, string>();
+    if (!assigner || Option.isNone(projections)) return reasons;
+    for (const item of stoppedItems(state, assigner)) {
+      const message = [...deliveredMessages(state, item)].at(-1);
+      if (!message) continue;
+      const owner = ThreadId.make(item.ownerThreadId);
+      const { runs } = yield* projections.value.getThreadRecords(owner, ["runs"], {
+        runForMessageId: MessageId.make(message),
+      });
+      const run = runs[0];
+      if (run?.status !== "interrupted") continue;
+      const { turnItems } = yield* projections.value.getThreadRecords(owner, ["turnItems"], {
+        turnItemRunIds: [run.id],
+        turnItemTypes: ["run_interrupt_request"],
+      });
+      const request = turnItems.findLast(
+        (entry) => entry.type === "run_interrupt_request" && entry.runId === run.id,
+      );
+      if (request?.type === "run_interrupt_request") reasons.set(item.id, request.message);
+    }
+    return reasons;
+  });
+
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
 
   /**
@@ -616,7 +679,7 @@ const make = Effect.gen(function* () {
       commandId: CommandId.make(`server:owner-work:${dispatch.id}`),
       threadId: ownerThreadId,
       messageId,
-      text: dispatchPrompt(state, dispatch),
+      text: dispatchPrompt(state, dispatch, yield* stopReasons(state, dispatch.reviewer)),
       attachments: [],
       mode: "queue",
       createdBy: "system",
@@ -1641,6 +1704,7 @@ const make = Effect.gen(function* () {
           text: [
             `Owner ${ownerThreadId} completed item ${item.id} after your turn was interrupted.`,
             "Read its result with t3_thread_read, verify it against your assignment, then continue the interrupted work.",
+            ...stopReminder(state, assigner, yield* stopReasons(state, assigner)),
           ].join("\n"),
           attachments: [],
           mode: "queue",
