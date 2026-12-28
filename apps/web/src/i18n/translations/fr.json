@@ -9908,34 +9908,7 @@
   "5c40f1cc9782862d": "Cliquez pour afficher le compte",
   "e8077c880effb48e": "Cliquez pour masquer le compte",
   "6df4c22a9ae17336": "Gérer l’utilisation",
-  "4fd6d53b7ccd6f3b": "L’état des tâches est indisponible pendant la reconnexion de cet environnement.",
-  "f11f4ec1dc8b3d24": "La zone de saisie de la discussion principale n’est pas encore prête. Réessayez une fois son chargement terminé.",
-  "28e6754afc52c7a9": "Toutes les tâches des projets",
-  "7b10783ef58f7615": "Discussions principales des projets",
-  "20084d84add46148": "Ouvrir la discussion principale",
-  "2fb953a046335bec": [
-    "Impossible de charger les données des tâches pour ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " discussions principales."
-  ],
-  "adae883fd7189da7": "Chargement des tâches…",
-  "132837b63c1b751d": "Aucune discussion principale n’est associée à ce périmètre. Configurez un coordinateur pour voir les tâches correspondantes.",
-  "80dfb3287e18cb1f": "Aucune tâche en cours",
   "43c5fbd02c6f330a": "Afficher moins",
-  "472dded78d0487ee": [
-    "Tout afficher (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ")"
-  ],
-  "93aa7ad85b3ff71a": "Rédiger une demande de programmation",
-  "0151d735ee3a010c": "Rédiger une demande de revue de code",
-  "aef6b046f292d8fd": "La création de tâches est indisponible sur ce serveur. Utilisez la discussion principale.",
   "afdcf9a76edcdcff": [["additions"], " ajouts, ", ["deletions"], " suppressions"],
   "4c363d865e9f082e": "Choisir un projet",
   "348af08b0abfeedd": "Ajouter un projet",
@@ -11543,7 +11516,6 @@
       }
     ]
   ],
-  "e92b4f4d94d0df3b": "Tâche sans titre",
   "e72703927086da32": "La copie de l’instantané nécessite une connexion sécurisée du navigateur.",
   "e23a337ce7f03a2c": "Ouvrir dans le navigateur du système",
   "65f3b974446a77d7": "Copier le lien",

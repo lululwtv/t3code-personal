@@ -9802,34 +9802,7 @@
   "5c40f1cc9782862d": "Klicka för att visa kontot",
   "e8077c880effb48e": "Klicka för att dölja kontot",
   "6df4c22a9ae17336": "Hantera användning",
-  "4fd6d53b7ccd6f3b": "Uppgifternas status är inte tillgänglig medan miljön återansluter.",
-  "f11f4ec1dc8b3d24": "Huvudchattens meddelandefält är inte klart ännu. Försök igen när det har lästs in.",
-  "28e6754afc52c7a9": "Alla projektuppgifter",
-  "7b10783ef58f7615": "Projektens huvudchattar",
-  "20084d84add46148": "Öppna huvudchatten",
-  "2fb953a046335bec": [
-    "Det gick inte att läsa in uppgiftsposter för ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " huvudchattar."
-  ],
-  "adae883fd7189da7": "Läser in uppgifter…",
-  "132837b63c1b751d": "Ingen huvudchatt är kopplad till det här området. Konfigurera en samordnare för att se tillhörande uppgifter.",
-  "80dfb3287e18cb1f": "Inget körs",
   "43c5fbd02c6f330a": "Visa mindre",
-  "472dded78d0487ee": [
-    "Visa alla (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ")"
-  ],
-  "93aa7ad85b3ff71a": "Skriv ett utkast till ett kodningsuppdrag",
-  "0151d735ee3a010c": "Skriv ett utkast till en granskningsbegäran",
-  "aef6b046f292d8fd": "Det går inte att skapa uppgifter på den här servern. Använd huvudchatten.",
   "afdcf9a76edcdcff": [["additions"], " tillägg, ", ["deletions"], " borttagningar"],
   "4c363d865e9f082e": "Välj ett projekt",
   "348af08b0abfeedd": "Lägg till ett projekt",
@@ -11439,7 +11412,6 @@
       }
     ]
   ],
-  "e92b4f4d94d0df3b": "Namnlös uppgift",
   "e72703927086da32": "Kopiering av ögonblicksbilder kräver en säker webbläsaranslutning.",
   "e23a337ce7f03a2c": "Öppna i systemets webbläsare",
   "65f3b974446a77d7": "Kopiera länk",
