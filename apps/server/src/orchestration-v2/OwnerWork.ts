@@ -130,6 +130,8 @@ export type WorkRejection =
   | "unverified_evidence"
   | "unknown_item"
   | "not_active"
+  | "closed"
+  | "pending_approval"
   | "loop_open"
   | "missing_evidence"
   | "not_delivered"
@@ -688,6 +690,7 @@ const finish = (
     items: replace(state, {
       ...item,
       status: "completed",
+      dependency: null,
       evidence: completion.evidence,
       completedRunId: completion.runId,
       completionProof: completion.proof,
@@ -722,6 +725,10 @@ function advanceQueue(completed: OwnerWorkState) {
   return changed(started.state, started.next);
 }
 
+const canComplete = (state: OwnerWorkState, item: WorkItem) =>
+  (item.status === "blocked" && item.dependency?.kind !== "approval") ||
+  (item.status === "active" && (isDeferredWork(item) || currentItem(state)?.id === item.id));
+
 /** Shortest claim matched against a receipt or answer; shorter text matches too easily. */
 export const MIN_EVIDENCE_LENGTH = 8;
 
@@ -746,12 +753,14 @@ export function taskCompleted(
   const item = findItem(state, input.itemId);
   if (!item) return { ok: false, reason: "unknown_item" };
   if (item.status === "completed") return unchanged(state);
+  if (item.status === "paused") return { ok: false, reason: "held" };
+  if (item.status === "cancelled" || item.status === "superseded")
+    return { ok: false, reason: "closed" };
+  if (item.status === "blocked" && item.dependency?.kind === "approval")
+    return { ok: false, reason: "pending_approval" };
+  if (!canComplete(state, item)) return { ok: false, reason: "not_active" };
   const blocker = loopCompletionBlocker(item);
   if (blocker) return { ok: false, reason: "loop_open", requiredStep: blocker };
-  if (item.status === "paused") return { ok: false, reason: "held" };
-  if (item.status !== "active" || (!isDeferredWork(item) && currentItem(state)?.id !== item.id)) {
-    return { ok: false, reason: "not_active" };
-  }
   // The server verifies run ordering. Recheck the delivery inside the transaction.
   const delivered = deliveredMessages(state, item, "all");
   const notice = input.run?.delegateTaskId;
@@ -769,37 +778,43 @@ export function taskCompleted(
     return { ok: false, reason: "unverified_evidence" };
   }
   if (item.pendingRunId === input.run.runId && item.evidence === evidence) return unchanged(state);
-  // Waiting, not done: the item stays active until the run's answer settles.
+  // Waiting, not done: the item keeps its status until the run's answer settles.
   return changed(replace(state, { ...item, evidence, pendingRunId: input.run.runId }));
 }
 
 /**
  * The run that claimed a read-only completion ended. A settled final answer means it completed
  * normally, so the accepted claim closes the item; an interrupted or failed run (no answer) drops
- * the claim and the item stays active.
+ * the claim and the item keeps its status.
  */
 export function responseSettled(
   state: OwnerWorkState,
   input: { readonly actor: WorkActor; readonly runId: string; readonly finalAnswer: string | null },
 ): WorkResult {
   if (input.actor.kind !== "system") return { ok: false, reason: "unauthorized" };
-  const item = state.items.find(
-    (entry) =>
-      entry.pendingRunId === input.runId &&
-      (isDeferredWork(entry) || currentItem(state)?.id === entry.id),
-  );
-  if (!item || item.status !== "active") {
-    return unchanged(state);
+  let settled = state;
+  let next: WorkDispatch | null = null;
+  for (const item of state.items) {
+    if (item.pendingRunId !== input.runId || !canComplete(state, item)) continue;
+    const claim = item.evidence ?? "";
+    if (
+      !loopCompletionBlocker(item) &&
+      claim.length >= MIN_EVIDENCE_LENGTH &&
+      input.finalAnswer !== null
+    ) {
+      const done = finish(settled, item, {
+        evidence: claim,
+        runId: input.runId,
+        proof: "response",
+      });
+      if (!done.ok) return done;
+      settled = done.state;
+      next = done.next ?? next;
+    } else {
+      settled = replace(settled, { ...item, evidence: null, pendingRunId: null });
+    }
   }
-  const claim = item.evidence ?? "";
-  if (
-    !loopCompletionBlocker(item) &&
-    claim.length >= MIN_EVIDENCE_LENGTH &&
-    input.finalAnswer !== null
-  ) {
-    return finish(state, item, { evidence: claim, runId: input.runId, proof: "response" });
-  }
-  return changed(replace(state, { ...item, evidence: null, pendingRunId: null }));
+  return settled === state ? unchanged(state) : changed(settled, next);
 }
 
 /**

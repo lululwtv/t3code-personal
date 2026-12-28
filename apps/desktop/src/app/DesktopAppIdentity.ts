@@ -27,6 +27,7 @@ export class DesktopAppIdentity extends Context.Service<
       string,
       DesktopUserData.DesktopUserDataInitializationError
     >;
+    readonly cachedCommitHash: Effect.Effect<string | undefined>;
     readonly configure: Effect.Effect<void>;
   }
 >()("@t3tools/desktop/app/DesktopAppIdentity") {}
@@ -117,6 +118,10 @@ export const make = Effect.gen(function* () {
 
   return DesktopAppIdentity.of({
     resolveUserDataPath: userDataPath,
+    cachedCommitHash: Ref.get(commitHashCache).pipe(
+      Effect.map(Option.flatten),
+      Effect.map(Option.getOrUndefined),
+    ),
     configure,
   });
 });

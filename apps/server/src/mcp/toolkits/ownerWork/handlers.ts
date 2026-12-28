@@ -45,7 +45,9 @@ const REJECTIONS = {
   unreviewed_sha: "Check the publishable SHA in `t3_work_list`.",
   missing_findings: "Check the required step in `t3_work_list`.",
   missing_evidence: "Completion needs evidence for the acceptance condition.",
-  held: "That item is held by the user.",
+  held: "That item is held by the user. Wait for the user to resume it.",
+  closed: "That item was cancelled or superseded. Check open items in `t3_work_list`.",
+  pending_approval: "Wait for the pending approval to be answered before completing this item.",
   queue_changed: "The queue changed. Reload it and try again.",
   not_delivered: "That item's turn has not been delivered to this thread yet.",
   wrong_run:
