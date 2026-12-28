@@ -28,6 +28,26 @@ const taskName = (title: string) =>
     .slice(0, 64)
     .trimEnd() || "this task";
 
+export function clearNotices(items: readonly WorkItem[]) {
+  const notices: { itemId: string; text: string }[] = [];
+  for (const group of Map.groupBy(items, (item) => {
+    const sender = item.source?.sender;
+    return sender === "user" ? undefined : sender?.threadId;
+  }).values()) {
+    const first = group[0]!;
+    const titles = group.slice(0, 5).map((item) => taskName(item.title));
+    const more = group.length - titles.length;
+    notices.push({
+      itemId: first.id,
+      text: [
+        `The user cleared queued work you sent to ${first.ownerThreadId} (${group.length}): ${titles.join(", ")}${more ? ` and ${more} more` : ""}.`,
+        "Stop waiting for pickup. Do not resend or restart this work unless the user asks.",
+      ].join("\n"),
+    });
+  }
+  return notices;
+}
+
 export function ownerWorkNotice(
   prior: WorkItem | undefined,
   item: WorkItem,

@@ -91,6 +91,51 @@ const source = (sourceId: string) => ({
   envelope: "{}",
 });
 
+describe("blocked completion", () => {
+  const input = { itemId: id("a"), actor: owner };
+  const opened = delivered(ok(recordRequest(empty, request("a"))).state);
+  const queued = ok(recordRequest(opened, request("b"))).state;
+  const dependency = { kind: "user", reason: "Confirm release" } as const;
+  const blocked = ok(blockTask(queued, { ...input, dependency })).state;
+  const complete = { ...input, evidence: "release verified", ...viaRun(prompt("a")) };
+  it("clears a user wait without disturbing the next active item", () => {
+    const done = ok(taskCompleted(blocked, complete));
+    assert.isNull(done.next);
+    assert.isNull(done.state.items[0]?.dependency);
+    assert.deepStrictEqual(done.state.items[1], blocked.items[1]);
+    assert.isTrue(ok(dependencyResolved(done.state, { actor: system, dependency })).duplicate);
+    assert.deepEqual(taskCompleted(blocked, { ...complete, ...viaRun(prompt("b")) }), {
+      ok: false,
+      reason: "wrong_run",
+    });
+  });
+  it("drops interrupted claims and starts waiting work once on success", () => {
+    const waiting = ok(
+      blockTask(queued, { ...input, dependency: { kind: "access", ref: "release" } }),
+    ).state;
+    const claim = { ...complete, receipt: false, readOnly: true };
+    const pending = ok(taskCompleted(waiting, claim)).state;
+    const settle = { actor: system, runId: "run:owner" };
+    const failed = ok(responseSettled(pending, { ...settle, finalAnswer: null })).state;
+    assert.equal(status(failed, "a"), "blocked");
+    assert.isNull(failed.items[0]?.pendingRunId);
+    const answer = { ...settle, finalAnswer: "confirmed" };
+    const done = ok(responseSettled(ok(taskCompleted(failed, claim)).state, answer));
+    assert.equal(done.next?.itemId, id("b"));
+    assert.isTrue(ok(responseSettled(done.state, answer)).duplicate);
+  });
+  it("respects holds, cancellation and pending approval", () => {
+    for (const action of ["pause", "cancel"] as const) {
+      const held = ok(holdTask(blocked, { ...input, actor: user, action })).state;
+      assert.isFalse(taskCompleted(held, complete).ok);
+    }
+    const approval = ok(
+      blockTask(opened, { ...input, dependency: { kind: "approval", requestId: "release" } }),
+    ).state;
+    assert.isFalse(taskCompleted(approval, complete).ok);
+  });
+});
+
 describe("owner delivery loops", () => {
   const input = { itemId: id("a"), actor: owner };
   const opened = delivered(ok(recordRequest(empty, request("a"))).state);
@@ -1162,6 +1207,67 @@ describe("OwnerWorkStore", () => {
           OwnerWorkStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
         ),
       ),
+  );
+
+  it.effect("recovers one clear notice per sending chat until acknowledged", () =>
+    Effect.gen(function* () {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "queue-clear-"));
+      const db = NodePath.join(dir, "state.sqlite");
+      try {
+        yield* withDatabase(
+          db,
+          Effect.gen(function* () {
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            const first = ok(yield* store.apply(OWNER, (s) => recordRequest(s, request("active"))));
+            yield* store.apply(OWNER, (s) => dispatchSent(s, first.next!.id));
+            const senders = [...Array<string>(7).fill(peer.threadId), "other", OWNER, "user"];
+            for (const [index, sender] of senders.entries()) {
+              const key = String(index);
+              ok(
+                yield* store.apply(OWNER, (s) =>
+                  recordRequest(s, {
+                    ...request(key),
+                    source: {
+                      ...source(key),
+                      sender: sender === "user" ? sender : { threadId: sender },
+                    },
+                  }),
+                ),
+              );
+            }
+            const entries = ownerQueueEntries(yield* store.load(OWNER));
+            assert.lengthOf(
+              entries.filter((entry) => entry.fromOtherChat),
+              8,
+            );
+            ok(
+              yield* store.apply(OWNER, (s) =>
+                controlOwnerQueue(s, { type: "clear", ids: senders.map((_, i) => id(String(i))) }),
+              ),
+            );
+          }),
+        );
+        yield* withDatabase(
+          db,
+          Effect.gen(function* () {
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            const notices = yield* store.pendingClears();
+            assert.deepEqual(
+              notices.map((n) => n.threadId),
+              [peer.threadId, "other"],
+            );
+            assert.include(notices[0]!.text, "Task 0");
+            assert.include(notices[0]!.text, "2 more");
+            assert.notInclude(notices[0]!.text, "Task 5");
+            assert.include(notices[1]!.text, "Task 7");
+            for (const n of notices) yield* store.markWoken(n.id, n.threadId);
+            assert.deepEqual(yield* store.pendingClears(), []);
+          }),
+        );
+      } finally {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    }),
   );
 
   it.effect("commits the delivery loop with its item and recovers it after restart", () =>

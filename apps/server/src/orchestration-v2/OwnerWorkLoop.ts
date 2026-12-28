@@ -498,6 +498,19 @@ const make = Effect.gen(function* () {
     if (!item) return { run: null, receipt: false };
     const messages = deliveredMessages(state, item, "all");
     let userMessageId: string = live.userMessageId;
+    // A later follow-up may report earlier work, but another item's own turn cannot supply its receipt.
+    if (
+      item.status === "blocked" &&
+      !messages.has(userMessageId) &&
+      state.items.some(
+        (other) =>
+          other.id !== item.id &&
+          (other.source?.messageId === userMessageId ||
+            deliveredMessages(state, other, "all").has(userMessageId)),
+      )
+    ) {
+      return { run: null, receipt: false };
+    }
     // Queued runs may execute out of ordinal order. Require an actual earlier start.
     if (!messages.has(userMessageId) && live.startedAt !== null) {
       for (const message of messages) {
@@ -777,6 +790,41 @@ const make = Effect.gen(function* () {
       ...(item !== undefined && !isOpen(item) ? { closed: true } : {}),
     };
   };
+
+  const wakeCleared = Effect.fn("OwnerWorkLoop.wakeCleared")(
+    function* (owner: string | undefined) {
+      yield* Effect.forEach(
+        yield* store.pendingClears(owner),
+        ({ id, threadId, text }) =>
+          Effect.gen(function* () {
+            const shell = yield* threads.getThreadShell(threadId);
+            if (isLive(shell)) {
+              yield* threads.sendToThread({
+                projectId: shell.projectId,
+                threadId,
+                text,
+                commandId: CommandId.make(`server:queue-clear:${id}`),
+                messageId: MessageId.make(`queue-clear:${id}`),
+                mode: "queue",
+                attachments: [],
+                createdBy: "system",
+                creationSource: "server",
+              });
+            }
+            yield* store.markWoken(id, threadId);
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Queue clear delivery failed", { id, cause }),
+            ),
+          ),
+        { discard: true },
+      );
+    },
+    (effect, _owner) =>
+      effect.pipe(
+        Effect.catchCause((cause) => Effect.logWarning("Queue clear notice pending", { cause })),
+      ),
+  );
 
   const wakeSlack = Effect.fn("OwnerWorkLoop.wakeSlack")(
     function* (owner: string | undefined) {
@@ -1341,7 +1389,9 @@ const make = Effect.gen(function* () {
     }),
     queueControl: Effect.fn("OwnerWorkLoop.queueControl")(function* (threadId, action) {
       const now = DateTime.formatIso(yield* DateTime.now);
-      return yield* run(threadId, (state) => controlOwnerQueue(state, action, now));
+      const result = yield* run(threadId, (state) => controlOwnerQueue(state, action, now));
+      if (result.ok && result.cleared?.length) yield* wakeCleared(threadId);
+      return result;
     }),
     stoppedByUser: Effect.fn("OwnerWorkLoop.stoppedByUser")((ownerThreadId) =>
       run(ownerThreadId, (state) => {
@@ -1470,6 +1520,7 @@ const make = Effect.gen(function* () {
   const snapshotStartupRecovery = store.pendingDispatches().pipe(
     Effect.map((pending) =>
       Effect.forEach(pending, deliver, { discard: true }).pipe(
+        Effect.andThen(wakeCleared(undefined)),
         Effect.andThen(wakeSlack(undefined)),
       ),
     ),

@@ -79,12 +79,11 @@ export function OwnerQueueDialog({
   const submit = useAtomCommand(queueControl, { reportFailure: false });
   const busy = useRef(false);
   const [pending, setPending] = useState(false);
-  const [clearIds, setClearIds] = useState<readonly string[] | null>(null);
+  const [clearItems, setClearItems] = useState<readonly OwnerQueueEntry[] | null>(null);
+  const clearIds = clearItems?.map((item) => item.id) ?? null;
   const [failure, setFailure] = useState<string | null>(null);
   const [affected, setAffected] = useState<number | null>(null);
-  const queuedIds = (query.data ?? [])
-    .filter((entry) => entry.status === "ready" && entry.canCancel)
-    .map((entry) => entry.id);
+  const queued = (query.data ?? []).filter((entry) => entry.status === "ready" && entry.canCancel);
 
   const update = async (action: OwnerQueueAction) => {
     if (busy.current || !canOperate) return;
@@ -96,7 +95,7 @@ export function OwnerQueueDialog({
       const result = await submit({ environmentId, input: { threadId, action } });
       if (result._tag === "Failure") setFailure(formatEnvironmentQueryError(result.cause));
       else setAffected(result.value.affected);
-      setClearIds(null);
+      setClearItems(null);
       query.refresh();
     } catch (error) {
       setFailure(formatEnvironmentQueryError(Cause.fail(error)));
@@ -110,7 +109,7 @@ export function OwnerQueueDialog({
       open={open}
       onOpenChange={(next) => {
         if (!next) {
-          setClearIds(null);
+          setClearItems(null);
           setFailure(null);
           setAffected(null);
         }
@@ -215,8 +214,8 @@ export function OwnerQueueDialog({
               </li>
             ))}
           </ul>
-          {canOperate && clearIds === null && queuedIds.length > 0 && (
-            <Button variant="outline" disabled={pending} onClick={() => setClearIds(queuedIds)}>
+          {canOperate && clearIds === null && queued.length > 0 && (
+            <Button variant="outline" disabled={pending} onClick={() => setClearItems(queued)}>
               <T>Clear queued</T>
             </Button>
           )}
@@ -224,7 +223,8 @@ export function OwnerQueueDialog({
             <div className="space-y-2 rounded-md border p-3">
               <p className="text-sm">
                 <T>
-                  Cancel <Var>{clearIds.length}</Var> queued items in this chat?
+                  Cancel <Var>{clearIds.length}</Var> queued items in this chat? From other chats:{" "}
+                  <Var>{clearItems?.filter((item) => item.fromOtherChat).length}</Var>
                 </T>
               </p>
               <div className="flex gap-2">
@@ -235,7 +235,7 @@ export function OwnerQueueDialog({
                 >
                   <T>Confirm clear</T>
                 </Button>
-                <Button variant="ghost" disabled={pending} onClick={() => setClearIds(null)}>
+                <Button variant="ghost" disabled={pending} onClick={() => setClearItems(null)}>
                   {gt`Keep queued items`}
                 </Button>
               </div>

@@ -9517,13 +9517,18 @@
   "7d864088043a8231": "No open work items.",
   "3d9761e81798fcd8": "继续",
   "74f0db8ef0e07480": "Clear queued",
-  "9086e3f37108b6c1": [
+  "0047b7f3d62840ff": [
     "Cancel ",
     {
       "i": 1,
       "v": "v"
     },
-    " queued items in this chat?"
+    " queued items in this chat?",
+    " 来自其他聊天的项目数：",
+    {
+      "i": 2,
+      "v": "v"
+    }
   ],
   "5381f25cef8b506a": "Confirm clear",
   "cdda050d769e26c1": "切换会话详情面板",
