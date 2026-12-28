@@ -91,6 +91,51 @@ const source = (sourceId: string) => ({
   envelope: "{}",
 });
 
+describe("blocked completion", () => {
+  const input = { itemId: id("a"), actor: owner };
+  const opened = delivered(ok(recordRequest(empty, request("a"))).state);
+  const queued = ok(recordRequest(opened, request("b"))).state;
+  const dependency = { kind: "user", reason: "Confirm release" } as const;
+  const blocked = ok(blockTask(queued, { ...input, dependency })).state;
+  const complete = { ...input, evidence: "release verified", ...viaRun(prompt("a")) };
+  it("clears a user wait without disturbing the next active item", () => {
+    const done = ok(taskCompleted(blocked, complete));
+    assert.isNull(done.next);
+    assert.isNull(done.state.items[0]?.dependency);
+    assert.deepStrictEqual(done.state.items[1], blocked.items[1]);
+    assert.isTrue(ok(dependencyResolved(done.state, { actor: system, dependency })).duplicate);
+    assert.deepEqual(taskCompleted(blocked, { ...complete, ...viaRun(prompt("b")) }), {
+      ok: false,
+      reason: "wrong_run",
+    });
+  });
+  it("drops interrupted claims and starts waiting work once on success", () => {
+    const waiting = ok(
+      blockTask(queued, { ...input, dependency: { kind: "access", ref: "release" } }),
+    ).state;
+    const claim = { ...complete, receipt: false, readOnly: true };
+    const pending = ok(taskCompleted(waiting, claim)).state;
+    const settle = { actor: system, runId: "run:owner" };
+    const failed = ok(responseSettled(pending, { ...settle, finalAnswer: null })).state;
+    assert.equal(status(failed, "a"), "blocked");
+    assert.isNull(failed.items[0]?.pendingRunId);
+    const answer = { ...settle, finalAnswer: "confirmed" };
+    const done = ok(responseSettled(ok(taskCompleted(failed, claim)).state, answer));
+    assert.equal(done.next?.itemId, id("b"));
+    assert.isTrue(ok(responseSettled(done.state, answer)).duplicate);
+  });
+  it("respects holds, cancellation and pending approval", () => {
+    for (const action of ["pause", "cancel"] as const) {
+      const held = ok(holdTask(blocked, { ...input, actor: user, action })).state;
+      assert.isFalse(taskCompleted(held, complete).ok);
+    }
+    const approval = ok(
+      blockTask(opened, { ...input, dependency: { kind: "approval", requestId: "release" } }),
+    ).state;
+    assert.isFalse(taskCompleted(approval, complete).ok);
+  });
+});
+
 describe("owner delivery loops", () => {
   const input = { itemId: id("a"), actor: owner };
   const opened = delivered(ok(recordRequest(empty, request("a"))).state);

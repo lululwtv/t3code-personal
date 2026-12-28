@@ -835,7 +835,7 @@ const make = Effect.gen(function* () {
         readonly pending_run_id: string;
       }>`
         SELECT owner_thread_id, pending_run_id FROM owner_work_items
-        WHERE status = 'active' AND pending_run_id IS NOT NULL
+        WHERE status IN ('active', 'blocked') AND pending_run_id IS NOT NULL
         ORDER BY owner_thread_id, seq
       `.pipe(
         Effect.mapError(

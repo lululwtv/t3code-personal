@@ -498,6 +498,19 @@ const make = Effect.gen(function* () {
     if (!item) return { run: null, receipt: false };
     const messages = deliveredMessages(state, item, "all");
     let userMessageId: string = live.userMessageId;
+    // A later follow-up may report earlier work, but another item's own turn cannot supply its receipt.
+    if (
+      item.status === "blocked" &&
+      !messages.has(userMessageId) &&
+      state.items.some(
+        (other) =>
+          other.id !== item.id &&
+          (other.source?.messageId === userMessageId ||
+            deliveredMessages(state, other, "all").has(userMessageId)),
+      )
+    ) {
+      return { run: null, receipt: false };
+    }
     // Queued runs may execute out of ordinal order. Require an actual earlier start.
     if (!messages.has(userMessageId) && live.startedAt !== null) {
       for (const message of messages) {

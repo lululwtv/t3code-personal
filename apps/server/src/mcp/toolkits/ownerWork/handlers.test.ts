@@ -827,6 +827,62 @@ describe("delivery loops through owner MCP tools", () => {
       ),
   );
 
+  it.live("settles a blocked read-only claim after restart", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          yield* send("a", "Audit changes");
+          structured(
+            yield* call(OWNER, "task_blocked", {
+              itemId: item("a"),
+              dependency: { kind: "user", reason: "Confirm scope" },
+            }),
+          );
+          const pending = structured(
+            yield* call(OWNER, "task_completed", {
+              itemId: item("a"),
+              readOnly: true,
+              evidence: "Audit complete",
+            }),
+          );
+          assert.equal(pending.changed.status, "blocked");
+          fixture.live.finalAnswer = "Audit complete";
+          fixture.live.runStatuses.set("run:message:a", "completed");
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+        yield* Effect.gen(function* () {
+          yield* settle;
+          assert.equal(yield* statusOf(OWNER, item("a")), "completed");
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+      }),
+    ),
+  );
+
+  it.live("rejects another active item's receipt but accepts a later owner follow-up", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          yield* send("a", "Audit changes");
+          yield* send("b", "Check build");
+          structured(
+            yield* call(OWNER, "task_blocked", {
+              itemId: item("a"),
+              dependency: { kind: "user", reason: "Confirm scope" },
+            }),
+          );
+          const complete = () =>
+            call(OWNER, "task_completed", { itemId: item("a"), evidence: "CI green at abc" });
+          fixture.live.message = "message:b";
+          assert.include(errorText(yield* complete()), "Only the owning thread");
+          fixture.live.message = "message:later";
+          assert.equal(structured(yield* complete()).changed.status, "completed");
+          assert.equal(yield* statusOf(OWNER, item("b")), "active");
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+      }),
+    ),
+  );
+
   it.live("parks a user step across restart without holding the queue", () =>
     withTempDb((dbPath) =>
       Effect.gen(function* () {
