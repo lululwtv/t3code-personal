@@ -1639,7 +1639,7 @@ describe("owner work through MCP ingress and dispatch", () => {
             ),
           );
           yield* Effect.gen(function* () {
-            yield* settle;
+            yield* awaitSent(2);
             assert.equal(yield* statusOf(OWNER, item("a")), "paused");
             assert.equal(yield* statusOf(OWNER, item("b")), "active");
             structured(yield* send("c", "Fix C"));
@@ -1660,7 +1660,9 @@ describe("owner work through MCP ingress and dispatch", () => {
           fixture.replaceRunMessage();
         }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
         yield* Effect.gen(function* () {
-          yield* settle;
+          yield* awaitStore(
+            statusOf(OWNER, item("a")).pipe(Effect.map((status) => status === "paused")),
+          );
           assert.equal(yield* statusOf(OWNER, item("a")), "paused");
           structured(yield* send("b", "Fix B"));
           assert.deepEqual(fixture.turns, ["command:a", "command:b"]);
