@@ -45,7 +45,11 @@ it("moves live entries between groups, drops dismissals and replaces the view on
   const update = (row: OrchestratorMemoryEntry) => {
     view = applyMemoryEvent(view, { type: "upsert", entry: row });
   };
+  update(entry(2, "parked"));
+  expect(view.parked).toEqual([entry(2, "parked")]);
+  expect(view.open.map((row) => row.seq)).toEqual([3, 1]);
   update(entry(2, "cancelled"));
+  expect(view.parked).toEqual([]);
   update(entry(1, "dismissed"));
   expect(view.open).toEqual([entry(3, "deferred")]);
   expect(view.closed.at(-1)).toEqual(entry(2, "cancelled"));
@@ -57,6 +61,7 @@ it("moves live entries between groups, drops dismissals and replaces the view on
   expect(view.closed).toHaveLength(20);
   expect(view.closed.at(-1)?.seq).toBe(7);
   expect(applyMemoryEvent(view, { type: "snapshot", entries: [] })).toEqual({
+    parked: [],
     open: [],
     closed: [],
   });

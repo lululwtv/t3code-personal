@@ -60,6 +60,7 @@ interface ThreadDetailsPanelProps extends Pick<
   ComponentProps<typeof ThreadDetailsCard>,
   "anchor" | "handle"
 > {
+  onResumeTopic?: ((text: string) => Promise<void>) | undefined;
   forceNewWorktree?: boolean;
   environmentId: EnvironmentId;
   threadId: ThreadId;
@@ -320,6 +321,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               )}
               {!props.draftId && props.isServerThread && (
                 <OrchestratorMemoryPanel
+                  onResumeTopic={props.onResumeTopic}
                   key={scopedThreadKey(activeThreadRef)}
                   thread={activeThreadRef}
                   projectId={props.projectId}

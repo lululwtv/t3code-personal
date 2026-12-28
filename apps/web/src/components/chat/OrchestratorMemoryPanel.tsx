@@ -15,9 +15,10 @@ import {
 import { parseUrl } from "@t3tools/shared/url";
 import { isOrchestratorThread } from "@t3tools/shared/model";
 import { Link } from "@tanstack/react-router";
-import { useGT, useMessages } from "gt-react";
+import { useGT, useLocale, useMessages } from "gt-react";
 import { useState } from "react";
 import { useOpenLink } from "../../browser/useOpenLink";
+import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useProjects } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -37,32 +38,26 @@ import { memoryControl, memoryDueInput, type MemoryOperation } from "./orchestra
 import { openThreadFindOnQuery } from "./threadFindStore";
 
 interface MemoryProps {
+  onResumeTopic?: ((text: string) => Promise<void>) | undefined;
   thread: ScopedThreadRef;
   projectId: ProjectId;
 }
 
-export function OrchestratorMemoryPanel({ thread, projectId }: MemoryProps) {
+export function OrchestratorMemoryPanel(props: MemoryProps) {
+  const { thread } = props;
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(thread.environmentId));
   const readable = useEnvironmentScope(thread.environmentId, AuthOrchestrationReadScope);
-  const [open, setOpen] = useState(false);
-  const gt = useGT();
   if (!readable || !settings || !isOrchestratorThread(settings, thread.threadId)) return null;
-  return (
-    <ThreadDetailsSection headingId="thread-memory" title={gt`Memory`} showHeading={false}>
-      <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-        <summary className="cursor-pointer px-2.5 py-1 text-2xs font-medium text-muted-foreground">
-          {gt`Memory`}
-        </summary>
-        {open && <MemoryList thread={thread} projectId={projectId} />}
-      </details>
-    </ThreadDetailsSection>
-  );
+  return <MemoryList {...props} />;
 }
 
 function MemoryList(props: MemoryProps) {
   const { environmentId, threadId } = props.thread;
   const query = useEnvironmentQuery(
-    orchestrationEnvironment.orchestratorMemory({ environmentId, input: { threadId } }),
+    orchestrationEnvironment.orchestratorMemory({
+      environmentId,
+      input: { threadId, supportsParked: true },
+    }),
     useMessages(),
   );
   const canEdit = useAtomValue(
@@ -78,7 +73,7 @@ function MemoryList(props: MemoryProps) {
       </p>
     );
   if (!query.data) return <p role="status" className="px-2 text-xs">{gt`Loading…`}</p>;
-  const { open, closed } = query.data;
+  const { open, closed, parked } = query.data;
   const renderRows = (rows: readonly OrchestratorMemoryEntry[], resolved: boolean) => (
     <ul className="space-y-1.5">
       {rows.map((entry) => (
@@ -87,21 +82,134 @@ function MemoryList(props: MemoryProps) {
     </ul>
   );
   return (
-    <div className="mt-1 max-h-80 space-y-2 overflow-y-auto px-1 text-xs">
-      {open.length ? (
-        renderRows(open, false)
-      ) : (
-        <p className="text-muted-foreground">{gt`No open requests.`}</p>
+    <>
+      {parked.length > 0 && (
+        <ThreadDetailsSection headingId="thread-parked" title={gt`Parked`}>
+          <ul className="max-h-80 space-y-1.5 overflow-y-auto px-1 text-xs">
+            {parked.map((entry) => (
+              <ParkedTopic key={entry.id} entry={entry} canEdit={canEdit} {...props} />
+            ))}
+          </ul>
+        </ThreadDetailsSection>
       )}
-      {closed.length > 0 && (
-        <details onToggle={(event) => setHistory(event.currentTarget.open)}>
-          <summary className="cursor-pointer py-1 text-muted-foreground">
-            {gt`Closed`} ({closed.length})
-          </summary>
-          {history && renderRows(closed, true)}
+      <ThreadDetailsSection headingId="thread-memory" title={gt`Memory`} showHeading={false}>
+        <details>
+          <summary className="cursor-pointer px-2.5 py-1 text-2xs font-medium text-muted-foreground">{gt`Memory`}</summary>
+          <div className="mt-1 max-h-80 space-y-2 overflow-y-auto px-1 text-xs">
+            {open.length ? (
+              renderRows(open, false)
+            ) : (
+              <p className="text-muted-foreground">{gt`No open requests.`}</p>
+            )}
+            {closed.length > 0 && (
+              <details onToggle={(event) => setHistory(event.currentTarget.open)}>
+                <summary className="cursor-pointer py-1 text-muted-foreground">
+                  {gt`Closed`} ({closed.length})
+                </summary>
+                {history && renderRows(closed, true)}
+              </details>
+            )}
+          </div>
         </details>
+      </ThreadDetailsSection>
+    </>
+  );
+}
+
+function ParkedTopic({
+  entry,
+  thread,
+  onResumeTopic,
+  canEdit,
+}: MemoryProps & { entry: OrchestratorMemoryEntry; canEdit: boolean }) {
+  const gt = useGT();
+  const m = useMessages();
+  const locale = useLocale();
+  const now = useNowMinute();
+  const format = useClientSettings((settings) => settings.timestampFormat);
+  const control = useAtomCommand(orchestrationEnvironment.controlMemory);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const stamp = entry.parkedAt ?? entry.updatedAt;
+  const minutes = Math.max(
+    0,
+    Math.floor((Date.parse(`${now}:00.000Z`) - Date.parse(stamp)) / 60000),
+  );
+  const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+  const age =
+    minutes < 60
+      ? relative.format(-minutes, "minute")
+      : minutes < 1440
+        ? relative.format(-Math.floor(minutes / 60), "hour")
+        : relative.format(-Math.floor(minutes / 1440), "day");
+  const act = async (action: "resume" | "drop") => {
+    setBusy(true);
+    setError(null);
+    if (action === "resume") {
+      await onResumeTopic?.(
+        `Pick up parked topic #${entry.seq}. Read the full note first and continue the discussion.`,
+      ).catch((cause: unknown) =>
+        setError(thrownErrorMessage(cause, m) ?? gt`Could not update memory.`),
+      );
+    } else {
+      const result = await control({
+        environmentId: thread.environmentId,
+        input: {
+          threadId: thread.threadId,
+          supportsParked: true,
+          id: entry.id,
+          expectedUpdatedAt: entry.updatedAt,
+          action: { type: "cancel" },
+        },
+      });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result))
+        setError(
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Could not update memory.`,
+        );
+    }
+    setBusy(false);
+  };
+  return (
+    <li className="space-y-1.5 rounded-md border bg-card p-2 wrap-anywhere">
+      <details>
+        <summary className="cursor-pointer font-medium">
+          {entry.subject}
+          <time
+            dateTime={stamp}
+            className="block text-2xs font-normal text-muted-foreground"
+          >{gt`Parked ${{ age }}`}</time>
+        </summary>
+        <p className="mt-1 whitespace-pre-wrap">{entry.note}</p>
+        {entry.dueAt && (
+          <p className="mt-1 text-muted-foreground">
+            {gt`Due`} {formatFullTimestamp(entry.dueAt, format)}
+          </p>
+        )}
+      </details>
+      <div className="flex gap-1">
+        {onResumeTopic && (
+          <Button
+            size="micro"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void act("resume")}
+          >{gt`Resume`}</Button>
+        )}
+        {canEdit && (
+          <Button
+            size="micro"
+            variant="ghost"
+            disabled={busy}
+            onClick={() => void act("drop")}
+          >{gt`Drop`}</Button>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
       )}
-    </div>
+    </li>
   );
 }
 
@@ -119,6 +227,7 @@ function MemoryRow({
   const gt = useGT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const labels = {
+    parked: gt`Parked`,
     requested: gt`Requested`,
     in_progress: gt`In progress`,
     deferred: gt`Deferred`,
@@ -283,7 +392,10 @@ function MemoryControls({
     }
     setBusy(true);
     setError(null);
-    const result = await control({ environmentId: thread.environmentId, input });
+    const result = await control({
+      environmentId: thread.environmentId,
+      input: { ...input, supportsParked: true },
+    });
     setBusy(false);
     if (result._tag === "Success") setDraft(null);
     else if (!isAtomCommandInterrupted(result)) {
