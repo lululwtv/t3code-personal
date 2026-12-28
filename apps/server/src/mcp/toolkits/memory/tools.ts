@@ -30,7 +30,7 @@ export const MemoryToolkit = Toolkit.make(
   Tool.make("t3_memory_save", {
     ...shared,
     description:
-      "Orchestrators: track every request (current message unless seq). Record project, recipient, ISO dueAt with offset and condition. Done needs evidence. Dismiss only non-requests.",
+      "Orchestrators: track every request (current message unless seq). Record project, recipient, ISO dueAt with offset and condition. Done needs evidence. Dismiss only non-requests. Park discussions by original seq with status parked and a note (goal, decisions, open questions, next step).",
     parameters: OrchestratorMemorySave,
     success: summary,
   })
@@ -39,8 +39,10 @@ export const MemoryToolkit = Toolkit.make(
     .annotate(McpSchema.EnabledWhen, memoryVisible),
   Tool.make("t3_memory_list", {
     ...shared,
-    description: "Search this orchestrator's requests and outcomes.",
+    description:
+      "Search requests and outcomes. Filter by seq, query or parked status for full notes.",
     parameters: Schema.Struct({
+      seq: Schema.optionalKey(fields.seq),
       query: Schema.optionalKey(Schema.String),
       status: Schema.optionalKey(OrchestratorMemoryStatus),
     }),
@@ -48,6 +50,7 @@ export const MemoryToolkit = Toolkit.make(
       entries: Schema.Array(
         Schema.Struct({
           ...summary.fields,
+          note: fields.note,
           action: fields.action,
           project: fields.project,
           recipient: fields.recipient,

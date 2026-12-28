@@ -113,7 +113,7 @@ export const layer = Access.toLayer(MemoryToolkit, {
     }),
   ),
   t3_memory_list: Access.reads(
-    Effect.fn("Memory.list")(function* ({ query, status }) {
+    Effect.fn("Memory.list")(function* ({ query, status, seq }) {
       const { store, threadId } = yield* owner();
       const entries = yield* store
         .list(threadId, {
@@ -123,6 +123,7 @@ export const layer = Access.toLayer(MemoryToolkit, {
         .pipe(Effect.mapError(failure));
       return {
         entries: entries
+          .filter((entry) => seq === undefined || entry.seq === seq)
           .slice(-20)
           .reverse()
           .map(
@@ -137,7 +138,9 @@ export const layer = Access.toLayer(MemoryToolkit, {
               condition,
               statusReason,
               evidence,
+              note,
             }) => ({
+              ...(note && (status === "parked" || seq !== undefined || query) && { note }),
               seq,
               status,
               subject,

@@ -318,3 +318,17 @@ it.effect("agent context matches the committed budget", () =>
     ).toEqual(budget);
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
+
+it("keeps parked titles separate from twelve open requests", () => {
+  const digest = memoryDigest(
+    [
+      ...Array.from({ length: 12 }, (_, i) => memory(i + 1)),
+      memory(13, { status: "parked", subject: "Offline exports", note: "Private detail" }),
+    ],
+    now,
+  );
+  expect(digest.split("\n")).toHaveLength(13);
+  expect(digest).toContain("Parked: #13 Offline exports");
+  expect(digest).not.toContain("Private detail");
+  expect(utf8Bytes(digest)).toBeLessThanOrEqual(2000);
+});

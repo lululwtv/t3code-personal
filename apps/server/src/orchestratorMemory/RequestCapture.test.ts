@@ -357,6 +357,8 @@ it.effect("status questions never create or steer requests, while polite request
     const before = yield* memory.list(ownerThreadId);
     for (const [index, text] of [
       "ok nice so now this dmg is good to go?",
+      "wait what?!",
+      "r we done",
       "yo, bro any updates?",
       "any updates?",
       "did we send the deck?",
@@ -372,6 +374,8 @@ it.effect("status questions never create or steer requests, while polite request
       yield* submit(`question:${index}`, { text });
     assert.deepEqual(yield* memory.list(ownerThreadId), before);
     for (const [index, text] of [
+      "wait what? Build it.",
+      "r we done? Send it now.",
       "ok build it",
       "Can you send the deck?",
       "Could you fix the issue?",
@@ -381,7 +385,7 @@ it.effect("status questions never create or steer requests, while polite request
       "Did we send it? If not, send it now.",
     ].entries())
       yield* submit(`request:${index}`, { text });
-    assert.equal((yield* memory.list(ownerThreadId)).length, 8);
+    assert.equal((yield* memory.list(ownerThreadId)).length, 10);
     assert.deepEqual((yield* memory.list(ownerThreadId))[0], before[0]);
   }).pipe(Effect.provide(testLayer)),
 );

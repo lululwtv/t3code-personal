@@ -10,10 +10,15 @@ const newest = (a: Entry, b: Entry) => b.seq - a.seq;
 const deadline = (entry: Entry) => (entry.dueAt ? Date.parse(entry.dueAt) : Infinity);
 
 export const memoryDigest = (entries: readonly Entry[], now: number, timeZone?: string) => {
+  const parked: Entry[] = [];
   const open: Entry[] = [];
   const resolved: Entry[] = [];
   const notes: Entry[] = [];
   for (const entry of entries) {
+    if (entry.status === "parked") {
+      parked.push(entry);
+      continue;
+    }
     if (entry.status === "dismissed") continue;
     if (entry.status === "done" || entry.status === "cancelled" || entry.status === "superseded") {
       const age = entry.resolvedAt ? now - Date.parse(entry.resolvedAt) : Infinity;
@@ -24,7 +29,7 @@ export const memoryDigest = (entries: readonly Entry[], now: number, timeZone?: 
       open.push(entry);
     }
   }
-  if (!open.length && !resolved.length && !notes.length) return "";
+  if (!parked.length && !open.length && !resolved.length && !notes.length) return "";
   open.sort((a, b) => deadline(a) - deadline(b) || newest(a, b));
   resolved.sort((a, b) => Date.parse(b.resolvedAt!) - Date.parse(a.resolvedAt!) || newest(a, b));
   notes.sort(newest);
@@ -86,14 +91,31 @@ export const memoryDigest = (entries: readonly Entry[], now: number, timeZone?: 
     );
   };
 
+  const topics = parked.length
+    ? [
+        clip(
+          "Parked: " +
+            parked
+              .sort(newest)
+              .slice(0, 6)
+              .map((e) => `#${e.seq} ${clip(e.subject, 42)}`)
+              .join(" · ") +
+            (parked.length > 6 ? "…" : ""),
+          140,
+        ),
+      ]
+    : [];
   const lines = open.slice(0, 12).map((entry) => clip(line(entry), 150));
   const more = () => `+${open.length - lines.length} more open (t3_memory_list)`;
   while (
-    Buffer.byteLength([...lines, ...(open.length > lines.length ? [more()] : [])].join("\n")) > 2000
+    Buffer.byteLength(
+      [...topics, ...lines, ...(open.length > lines.length ? [more()] : [])].join("\n"),
+    ) > 2000
   ) {
     lines.pop();
   }
   if (open.length > lines.length) lines.push(more());
+  lines.push(...topics);
   for (const entry of [...resolved.slice(0, 4), ...notes.slice(0, 3)]) {
     const next = clip(line(entry), 150);
     if (Buffer.byteLength([...lines, next].join("\n")) > 2000) break;

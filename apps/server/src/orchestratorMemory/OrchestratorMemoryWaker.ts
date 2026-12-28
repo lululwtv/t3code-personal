@@ -13,6 +13,9 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as Memory from "./OrchestratorMemoryStore.ts";
 
 function wakeText(entry: OrchestratorMemoryEntry) {
+  if (entry.status === "parked") {
+    return `Parked topic #${entry.seq} reminder: ${entry.subject}. Read its note with t3_memory_list. If still parked and due, remind the user. Wait for approval before starting work.`;
+  }
   return [
     `Memory #${entry.seq} is due: ${entry.subject}`,
     entry.action && entry.action !== entry.subject && `Action: ${entry.action}`,

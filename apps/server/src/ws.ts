@@ -3,6 +3,7 @@ import {
   GitCommandError,
   OrchestrationDispatchCommandError,
   OrchestratorMemoryError,
+  type OrchestratorMemoryEntry,
   RoadmapListError,
   OwnerQueueError,
   type OwnerQueueAction,
@@ -2022,6 +2023,9 @@ export const layerWsRpc = (
       const ownerWork = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
       const roadmap = yield* Effect.serviceOption(OwnerWorkStore.OwnerWorkStore);
       const memory = yield* Effect.serviceOption(Memory.OrchestratorMemoryStore);
+      // Older clients reject an entire snapshot on an unknown status.
+      const compatibleMemory = (entry: OrchestratorMemoryEntry): OrchestratorMemoryEntry =>
+        entry.status === "parked" ? { ...entry, status: "deferred" } : entry;
       const memoryError = () => new OrchestratorMemoryError({ message: "Memory is unavailable." });
       const roadmapError = () => new RoadmapListError({ message: "Could not load the roadmap." });
       // The composer and the paired bridge both arrive here as the authenticated user (#49).
@@ -3280,19 +3284,27 @@ export const layerWsRpc = (
           Option.isSome(roadmap)
             ? roadmap.value.watchRoadmap.pipe(Stream.mapError(roadmapError))
             : Stream.fail(roadmapError()),
-        [WS_METHODS.orchestratorMemorySubscribe]: ({ threadId }) =>
+        [WS_METHODS.orchestratorMemorySubscribe]: ({ threadId, supportsParked }) =>
           Option.isSome(memory)
-            ? memory.value.subscribe(threadId).pipe(Stream.mapError(memoryError))
+            ? memory.value.subscribe(threadId).pipe(
+                Stream.map((event) =>
+                  supportsParked
+                    ? event
+                    : event.type === "snapshot"
+                      ? { ...event, entries: event.entries.map(compatibleMemory) }
+                      : { ...event, entry: compatibleMemory(event.entry) },
+                ),
+                Stream.mapError(memoryError),
+              )
             : Stream.fail(memoryError()),
         [WS_METHODS.orchestratorMemoryControl]: (input) =>
           Option.isSome(memory)
-            ? memory.value
-                .control(input)
-                .pipe(
-                  Effect.mapError((error) =>
-                    error._tag === "OrchestratorMemoryError" ? error : memoryError(),
-                  ),
-                )
+            ? memory.value.control(input).pipe(
+                Effect.map((entry) => (input.supportsParked ? entry : compatibleMemory(entry))),
+                Effect.mapError((error) =>
+                  error._tag === "OrchestratorMemoryError" ? error : memoryError(),
+                ),
+              )
             : Effect.fail(memoryError()),
 
         [WS_METHODS.ownerQueueList]: ({ threadId }) =>

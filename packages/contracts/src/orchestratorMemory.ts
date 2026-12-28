@@ -15,6 +15,7 @@ export const OrchestratorMemoryStatus = Schema.Literals([
   "in_progress",
   "done",
   "deferred",
+  "parked",
   "superseded",
   "cancelled",
   "dismissed",
@@ -52,6 +53,8 @@ export const OrchestratorMemoryEntry = Schema.Struct({
   seq: PositiveInt,
   ...editable,
   ...state,
+  note: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(2000)))),
+  parkedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   steeredToSeq: Schema.NullOr(PositiveInt),
   steeredAt: Schema.NullOr(IsoDateTime),
   sourceMessageId: Schema.NullOr(MessageId),
@@ -74,6 +77,7 @@ const edit = Schema.Struct({
 export const OrchestratorMemorySave = Schema.Struct({
   seq: Schema.optionalKey(PositiveInt),
   ...edit.fields,
+  note: OrchestratorMemoryEntry.fields.note,
   status: Schema.optionalKey(state.status),
   statusReason: Schema.optionalKey(state.statusReason),
   evidence: Schema.optionalKey(state.evidence),
@@ -81,7 +85,8 @@ export const OrchestratorMemorySave = Schema.Struct({
 });
 export type OrchestratorMemorySave = typeof OrchestratorMemorySave.Type;
 
-export const OrchestratorMemorySubscribeInput = Schema.Struct({ threadId: ThreadId });
+const memoryClient = { threadId: ThreadId, supportsParked: Schema.optionalKey(Schema.Boolean) };
+export const OrchestratorMemorySubscribeInput = Schema.Struct(memoryClient);
 export const OrchestratorMemoryEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("snapshot"),
@@ -91,7 +96,7 @@ export const OrchestratorMemoryEvent = Schema.Union([
 ]);
 export type OrchestratorMemoryEvent = typeof OrchestratorMemoryEvent.Type;
 export const OrchestratorMemoryControlInput = Schema.Struct({
-  threadId: ThreadId,
+  ...memoryClient,
   id: TrimmedNonEmptyString,
   expectedUpdatedAt: IsoDateTime,
   action: Schema.Union([

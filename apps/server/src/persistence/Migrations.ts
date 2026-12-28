@@ -155,6 +155,7 @@ import Migration0141 from "./Migrations/141_OwnerWorkLoops.ts";
 import Migration0142 from "./Migrations/142_OrchestratorMemory.ts";
 import Migration0143 from "./Migrations/143_OwnerWorkNotices.ts";
 import Migration0146 from "./Migrations/146_RoadmapDelegates.ts";
+import Migration0150 from "./Migrations/150_ParkedTopics.ts";
 import Migration0149 from "./Migrations/149_WorkingModeStops.ts";
 import Migration0148 from "./Migrations/148_OutcomeReports.ts";
 import Migration0147 from "./Migrations/147_ProjectNotices.ts";
@@ -312,6 +313,7 @@ const migrationEntries = [
   [147, "ProjectNotices", Migration0147],
   [148, "OutcomeReports", Migration0148],
   [149, "WorkingModeStops", Migration0149],
+  [150, "ParkedTopics", Migration0150],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

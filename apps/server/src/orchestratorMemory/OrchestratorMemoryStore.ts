@@ -60,7 +60,10 @@ const encode = Schema.encodeEffect(Schema.fromJsonString(Entry));
 const readSave = Schema.decodeUnknownEffect(OrchestratorMemorySave);
 const isMemoryError = Schema.is(OrchestratorMemoryError);
 const closed = (status: OrchestratorMemoryStatus) =>
-  status !== "requested" && status !== "in_progress" && status !== "deferred";
+  status !== "requested" &&
+  status !== "in_progress" &&
+  status !== "deferred" &&
+  status !== "parked";
 const nextRevision = (now: number, old?: Entry) =>
   DateTime.formatIso(DateTime.makeUnsafe(Math.max(now, old ? Date.parse(old.updatedAt) + 1 : now)));
 
@@ -68,7 +71,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const changes = yield* PubSub.unbounded<ThreadId>();
   const dueHint = DueHint.make();
-  const pending = sql`status IN ('requested', 'in_progress', 'deferred')
+  const pending = sql`status IN ('requested', 'in_progress', 'deferred', 'parked')
     AND due_at IS NOT NULL AND wake_status IN ('armed', 'claimed')`;
   const write = Effect.fn("OrchestratorMemoryStore.write")(
     function* (op: Mutation) {
@@ -125,6 +128,7 @@ const make = Effect.gen(function* () {
           recipient: null,
           project: null,
           condition: null,
+          note: null,
           dueAt: null,
           status: "requested",
           statusReason: null,
@@ -140,7 +144,7 @@ const make = Effect.gen(function* () {
         const { supersededBySeq: _, ...links } = entry.links;
         entry = {
           ...entry,
-          status: "requested",
+          status: entry.parkedAt ? "parked" : "requested",
           statusReason: null,
           evidence: null,
           resolvedAt: null,
@@ -160,6 +164,14 @@ const make = Effect.gen(function* () {
         };
         if (old && closed(old.status) && !Equal.equals(old, entry))
           return yield* invalid("Closed entries require user reopen.");
+        if (entry.status === "parked") {
+          if (!entry.note) return yield* invalid("Parking a topic needs a note.");
+          if (old?.status !== "parked") {
+            entry = { ...entry, parkedAt: stamp, dueAt: patch.dueAt ? entry.dueAt : null };
+          }
+        } else if (entry.parkedAt && entry.status !== "cancelled") {
+          entry = { ...entry, parkedAt: null };
+        }
         if (entry.status === "done" && !entry.evidence)
           return yield* invalid("Done needs evidence.");
         if (
@@ -287,9 +299,9 @@ const make = Effect.gen(function* () {
   // Keep previously open rows for one more read so dismissals and older closures reach the client.
   const window = (threadId: ThreadId, open: readonly number[]) =>
     read(sql`owner_thread_id = ${threadId} AND (
-      status IN ('requested', 'in_progress', 'deferred')
+      status IN ('requested', 'in_progress', 'deferred', 'parked')
       OR seq IN (SELECT seq FROM orchestrator_memory WHERE owner_thread_id = ${threadId}
-        AND status IN ('done', 'cancelled', 'superseded') ORDER BY seq DESC LIMIT 20)
+        AND status IN ('done', 'cancelled', 'superseded') ORDER BY json_extract(payload_json, '$.resolvedAt') DESC, seq DESC LIMIT 20)
       ${open.length ? sql`OR ${sql.in("seq", open)}` : sql``}
     ) ORDER BY seq`);
 
@@ -345,6 +357,7 @@ const make = Effect.gen(function* () {
         : entries.filter((e) =>
             [
               e.subject,
+              e.note,
               e.action,
               e.recipient,
               e.project,

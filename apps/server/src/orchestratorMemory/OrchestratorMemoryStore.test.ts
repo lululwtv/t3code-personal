@@ -213,3 +213,40 @@ it.effect("steering leaves work open, offset deadlines re-arm and closing disarm
     assert.deepEqual(yield* store.openDue("2026-12-24T00:00:00Z"), []);
   }).pipe(Effect.provide(testLayer)),
 );
+
+it.effect(
+  "parking preserves source and brief across drop, undo and approval, and wakes only by request",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* Memory.OrchestratorMemoryStore;
+      const source = yield* store.captureRequest(request);
+      const dueAt = "2099-01-01T00:00:00.000Z";
+      yield* store.save({ ...target, dueAt });
+      const park = { ...target, status: "parked" } as const;
+      for (const note of [null, " ", "x".repeat(2001)]) {
+        yield* Effect.flip(store.save({ ...park, note }));
+      }
+      const note = "CSV for offline use. Decide encryption.";
+      const topic = yield* store.save({ ...park, note });
+      assert.equal(topic.sourceMessageId, source.sourceMessageId);
+      assert.deepEqual(yield* store.openDue(dueAt), []);
+      const reminder = yield* store.save({ ...target, dueAt });
+      assert.deepEqual(yield* store.openDue(dueAt), [reminder]);
+      const dropped = yield* store.control({
+        threadId: ownerThreadId,
+        id: topic.id,
+        expectedUpdatedAt: reminder.updatedAt,
+        action: { type: "cancel" },
+      });
+      assert.deepEqual(yield* store.openDue(dueAt), []);
+      const restored = yield* store.control({
+        threadId: ownerThreadId,
+        id: topic.id,
+        expectedUpdatedAt: dropped.updatedAt,
+        action: { type: "reopen" },
+      });
+      assert.equal(restored.status, "parked");
+      assert.equal(restored.note, note);
+      assert.equal((yield* store.save({ ...target, status: "in_progress" })).note, note);
+    }).pipe(Effect.provide(testLayer)),
+);

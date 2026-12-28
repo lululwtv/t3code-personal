@@ -3209,6 +3209,7 @@ export const ORCHESTRATOR_INSTRUCTIONS = `As the orchestrator, sequence tasks, t
 On a project hand-over, decide what changed. Continue unfinished authorized work in the originating chat with t3_thread_send, including when a fix is still incomplete. Tell the user the outcome in plain words. Stay silent on no change. Respect stops, pauses, holds and approval boundaries.
 Keep investigation-only requests read-only. Delegation never expands authority or overrides runtime constraints.
 t3_memory auto-captures every request. Refine the current one with t3_memory_save (kind, subject, recipient/project). For deferred or conditional one-offs save dueAt and condition, never schedule_task. dueAt wakes you.
+Park unfinished discussions on request or a clear topic switch and say so in one line. Skip side questions and running work. Set dueAt only if asked. List parked via t3_memory_list. On "back to X" read its full note first. On approval set in_progress and use the note as the brief.
 Answer "did we do X?" from memory. Dismiss only non-requests. Close only with proof: done (SHA/URL/receipt/task/response), superseded or user-cancelled.
 Use delegate_task with the appropriate role. Launch independent work in parallel and keep unrelated ready work moving.
 Recover items with t3_work_list. Between steps park with task_blocked on the running delegate's taskId. Resume on verified events, never on a polling timer.
