@@ -181,6 +181,7 @@ export class OwnerWorkLoop extends Context.Service<
     ) => Effect.Effect<WorkResult, OwnerWorkLoopError>;
     /** The user stopped the owner's run: park its active item until the user resumes it. */
     readonly stoppedByUser: (ownerThreadId: ThreadId) => Effect.Effect<void>;
+    readonly parkInterrupted: (threadId: ThreadId) => Effect.Effect<boolean, OwnerWorkLoopError>;
     /**
      * The owning run reports success. It must be a live run in the owning thread at or after the item's
      * delivered revision, and the evidence must appear in that run's trusted receipts; a
@@ -1004,6 +1005,9 @@ const make = Effect.gen(function* () {
   }, Effect.mapError(toLoopError));
 
   const service = OwnerWorkLoop.of({
+    parkInterrupted: Effect.fn("OwnerWorkLoop.parkInterrupted")((threadId) =>
+      reconcileDeliveries(threadId, undefined, true).pipe(Effect.mapError(toLoopError)),
+    ),
     finishNotice: Effect.fn("OwnerWorkLoop.finishNotice")(function* (caller, noticeId, outcome) {
       if (
         !Number.isSafeInteger(noticeId) ||
@@ -1470,97 +1474,132 @@ const make = Effect.gen(function* () {
   );
 
   // Both startup and the live stream use the current projection, never the replayed payload.
-  const reconcileDeliveries = Effect.fn("OwnerWorkLoop.reconcileDeliveries")(
-    function* (target: string | undefined, expectedRunId: string | undefined) {
-      if (Option.isNone(projections)) return;
-      const projection = projections.value;
-      const deliveries = yield* store.activeDeliveries(target);
-      for (const { owner, itemId } of yield* store.undispatched(target)) {
-        const shell = yield* threads.getThreadShell(ThreadId.make(owner));
-        if (!isLive(shell) || shell.activeRunId != null || shell.latestRunStopRequested) continue;
-        const result = yield* store.recoverIdle(owner, itemId, yield* settings.getSettings);
-        if (result && result.ok && !result.duplicate) {
-          yield* deliverNext(result);
-          yield* retain(owner);
-          yield* wakeSlack(owner);
-        }
+  const reconcileDeliveries = Effect.fn("OwnerWorkLoop.reconcileDeliveries")(function* (
+    target: string | undefined,
+    expectedRunId: string | undefined,
+    parkOnly = false,
+  ) {
+    if (Option.isNone(projections)) return false;
+    let parked = false;
+    if (parkOnly && target !== undefined) {
+      const shell = yield* threads.getThreadShell(ThreadId.make(target));
+      if (!isLive(shell) || shell.activeRunId != null) return false;
+    }
+    const projection = projections.value;
+    const deliveries = yield* store.activeDeliveries(target);
+    for (const { owner, itemId } of parkOnly ? [] : yield* store.undispatched(target)) {
+      const shell = yield* threads.getThreadShell(ThreadId.make(owner));
+      if (!isLive(shell) || shell.activeRunId != null || shell.latestRunStopRequested) continue;
+      const result = yield* store.recoverIdle(owner, itemId, yield* settings.getSettings);
+      if (result && result.ok && !result.duplicate) {
+        yield* deliverNext(result);
+        yield* retain(owner);
+        yield* wakeSlack(owner);
       }
-      for (const delivery of deliveries) {
-        const threadId = ThreadId.make(delivery.target);
-        let messageId = MessageId.make(delivery.messageId);
-        const taskId = delivery.taskId;
-        if (taskId !== null) {
-          // A delegate completion can batch several tasks under one server message.
-          const shell = yield* threads.getThreadShell(threadId);
-          if (!isLive(shell) || shell.activeRunId != null) continue;
-          const { messages } = yield* projection.getThreadRecords(threadId, ["messages"], {
-            delegatedTaskMessagesOnly: true,
-            messageRoles: ["user"],
-          });
-          const notice = messages.findLast(
-            (message) =>
-              message.creationSource === "server" &&
-              message.delegatedCompletion?.taskIds.some((id) => id === taskId),
-          );
-          if (!notice) continue;
-          messageId = notice.id;
-        }
-        const { runs } = yield* projection.getThreadRecords(threadId, ["runs"], {
-          runForMessageId: messageId,
+    }
+    for (const delivery of deliveries) {
+      if (parkOnly && delivery.owner !== target) continue;
+      const threadId = ThreadId.make(delivery.target);
+      let messageId = MessageId.make(delivery.messageId);
+      const taskId = delivery.taskId;
+      if (taskId !== null) {
+        // A delegate completion can batch several tasks under one server message.
+        const shell = yield* threads.getThreadShell(threadId);
+        if (!isLive(shell) || shell.activeRunId != null) continue;
+        const { messages } = yield* projection.getThreadRecords(threadId, ["messages"], {
+          delegatedTaskMessagesOnly: true,
+          messageRoles: ["user"],
         });
-        const source = runs[0];
-        if (
-          !source ||
-          (source.userMessageId !== messageId && !source.batchedWakeMessageIds?.includes(messageId))
-        )
-          continue;
-        let ended = source;
-        if (
-          source.status === "interrupted" ||
-          source.status === "failed" ||
-          source.status === "cancelled"
-        ) {
-          if (Option.isSome(engine) && (yield* engine.value.restartContinuationPending(source))) {
-            yield* engine.value.awaitRestartContinuation(source);
-          }
-          const chain = yield* projection.getThreadRecords(threadId, ["runs"], {
-            runIds: [source.id],
-            includeRestartContinuations: true,
-          });
-          ended = latestRestartContinuation(chain.runs, source);
-        }
-        if (
-          !ended ||
-          ended.threadId !== threadId ||
-          (taskId === null && expectedRunId !== undefined && ended.id !== expectedRunId) ||
-          (ended.status !== "completed" &&
-            ended.status !== "failed" &&
-            ended.status !== "interrupted")
-        )
-          continue;
-        // Other runs may belong to independent assignments. The delivered message and
-        // revision, not the thread-wide latest run, fence duplicate and stale events.
-        const current = yield* projection.getThreadRecords(threadId, ["turnItems"], {
-          turnItemRunIds: [ended.id],
-          turnItemTypes: ["run_interrupt_request"],
-        });
-        if (
-          current.turnItems.some(
-            (entry) => entry.type === "run_interrupt_request" && entry.runId === ended.id,
-          )
-        )
-          continue;
-        yield* run(delivery.owner, (state) =>
-          runEnded(state, {
-            dispatchId: delivery.dispatchId,
-            runId: ended.id,
-            userMessageId: delivery.messageId,
-          }),
+        const notice = messages.findLast(
+          (message) =>
+            message.creationSource === "server" &&
+            message.delegatedCompletion?.taskIds.some((id) => id === taskId),
         );
+        if (!notice) continue;
+        messageId = notice.id;
       }
-    },
-    (effect) => logged("Owner work run-end reconciliation failed")(effect),
-  );
+      const { runs } = yield* projection.getThreadRecords(threadId, ["runs"], {
+        runForMessageId: messageId,
+      });
+      const source = runs[0];
+      if (!source) continue;
+      const end = {
+        dispatchId: delivery.dispatchId,
+        runId: source.id,
+        userMessageId: delivery.messageId,
+      };
+      if (
+        source.userMessageId !== messageId &&
+        !source.batchedWakeMessageIds?.includes(messageId)
+      ) {
+        // Interrupt-restart providers replace the message on the same run.
+        if (
+          source.activeAttemptId == null ||
+          (expectedRunId !== undefined && source.id !== expectedRunId)
+        )
+          continue;
+        const { attempts } = yield* projection.getThreadRecords(threadId, ["attempts"], {
+          attemptIds: [source.activeAttemptId],
+        });
+        if (
+          attempts.some(
+            (attempt) => attempt.runId === source.id && attempt.reason === "steering_restart",
+          )
+        ) {
+          const result = yield* run(delivery.owner, (state) =>
+            runEnded(state, { ...end, interruptedByAgent: true }),
+          );
+          parked ||= result.ok && !result.duplicate;
+        }
+        continue;
+      }
+      let ended = source;
+      if (
+        source.status === "interrupted" ||
+        source.status === "failed" ||
+        source.status === "cancelled"
+      ) {
+        if (Option.isSome(engine) && (yield* engine.value.restartContinuationPending(source))) {
+          yield* engine.value.awaitRestartContinuation(source);
+        }
+        const chain = yield* projection.getThreadRecords(threadId, ["runs"], {
+          runIds: [source.id],
+          includeRestartContinuations: true,
+        });
+        ended = latestRestartContinuation(chain.runs, source);
+      }
+      if (
+        !ended ||
+        ended.threadId !== threadId ||
+        (taskId === null && expectedRunId !== undefined && ended.id !== expectedRunId) ||
+        (ended.status !== "completed" &&
+          ended.status !== "failed" &&
+          ended.status !== "interrupted")
+      )
+        continue;
+      // Other runs may belong to independent assignments. The delivered message and
+      // revision, not the thread-wide latest run, fence duplicate and stale events.
+      const current = yield* projection.getThreadRecords(threadId, ["turnItems"], {
+        turnItemRunIds: [ended.id],
+        turnItemTypes: ["run_interrupt_request"],
+      });
+      const request = current.turnItems.find(
+        (entry) => entry.type === "run_interrupt_request" && entry.runId === ended.id,
+      );
+      const interruptedByAgent =
+        ended.status === "interrupted" &&
+        request?.type === "run_interrupt_request" &&
+        (request.message === "Stopped by an agent" ||
+          request.message.startsWith("Stopped by an agent: ") ||
+          request.message === "Stopped to send a new message");
+      if (!interruptedByAgent && (parkOnly || request)) continue;
+      const result = yield* run(delivery.owner, (state) =>
+        runEnded(state, { ...end, runId: ended.id, interruptedByAgent }),
+      );
+      parked ||= interruptedByAgent && result.ok && !result.duplicate;
+    }
+    return parked;
+  });
 
   /**
    * A completion sends its assigner nothing, since the assigner normally waits on the owner. An
@@ -1628,7 +1667,9 @@ const make = Effect.gen(function* () {
         }),
       ).pipe(logged("Owner work claim release failed"));
     }
-    yield* reconcileDeliveries(threadId, runId);
+    yield* reconcileDeliveries(threadId, runId).pipe(
+      logged("Owner work run-end reconciliation failed"),
+    );
     yield* recoverPending(threadId);
     if (status === "completed") yield* wakeInterruptedAssigners(threadId, runId);
   });
@@ -1721,7 +1762,9 @@ export const layer = Layer.effect(
       reconcileDependencies.pipe(
         Effect.andThen(reconcileClaims),
         Effect.andThen(recoverStartup),
-        Effect.andThen(reconcileDeliveries(undefined, undefined)),
+        Effect.andThen(
+          reconcileDeliveries(undefined, undefined).pipe(Effect.catchCause(Effect.logWarning)),
+        ),
       ),
     );
     return service;

@@ -298,6 +298,9 @@ const makeFixture = Effect.gen(function* () {
                       startedAt: DateTime.makeUnsafe(2),
                     },
                   ],
+          attempts: filter?.attemptIds?.includes("replacement" as never)
+            ? [{ runId: runOf("message:a"), reason: "steering_restart" }]
+            : [],
           messages:
             filter?.delegatedTaskMessagesOnly && finished.has("delegate-notice")
               ? [
@@ -347,7 +350,7 @@ const makeFixture = Effect.gen(function* () {
                   {
                     type: "run_interrupt_request",
                     threadId,
-                    runId: "run:interrupted",
+                    runId: threadId === OWNER ? runOf("message:a") : "run:interrupted",
                     message: live.interrupts.get(threadId),
                   },
                 ]
@@ -469,6 +472,11 @@ const makeFixture = Effect.gen(function* () {
   });
   return {
     permissions,
+    replaceRunMessage: () =>
+      Object.assign(finished.get("message:a")!, {
+        userMessageId: "replacement-message",
+        activeAttemptId: "replacement",
+      }),
     finish,
     publishAndDrain,
     shells,
@@ -1597,6 +1605,68 @@ describe("owner work through MCP ingress and dispatch", () => {
           assert.lengthOf(ownerDispatches(fixture), 2);
         }),
       ),
+  );
+
+  it.live.each(["live", "startup", "idle", "restart"])(
+    "releases waiting messages after an agent interrupt (%s)",
+    (mode) =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          const prepare = Effect.gen(function* () {
+            structured(yield* send("a", "Fix A"));
+            structured(yield* send("b", "Fix B"));
+            fixture.shells.set(OWNER, liveThreadShell(OWNER, { activeRunId: null }));
+            fixture.live.interrupts.set(
+              OWNER,
+              mode === "restart" ? "Stopped to send a new message" : "Stopped by an agent",
+            );
+            yield* fixture.finish(OWNER, "message:a", "interrupted", {
+              drain: mode === "live" || mode === "restart",
+            });
+            if (mode === "idle") {
+              const loop = yield* OwnerWorkLoop.OwnerWorkLoop;
+              assert.isTrue(yield* loop.parkInterrupted(OWNER));
+              assert.isFalse(yield* loop.parkInterrupted(OWNER));
+            }
+          });
+          const runtime = () => serverLayer(fixture, dbPath, "runtime");
+          yield* prepare.pipe(
+            Effect.provide(
+              mode === "startup" || mode === "idle"
+                ? serverLayer(fixture, dbPath, "service")
+                : runtime(),
+            ),
+          );
+          yield* Effect.gen(function* () {
+            yield* settle;
+            assert.equal(yield* statusOf(OWNER, item("a")), "paused");
+            assert.equal(yield* statusOf(OWNER, item("b")), "active");
+            structured(yield* send("c", "Fix C"));
+            assert.equal(yield* statusOf(OWNER, item("c")), "ready");
+            assert.deepEqual(fixture.turns, ["command:a", "command:b"]);
+          }).pipe(Effect.provide(runtime()));
+        }),
+      ),
+  );
+
+  it.live("parks a replaced message when a restart keeps the run ID", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          structured(yield* send("a", "Fix A"));
+          yield* fixture.finish(OWNER, "message:a");
+          fixture.replaceRunMessage();
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+        yield* Effect.gen(function* () {
+          yield* settle;
+          assert.equal(yield* statusOf(OWNER, item("a")), "paused");
+          structured(yield* send("b", "Fix B"));
+          assert.deepEqual(fixture.turns, ["command:a", "command:b"]);
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+      }),
+    ),
   );
 
   it.live("a rejected follow-up restores the outstanding review and cannot replay at startup", () =>

@@ -713,6 +713,7 @@ export const OrchestratorMcpThreadInterruptResult = Schema.Struct({
   status: Schema.Union([
     Schema.Literal("interrupt_requested"),
     Schema.Literal("no_active_run"),
+    Schema.Literal("work_paused"),
     Schema.Literals(["completed", "failed", "cancelled", "interrupted", "rolled_back"]),
   ]),
 });

@@ -536,7 +536,12 @@ export function recoverUndispatched(state: OwnerWorkState, itemId: string): Work
 
 export function runEnded(
   state: OwnerWorkState,
-  input: { readonly dispatchId: string; readonly runId: string; readonly userMessageId: string },
+  input: {
+    readonly dispatchId: string;
+    readonly runId: string;
+    readonly userMessageId: string;
+    readonly interruptedByAgent?: boolean;
+  },
 ): WorkResult {
   const delivery = state.dispatches.find((entry) => entry.id === input.dispatchId);
   const item = delivery && findItem(state, delivery.itemId);
@@ -558,13 +563,22 @@ export function runEnded(
     item.dependency !== null ||
     delivery.status !== "sent" ||
     latestDelivery(state, item) !== delivery ||
-    item.pendingRunId !== null ||
+    (item.pendingRunId !== null &&
+      !(input.interruptedByAgent && item.pendingRunId === input.runId)) ||
     deliveredMessageId(item, delivery) !== input.userMessageId ||
     (!isDeferredWork(item) && currentItem(state)?.id !== item.id)
   )
     return unchanged(state);
   const history = state.dispatches.filter((entry) => entry.itemId === item.id);
   if (history.some((entry) => entry.endedRunId === input.runId)) return unchanged(state);
+  if (input.interruptedByAgent) {
+    if (isDeferredWork(item)) return unchanged(state);
+    return advanceQueue({
+      items: replace(state, { ...item, status: "paused", heldStatus: "active", pendingRunId: null })
+        .items,
+      dispatches: cancelDispatches(state.dispatches, new Set([item.id])),
+    });
+  }
   if (item.loop && delivery.kind !== "review") {
     const { stage, publishedSha, headSha, deliveryMode, ci, prUrl } = item.loop;
     if (

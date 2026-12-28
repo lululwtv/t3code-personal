@@ -4408,10 +4408,20 @@ const make = Effect.gen(function* () {
           ),
         );
       if (result.type === "no_active_run") {
+        const loop = yield* Effect.serviceOption(OwnerWorkLoop.OwnerWorkLoop);
+        const parked =
+          Option.isSome(loop) &&
+          (yield* loop.value
+            .parkInterrupted(input.threadId)
+            .pipe(
+              Effect.mapError(() =>
+                failure("orchestration_error", "Unable to park interrupted work."),
+              ),
+            ));
         return {
           threadId: input.threadId,
           runId: null,
-          status: "no_active_run",
+          status: parked ? "work_paused" : "no_active_run",
         } satisfies OrchestratorMcpThreadInterruptResult;
       }
       return {

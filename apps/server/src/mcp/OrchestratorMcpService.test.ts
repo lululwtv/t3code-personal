@@ -4712,6 +4712,14 @@ describe("OrchestratorMcpService thread stop", () => {
           createdBy: "user",
           creationSource: "web",
         });
+        const idle = yield* service.interruptThread(client, { threadId }).pipe(
+          Effect.provide(
+            Layer.mock(OwnerWorkLoop.OwnerWorkLoop)({
+              parkInterrupted: (owner) => Effect.succeed(owner === threadId),
+            }),
+          ),
+        );
+        assert.deepEqual(idle, { threadId, runId: null, status: "work_paused" });
         const running = yield* orchestrator.streamDomainEvents.pipe(
           Stream.filter(
             (event) => event.type === "provider-turn.updated" && event.payload.status === "running",

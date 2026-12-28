@@ -256,6 +256,25 @@ describe("owner delivery loops", () => {
 });
 
 describe("OwnerWork transitions", () => {
+  it("parks only the interrupted delivery and advances in order until explicitly resumed", () => {
+    const first = delivered(ok(recordRequest(empty, request("a"))).state);
+    const queued = ok(recordRequest(first, request("b"))).state;
+    const end = {
+      dispatchId: `${id("a")}#1`,
+      runId: "old",
+      userMessageId: prompt("a"),
+      interruptedByAgent: true,
+    };
+    assert.isTrue(ok(runEnded(queued, { ...end, userMessageId: "other" })).duplicate);
+    const parked = ok(runEnded(queued, end));
+    assert.equal(status(parked.state, "a"), "paused");
+    assert.equal(parked.next?.itemId, id("b"));
+    const later = ok(recordRequest(parked.state, request("c"))).state;
+    assert.equal(status(later, "c"), "ready");
+    assert.isTrue(ok(runEnded(later, end)).duplicate);
+    const resumed = ok(holdTask(later, { actor: user, action: "resume", itemId: id("a") }));
+    assert.equal(status(resumed.state, "a"), "ready");
+  });
   it("binds a wake to the assigning thread, the actual delivery and its current revision", () => {
     const assignment = {
       ...request("a", peer),
