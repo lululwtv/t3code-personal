@@ -1164,6 +1164,67 @@ describe("OwnerWorkStore", () => {
       ),
   );
 
+  it.effect("recovers one clear notice per sending chat until acknowledged", () =>
+    Effect.gen(function* () {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "queue-clear-"));
+      const db = NodePath.join(dir, "state.sqlite");
+      try {
+        yield* withDatabase(
+          db,
+          Effect.gen(function* () {
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            const first = ok(yield* store.apply(OWNER, (s) => recordRequest(s, request("active"))));
+            yield* store.apply(OWNER, (s) => dispatchSent(s, first.next!.id));
+            const senders = [...Array<string>(7).fill(peer.threadId), "other", OWNER, "user"];
+            for (const [index, sender] of senders.entries()) {
+              const key = String(index);
+              ok(
+                yield* store.apply(OWNER, (s) =>
+                  recordRequest(s, {
+                    ...request(key),
+                    source: {
+                      ...source(key),
+                      sender: sender === "user" ? sender : { threadId: sender },
+                    },
+                  }),
+                ),
+              );
+            }
+            const entries = ownerQueueEntries(yield* store.load(OWNER));
+            assert.lengthOf(
+              entries.filter((entry) => entry.fromOtherChat),
+              8,
+            );
+            ok(
+              yield* store.apply(OWNER, (s) =>
+                controlOwnerQueue(s, { type: "clear", ids: senders.map((_, i) => id(String(i))) }),
+              ),
+            );
+          }),
+        );
+        yield* withDatabase(
+          db,
+          Effect.gen(function* () {
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            const notices = yield* store.pendingClears();
+            assert.deepEqual(
+              notices.map((n) => n.threadId),
+              [peer.threadId, "other"],
+            );
+            assert.include(notices[0]!.text, "Task 0");
+            assert.include(notices[0]!.text, "2 more");
+            assert.notInclude(notices[0]!.text, "Task 5");
+            assert.include(notices[1]!.text, "Task 7");
+            for (const n of notices) yield* store.markWoken(n.id, n.threadId);
+            assert.deepEqual(yield* store.pendingClears(), []);
+          }),
+        );
+      } finally {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    }),
+  );
+
   it.effect("commits the delivery loop with its item and recovers it after restart", () =>
     Effect.gen(function* () {
       const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "delivery-loop-"));

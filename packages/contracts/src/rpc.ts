@@ -928,6 +928,7 @@ const OwnerQueueEntry = Schema.Struct({
   status: OwnerQueueStatus,
   waitsOn: Schema.NullOr(Schema.String),
   canCancel: Schema.Boolean,
+  fromOtherChat: Schema.optional(Schema.Boolean),
   canResume: Schema.Boolean,
 });
 export type OwnerQueueEntry = typeof OwnerQueueEntry.Type;

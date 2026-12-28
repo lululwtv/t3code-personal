@@ -27,7 +27,7 @@ import {
   requiredStep,
   type DeliveryResult,
 } from "./DeliveryLoop.ts";
-import { ownerWorkNotice, slackNotice } from "./OwnerWorkNotice.ts";
+import { clearNotices, ownerWorkNotice, slackNotice } from "./OwnerWorkNotice.ts";
 import {
   dependencyKey,
   dependencyResolved,
@@ -235,6 +235,12 @@ export class OwnerWorkStore extends Context.Service<
       transition: (state: OwnerWorkState) => R,
       settings?: ServerSettings,
     ) => Effect.Effect<R, PersistenceSqlError | PersistenceDecodeError>;
+    readonly pendingClears: (
+      owner?: string,
+    ) => Effect.Effect<
+      ReadonlyArray<{ id: number; threadId: ThreadId; text: string }>,
+      PersistenceSqlError
+    >;
     readonly pendingSlack: (
       owner?: string,
     ) => Effect.Effect<ReadonlyArray<SlackWake>, PersistenceSqlError>;
@@ -459,7 +465,16 @@ const make = Effect.gen(function* () {
   ) {
     const previous = yield* loadRaw(ownerThreadId);
     const result = transition(previous);
-    if (result.ok && !result.duplicate) yield* write(result.state, previous, settings);
+    if (result.ok && !result.duplicate) {
+      yield* write(result.state, previous, settings);
+      if (result.cleared?.length) {
+        const now = DateTime.formatIso(yield* DateTime.now);
+        for (const notice of clearNotices(result.cleared)) {
+          yield* sql`INSERT INTO owner_work_notices(channel,item_id,transition,sha,text,created_at)
+            VALUES ('queue-clear',${notice.itemId},'cleared','',${notice.text},${now})`;
+        }
+      }
+    }
     return result;
   });
 
@@ -728,6 +743,17 @@ const make = Effect.gen(function* () {
     load: Effect.fn("OwnerWorkStore.load")(function* (ownerThreadId) {
       return yield* loadRaw(ownerThreadId).pipe(Effect.mapError(sqlError("loadOwnerWork")));
     }),
+    pendingClears: Effect.fn("OwnerWorkStore.pendingClears")(function* (owner?: string) {
+      return yield* sql<{ id: number; threadId: ThreadId; text: string }>`
+      SELECT n.id, n.text, w.source_sender AS threadId FROM owner_work_notices n
+      JOIN owner_work_items w USING (item_id)
+      WHERE n.channel = 'queue-clear' AND n.wake_thread_id IS NULL
+        AND w.source_sender <> 'user' AND w.source_sender <> w.owner_thread_id
+        ${owner === undefined ? sql`` : sql`AND w.owner_thread_id = ${owner}`}
+      ORDER BY n.id`.pipe(
+        Effect.mapError((cause) => new PersistenceSqlError({ operation: "pendingClears", cause })),
+      );
+    }),
     pendingSlack: Effect.fn("OwnerWorkStore.pendingSlack")(function* (owner) {
       return yield* sql<SlackWake>`
         SELECT n.id, n.text, n.slack_transport AS transport, n.slack_project_id AS projectId,
@@ -742,7 +768,7 @@ const make = Effect.gen(function* () {
     }),
     markWoken: Effect.fn("OwnerWorkStore.markWoken")(function* (id, threadId) {
       yield* sql`UPDATE owner_work_notices SET wake_thread_id = ${threadId}
-        WHERE channel = 'slack' AND id = ${id} AND wake_thread_id IS NULL`.pipe(
+        WHERE channel IN ('slack','queue-clear') AND id = ${id} AND wake_thread_id IS NULL`.pipe(
         Effect.mapError((cause) => new PersistenceSqlError({ operation: "markWoken", cause })),
       );
     }),

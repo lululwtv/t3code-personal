@@ -778,6 +778,41 @@ const make = Effect.gen(function* () {
     };
   };
 
+  const wakeCleared = Effect.fn("OwnerWorkLoop.wakeCleared")(
+    function* (owner: string | undefined) {
+      yield* Effect.forEach(
+        yield* store.pendingClears(owner),
+        ({ id, threadId, text }) =>
+          Effect.gen(function* () {
+            const shell = yield* threads.getThreadShell(threadId);
+            if (isLive(shell)) {
+              yield* threads.sendToThread({
+                projectId: shell.projectId,
+                threadId,
+                text,
+                commandId: CommandId.make(`server:queue-clear:${id}`),
+                messageId: MessageId.make(`queue-clear:${id}`),
+                mode: "queue",
+                attachments: [],
+                createdBy: "system",
+                creationSource: "server",
+              });
+            }
+            yield* store.markWoken(id, threadId);
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Queue clear delivery failed", { id, cause }),
+            ),
+          ),
+        { discard: true },
+      );
+    },
+    (effect, _owner) =>
+      effect.pipe(
+        Effect.catchCause((cause) => Effect.logWarning("Queue clear notice pending", { cause })),
+      ),
+  );
+
   const wakeSlack = Effect.fn("OwnerWorkLoop.wakeSlack")(
     function* (owner: string | undefined) {
       const pending = yield* store.pendingSlack(owner);
@@ -1341,7 +1376,9 @@ const make = Effect.gen(function* () {
     }),
     queueControl: Effect.fn("OwnerWorkLoop.queueControl")(function* (threadId, action) {
       const now = DateTime.formatIso(yield* DateTime.now);
-      return yield* run(threadId, (state) => controlOwnerQueue(state, action, now));
+      const result = yield* run(threadId, (state) => controlOwnerQueue(state, action, now));
+      if (result.ok && result.cleared?.length) yield* wakeCleared(threadId);
+      return result;
     }),
     stoppedByUser: Effect.fn("OwnerWorkLoop.stoppedByUser")((ownerThreadId) =>
       run(ownerThreadId, (state) => {
@@ -1470,6 +1507,7 @@ const make = Effect.gen(function* () {
   const snapshotStartupRecovery = store.pendingDispatches().pipe(
     Effect.map((pending) =>
       Effect.forEach(pending, deliver, { discard: true }).pipe(
+        Effect.andThen(wakeCleared(undefined)),
         Effect.andThen(wakeSlack(undefined)),
       ),
     ),

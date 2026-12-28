@@ -143,6 +143,7 @@ export type WorkResult =
       /** True when the input was a replay and nothing changed. */
       readonly duplicate: boolean;
       readonly blockedItemId?: string;
+      readonly cleared?: ReadonlyArray<WorkItem>;
       readonly startedAfterEscalation?: WorkDispatch | null;
       /** The dispatch this transition reserved, if any. */
       readonly next: WorkDispatch | null;
@@ -1038,6 +1039,13 @@ export function holdTask(
   }
 }
 
+function otherChat(item: WorkItem) {
+  const sender = item.source?.sender;
+  return sender && sender !== "user" && sender.threadId !== item.ownerThreadId
+    ? sender.threadId
+    : undefined;
+}
+
 /** Expose only operator-facing summaries, never the stored message envelope. */
 export function ownerQueueEntries(state: OwnerWorkState): ReadonlyArray<OwnerQueueEntry> {
   const current = currentItem(state);
@@ -1061,6 +1069,7 @@ export function ownerQueueEntries(state: OwnerWorkState): ReadonlyArray<OwnerQue
               ? null
               : dependencyKey(item.dependency),
         canCancel: !claimed,
+        fromOtherChat: otherChat(item) !== undefined,
         canResume:
           !claimed &&
           (item.status === "paused"
@@ -1090,10 +1099,15 @@ export function controlOwnerQueue(
       return { ok: false, reason: "queue_changed" };
     }
     if (ids.size === 0) return unchanged(state);
-    return changed({
-      items: state.items.map((item) => (ids.has(item.id) ? retire(item, "cancelled", now) : item)),
-      dispatches: cancelDispatches(state.dispatches, ids),
-    });
+    return {
+      ...changed({
+        items: state.items.map((item) =>
+          ids.has(item.id) ? retire(item, "cancelled", now) : item,
+        ),
+        dispatches: cancelDispatches(state.dispatches, ids),
+      }),
+      cleared: state.items.filter((item) => ids.has(item.id) && otherChat(item) !== undefined),
+    };
   }
   const entry = entries.find((item) => item.id === action.id);
   if (
