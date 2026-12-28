@@ -651,6 +651,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   /** Waits for a baseline started with `forkBaseline`; without it the run captures one itself. */
   readonly baseline?: Effect.Effect<void>;
   readonly providerTurnOrdinal: number;
+  readonly canContinueTurn?: () => Effect.Effect<boolean>;
   readonly nativeThreadHasTurns?: boolean;
   readonly resume?: boolean;
   readonly loadInheritedBackgroundTurnItems?: () => Effect.Effect<
@@ -2313,6 +2314,7 @@ export const layer: Layer.Layer<
           runId: input.run.id,
           runOrdinal: input.run.ordinal,
           providerTurnOrdinal: input.providerTurnOrdinal,
+          ...(input.canContinueTurn && { canContinueTurn: input.canContinueTurn }),
           ...(input.nativeThreadHasTurns === undefined
             ? {}
             : { nativeThreadHasTurns: input.nativeThreadHasTurns }),

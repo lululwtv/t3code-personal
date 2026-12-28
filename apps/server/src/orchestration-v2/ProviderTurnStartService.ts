@@ -97,6 +97,7 @@ import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
+  cutTurnAttempts,
   pendingRestartCancelledBackgroundWork,
   stoppedRunIdsOnProviderThread,
   pendingStoppedDelegatedTasks,
@@ -2704,6 +2705,20 @@ export const layer: Layer.Layer<
       const projectReplyContext = isProviderCommand(providerMessage)
         ? ""
         : replyPreferenceContext(projection.replyPreference);
+      const priorRun =
+        run.restartContinuationOfRunId === undefined
+          ? undefined
+          : projection.runs.find((candidate) => candidate.id === run.restartContinuationOfRunId);
+      const priorCuts =
+        priorRun === undefined
+          ? 0
+          : cutTurnAttempts(
+              priorRun,
+              projection.runs,
+              (yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+                turnItemTypes: ["error"],
+              })).turnItems,
+            );
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
           const { providerThread: targetThread, retryHandoff } = deliveryTarget;
@@ -2747,7 +2762,12 @@ export const layer: Layer.Layer<
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
-          const startInput = noteContinuation ? promptedInput : turnInput;
+          const startInput =
+            priorCuts > 0
+              ? { ...promptedInput, cutTurnAttempts: priorCuts + 1 }
+              : noteContinuation
+                ? promptedInput
+                : turnInput;
           const { resume: _resume, ...contextInput } = startInput;
           const { message: resumeMessage, resume: _resumeIntent, ...resumeInput } = startInput;
           const missedAttachments =
@@ -2965,7 +2985,7 @@ export const layer: Layer.Layer<
         ),
       );
       const deliverySession =
-        carriesPendingContext || projectReplyContext !== ""
+        priorCuts > 0 || carriesPendingContext || projectReplyContext !== ""
           ? makeDeliverySession(session, startWithHandoffs)
           : session;
       return runExecution.startRootRun({
@@ -3005,6 +3025,26 @@ export const layer: Layer.Layer<
             sameNativeThread &&
             !acceptedAttempts.some((source) => source.nativeThreadId !== undefined)),
         shouldStartProviderTurn: runControls.shouldStartProviderTurn,
+        canContinueTurn: Effect.fn("ProviderTurnStartService.canContinueTurn")(
+          function* () {
+            if (
+              !(yield* runControls.shouldStartProviderTurn()) ||
+              (yield* runControls.hasUnpairedRunInterruptRequest())
+            )
+              return false;
+            const pending = yield* projectionStore.getThreadRecords(
+              threadId,
+              ["runtimeRequests", "turnItems"],
+              {
+                runtimeRequestStatuses: ["pending"],
+                turnItemStatuses: ["pending", "running", "waiting"],
+                turnItemTypes: ["subagent", "secret_request", "command_execution", "dynamic_tool"],
+              },
+            );
+            return pending.runtimeRequests.length === 0 && pending.turnItems.length === 0;
+          },
+          Effect.orElseSucceed(() => false),
+        ),
         shouldFinalizeRun: runControls.shouldFinalizeRun,
         hasUnpairedRunInterruptRequest: runControls.hasUnpairedRunInterruptRequest,
         loadRunInterruptReason: runControls.loadRunInterruptReason,
