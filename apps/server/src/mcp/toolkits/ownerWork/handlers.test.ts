@@ -860,24 +860,22 @@ describe("delivery loops through owner MCP tools", () => {
     ),
   );
 
-  it.live("rejects another active item's receipt but accepts a later owner follow-up", () =>
+  it.live("completes blocked work while the tracked follow-up stays active", () =>
     withTempDb((dbPath) =>
       Effect.gen(function* () {
         const fixture = yield* makeFixture;
         yield* Effect.gen(function* () {
           yield* send("a", "Audit changes");
-          yield* send("b", "Check build");
           structured(
             yield* call(OWNER, "task_blocked", {
               itemId: item("a"),
               dependency: { kind: "user", reason: "Confirm scope" },
             }),
           );
+          yield* send("b", "Access is back. Finish the earlier task.");
+          yield* awaitSent(2);
           const complete = () =>
             call(OWNER, "task_completed", { itemId: item("a"), evidence: "CI green at abc" });
-          fixture.live.message = "message:b";
-          assert.include(errorText(yield* complete()), "Only the owning thread");
-          fixture.live.message = "message:later";
           assert.equal(structured(yield* complete()).changed.status, "completed");
           assert.equal(yield* statusOf(OWNER, item("b")), "active");
         }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
@@ -2371,7 +2369,7 @@ describe("owner work through MCP ingress and dispatch", () => {
                 evidence: "CI green at abc",
               }),
             ),
-            "Only the owning thread",
+            "its delivered turn or a later running turn",
           );
           fixture.live.override = null;
           // A's own run, but the claim is in none of its receipts.
