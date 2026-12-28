@@ -31,7 +31,6 @@ import {
   type ThreadDetailsUsageInput,
 } from "./ThreadDetailsUsage";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
-import { CoordinatorDashboard } from "./CoordinatorDashboard";
 import { OrchestratorMemoryPanel } from "./OrchestratorMemoryPanel";
 import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
@@ -311,13 +310,6 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             ) : null,
           tasks: (
             <>
-              {!props.draftId && (
-                <CoordinatorDashboard
-                  environmentId={props.environmentId}
-                  threadId={props.threadId}
-                  projectId={props.projectId}
-                />
-              )}
               {!props.draftId && props.isServerThread && (
                 <OrchestratorMemoryPanel
                   key={scopedThreadKey(activeThreadRef)}

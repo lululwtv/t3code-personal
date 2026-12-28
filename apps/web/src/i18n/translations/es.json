@@ -9846,34 +9846,7 @@
   "5c40f1cc9782862d": "Clic para mostrar la cuenta",
   "e8077c880effb48e": "Clic para ocultar la cuenta",
   "6df4c22a9ae17336": "Gestionar uso",
-  "4fd6d53b7ccd6f3b": "El estado de las tareas no está disponible mientras se restablece la conexión con este entorno.",
-  "f11f4ec1dc8b3d24": "El campo de mensaje del chat principal aún no está listo. Vuelve a intentarlo cuando termine de cargarse.",
-  "28e6754afc52c7a9": "Todas las tareas de los proyectos",
-  "7b10783ef58f7615": "Chats principales de los proyectos",
-  "20084d84add46148": "Abrir el chat principal",
-  "2fb953a046335bec": [
-    "No se pudieron cargar los registros de tareas de ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " chats principales."
-  ],
-  "adae883fd7189da7": "Cargando tareas…",
-  "132837b63c1b751d": "No hay ningún chat principal vinculado a este ámbito. Configura un coordinador para ver las tareas correspondientes.",
-  "80dfb3287e18cb1f": "Nada en ejecución",
   "43c5fbd02c6f330a": "Mostrar menos",
-  "472dded78d0487ee": [
-    "Mostrar todo (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ")"
-  ],
-  "93aa7ad85b3ff71a": "Redactar una solicitud de programación",
-  "0151d735ee3a010c": "Redactar una solicitud de revisión",
-  "aef6b046f292d8fd": "No se pueden crear tareas en este servidor. Usa el chat principal.",
   "afdcf9a76edcdcff": [["additions"], " adiciones, ", ["deletions"], " eliminaciones"],
   "4c363d865e9f082e": "Elige un proyecto",
   "348af08b0abfeedd": "Añade un proyecto",
@@ -11470,7 +11443,6 @@
       }
     ]
   ],
-  "e92b4f4d94d0df3b": "Tarea sin título",
   "e72703927086da32": "Copiar instantáneas requiere una conexión segura del navegador.",
   "e23a337ce7f03a2c": "Abrir en el navegador del sistema",
   "65f3b974446a77d7": "Copiar enlace",

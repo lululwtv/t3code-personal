@@ -10823,34 +10823,7 @@
   "5c40f1cc9782862d": "Kliknij, aby pokazać konto",
   "e8077c880effb48e": "Kliknij, aby ukryć konto",
   "6df4c22a9ae17336": "Zarządzaj użyciem",
-  "4fd6d53b7ccd6f3b": "Stan zadań jest niedostępny podczas ponownego łączenia ze środowiskiem.",
-  "f11f4ec1dc8b3d24": "Pole wiadomości na czacie głównym nie jest jeszcze gotowe. Spróbuj ponownie po jego wczytaniu.",
-  "28e6754afc52c7a9": "Wszystkie zadania projektów",
-  "7b10783ef58f7615": "Czaty główne projektów",
-  "20084d84add46148": "Otwórz czat główny",
-  "2fb953a046335bec": [
-    "Nie udało się wczytać wpisów o zadaniach. Liczba czatów głównych, których to dotyczy: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "."
-  ],
-  "adae883fd7189da7": "Wczytywanie zadań…",
-  "132837b63c1b751d": "Z tym zakresem nie powiązano czatu głównego. Skonfiguruj koordynator, aby zobaczyć jego zadania.",
-  "80dfb3287e18cb1f": "Brak aktywnych zadań",
   "43c5fbd02c6f330a": "Pokaż mniej",
-  "472dded78d0487ee": [
-    "Pokaż wszystko (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ")"
-  ],
-  "93aa7ad85b3ff71a": "Przygotuj prośbę o napisanie kodu",
-  "0151d735ee3a010c": "Przygotuj prośbę o przegląd kodu",
-  "aef6b046f292d8fd": "Na tym serwerze nie można tworzyć zadań. Użyj czatu głównego.",
   "afdcf9a76edcdcff": [["additions"], " dodanych, ", ["deletions"], " usuniętych"],
   "4c363d865e9f082e": "Wybierz projekt",
   "348af08b0abfeedd": "Dodaj projekt",
@@ -12495,7 +12468,6 @@
       }
     ]
   ],
-  "e92b4f4d94d0df3b": "Zadanie bez nazwy",
   "e72703927086da32": "Kopiowanie migawki wymaga bezpiecznego połączenia przeglądarki.",
   "e23a337ce7f03a2c": "Otwórz w przeglądarce systemowej",
   "65f3b974446a77d7": "Skopiuj link",

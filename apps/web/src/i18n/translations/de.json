@@ -9941,34 +9941,7 @@
   "5c40f1cc9782862d": "Klicken, um das Konto anzuzeigen",
   "e8077c880effb48e": "Klicken, um das Konto auszublenden",
   "6df4c22a9ae17336": "Nutzung verwalten",
-  "4fd6d53b7ccd6f3b": "Der Aufgabenstatus ist nicht verfügbar, während die Verbindung zu dieser Umgebung wiederhergestellt wird.",
-  "f11f4ec1dc8b3d24": "Das Eingabefeld im Hauptchat ist noch nicht bereit. Versuche es erneut, sobald es geladen ist.",
-  "28e6754afc52c7a9": "Alle Projektaufgaben",
-  "7b10783ef58f7615": "Hauptchats der Projekte",
-  "20084d84add46148": "Hauptchat öffnen",
-  "2fb953a046335bec": [
-    "Die Aufgabendaten für ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " Hauptchats konnten nicht geladen werden."
-  ],
-  "adae883fd7189da7": "Aufgaben werden geladen…",
-  "132837b63c1b751d": "Diesem Bereich ist kein Hauptchat zugeordnet. Richte einen Koordinator ein, um die zugehörigen Aufgaben zu sehen.",
-  "80dfb3287e18cb1f": "Keine laufenden Aufgaben",
   "43c5fbd02c6f330a": "Weniger anzeigen",
-  "472dded78d0487ee": [
-    "Alle anzeigen (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ")"
-  ],
-  "93aa7ad85b3ff71a": "Programmierauftrag entwerfen",
-  "0151d735ee3a010c": "Review-Anfrage entwerfen",
-  "aef6b046f292d8fd": "Auf diesem Server können keine Aufgaben erstellt werden. Verwende den Hauptchat.",
   "afdcf9a76edcdcff": [["additions"], " Hinzufügungen, ", ["deletions"], " Löschungen"],
   "4c363d865e9f082e": "Projekt wählen",
   "348af08b0abfeedd": "Projekt hinzufügen",
@@ -11605,7 +11578,6 @@
       }
     ]
   ],
-  "e92b4f4d94d0df3b": "Unbenannte Aufgabe",
   "e72703927086da32": "Das Kopieren von Snapshots erfordert eine sichere Browserverbindung.",
   "e23a337ce7f03a2c": "Im Systembrowser öffnen",
   "65f3b974446a77d7": "Link kopieren",
