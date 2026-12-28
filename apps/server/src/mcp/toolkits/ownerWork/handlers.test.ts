@@ -851,7 +851,9 @@ describe("delivery loops through owner MCP tools", () => {
           fixture.live.runStatuses.set("run:message:a", "completed");
         }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
         yield* Effect.gen(function* () {
-          yield* settle;
+          yield* awaitStore(
+            statusOf(OWNER, item("a")).pipe(Effect.map((status) => status === "completed")),
+          );
           assert.equal(yield* statusOf(OWNER, item("a")), "completed");
         }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
       }),
