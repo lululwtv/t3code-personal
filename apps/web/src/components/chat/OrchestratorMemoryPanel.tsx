@@ -63,6 +63,7 @@ function MemoryList(props: MemoryProps) {
   const canEdit = useAtomValue(
     orchestrationEnvironment.controlMemory.permissionAtom(environmentId),
   );
+  const [expanded, setExpanded] = useState(false);
   const [history, setHistory] = useState(false);
   const gt = useGT();
   if (query.error)
@@ -93,23 +94,25 @@ function MemoryList(props: MemoryProps) {
         </ThreadDetailsSection>
       )}
       <ThreadDetailsSection headingId="thread-memory" title={gt`Memory`} showHeading={false}>
-        <details>
+        <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
           <summary className="cursor-pointer px-2.5 py-1 text-2xs font-medium text-muted-foreground">{gt`Memory`}</summary>
-          <div className="mt-1 max-h-80 space-y-2 overflow-y-auto px-1 text-xs">
-            {open.length ? (
-              renderRows(open, false)
-            ) : (
-              <p className="text-muted-foreground">{gt`No open requests.`}</p>
-            )}
-            {closed.length > 0 && (
-              <details onToggle={(event) => setHistory(event.currentTarget.open)}>
-                <summary className="cursor-pointer py-1 text-muted-foreground">
-                  {gt`Closed`} ({closed.length})
-                </summary>
-                {history && renderRows(closed, true)}
-              </details>
-            )}
-          </div>
+          {expanded && (
+            <div className="mt-1 max-h-80 space-y-2 overflow-y-auto px-1 text-xs">
+              {open.length ? (
+                renderRows(open, false)
+              ) : (
+                <p className="text-muted-foreground">{gt`No open requests.`}</p>
+              )}
+              {closed.length > 0 && (
+                <details onToggle={(event) => setHistory(event.currentTarget.open)}>
+                  <summary className="cursor-pointer py-1 text-muted-foreground">
+                    {gt`Closed`} ({closed.length})
+                  </summary>
+                  {history && renderRows(closed, true)}
+                </details>
+              )}
+            </div>
+          )}
         </details>
       </ThreadDetailsSection>
     </>
@@ -147,7 +150,7 @@ function ParkedTopic({
     setError(null);
     if (action === "resume") {
       await onResumeTopic?.(
-        `Pick up parked topic #${entry.seq}. Read the full note first and continue the discussion.`,
+        `Back to parked topic #${entry.seq}. What is the next step in our discussion based on the full note?`,
       ).catch((cause: unknown) =>
         setError(thrownErrorMessage(cause, m) ?? gt`Could not update memory.`),
       );

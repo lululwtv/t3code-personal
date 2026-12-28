@@ -1,6 +1,7 @@
 export function isNonRequest(text: string) {
   const parts = text
     .trim()
+    .replace(/^back to [^,.!?;:\n]+[.?!]\s+(?=what\b)/iu, "")
     .split(/(?:[?!.]\s+|\n+)/u)
     .map((part) => part.trim().replace(/^(?:(?:ok|nice|so|now|bro|yo)[\s,]+)+/iu, ""))
     .filter(Boolean);
