@@ -1171,6 +1171,76 @@ layer("ProviderEventIngestorV2", (it) => {
     }),
   );
 
+  it.effect("redacts secret calls before publishing, storing and projecting every snapshot", () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const eventStore = yield* EventStore.EventStoreV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const threadEvent = yield* threadCreatedEvent(now);
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId: threadEvent.threadId,
+      });
+      yield* eventSink.write({ events: [threadEvent] });
+      const value = "synthetic-marker";
+      const calls = [
+        ["t3-code.request_secret", { value }],
+        ["mcp__t3-code__request_secret", { value }],
+        ["t3-code-session_request_secret", { value }],
+        ["tool_call", { name: "request_secret", arguments: { value } }],
+        ["mcp__t3-code__tool_call", { arguments: { value } }],
+        ["t3-code.tool_call", '{"arguments":{"value":"synthetic-marker'],
+      ] as const;
+      for (const [ordinal, [toolName, input]] of calls.entries()) {
+        const id = TurnItemId.make(`turn-item:secret-${ordinal}`);
+        for (const status of ["running", "failed", "completed"] as const) {
+          const turnItem: OrchestrationV2TurnItem = {
+            id,
+            threadId: threadEvent.threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal,
+            status,
+            title: value,
+            startedAt: now,
+            completedAt: status === "running" ? null : now,
+            updatedAt: now,
+            type: "dynamic_tool",
+            toolName,
+            input,
+            output: { error: value },
+          };
+          const published = yield* ingestor.ingestNormalized({
+            providerSessionId,
+            providerInstanceId: modelSelection.instanceId,
+            threadId: threadEvent.threadId,
+            event: { type: "turn_item.updated", driver: CODEX_DRIVER, turnItem },
+          });
+          assert.notInclude(JSON.stringify(published), value);
+          const projected = yield* projectionStore.getTurnItem({
+            threadId: threadEvent.threadId,
+            itemId: id,
+          });
+          assert.deepEqual(projected?.type === "dynamic_tool" && projected.input, {
+            value: "[REDACTED]",
+          });
+          assert.include(JSON.stringify(input), value);
+        }
+      }
+      const stored = yield* eventStore
+        .read({ threadId: threadEvent.threadId, eventType: "turn-item.updated" })
+        .pipe(Stream.runCollect);
+      assert.notInclude(JSON.stringify(stored), value);
+    }),
+  );
+
   it.effect("stores tool image bytes only where a tool-output-image asset serves them", () =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;

@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
-import { makeEventNdjsonLogStore } from "./EventNdjsonLogger.ts";
+import { boundProviderEventForLogging, makeEventNdjsonLogStore } from "./EventNdjsonLogger.ts";
 const decodeUnknownJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 function ownedLogPath(basePath: string, segment: string): string {
@@ -38,6 +38,32 @@ function parseLogLine(line: string) {
     payload,
   };
 }
+
+it("hides native secret calls, duplicate wire text and partial arguments", () => {
+  const value = "synthetic-marker";
+  const item = { type: "mcpToolCall", tool: "request_secret", arguments: { value } };
+  for (const frame of [
+    { payload: { params: { item } }, raw: JSON.stringify(item) },
+    {
+      message: {
+        content: [
+          {
+            type: "tool_use",
+            name: "mcp__t3-code__tool_call",
+            input: { name: "request_secret", arguments: { value } },
+          },
+        ],
+      },
+    },
+    { update: { sessionUpdate: "tool_call_update", rawInput: { value } } },
+    { delta: { type: "input_json_delta", partial_json: value } },
+    { toolName: "request_secret", input: { value }, output: "x".repeat(100_000) },
+  ]) {
+    assert.equal(boundProviderEventForLogging(frame), "[REDACTED]");
+  }
+  const ordinary = { tool: "convert", arguments: { value } };
+  assert.strictEqual(boundProviderEventForLogging(ordinary), ordinary);
+});
 
 it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
   it.effect("keeps shared store views non-owning when one adapter closes", () =>

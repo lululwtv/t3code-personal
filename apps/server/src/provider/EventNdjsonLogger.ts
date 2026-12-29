@@ -24,6 +24,7 @@ import {
   toSafeThreadAttachmentSegment,
 } from "../attachmentStore.ts";
 import type * as ResourceAttribution from "../resourceTelemetry/ResourceAttribution.ts";
+import { REDACTED } from "./secretToolRecording.ts";
 
 const MEBIBYTE = 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1_000;
@@ -329,6 +330,10 @@ function summarizeProviderEvent(event: unknown): unknown {
     if (value === null || typeof value === "number" || typeof value === "boolean") return value;
     if (typeof value !== "object") return undefined;
     if (Array.isArray(value)) return { itemCount: value.length };
+    for (const field of ["name", "tool", "toolName"]) {
+      const name = Reflect.get(value, field);
+      if (typeof name === "string" && name.includes("request_secret")) return REDACTED;
+    }
     const summary: Record<string, unknown> = { truncated: true };
     if (depth >= 6) return summary;
     for (const key of summaryFields) {
@@ -351,10 +356,21 @@ export function boundProviderEventForLogging(event: unknown): unknown {
   let remainingCharacters = MAX_RECORD_CHARACTERS;
   let remainingFields = MAX_RECORD_FIELDS;
   const ancestors = new WeakSet<object>();
+  // Some protocols duplicate arguments in raw JSON, diagnostics and nested snapshots.
+  // Discard the whole frame, including anonymous tool input fragments.
+  let sensitive = false;
   const fits = (value: unknown, depth: number): boolean => {
     if (typeof value === "string") {
       remainingCharacters -= value.length;
-      return remainingCharacters >= 0;
+      if (remainingCharacters < 0) return false;
+      if (
+        value.includes("request_secret") ||
+        value === "input_json_delta" ||
+        value === "toolcall_delta" ||
+        value === "tool-input-delta"
+      )
+        sensitive = true;
+      return !sensitive;
     }
     if (typeof value !== "object" || value === null) return true;
     if (depth > MAX_RECORD_DEPTH || ancestors.has(value)) return false;
@@ -362,14 +378,25 @@ export function boundProviderEventForLogging(event: unknown): unknown {
     ancestors.add(value);
     for (const key in value) {
       if (!Object.hasOwn(value, key)) continue;
+      const nested = Reflect.get(value, key);
+      if (
+        key === "partial_json" ||
+        key === "argsTextDelta" ||
+        (key === "rawInput" && Reflect.get(value, "sessionUpdate") === "tool_call_update") ||
+        (key === "value" && "label" in value && "reason" in value) ||
+        (key === "arguments" &&
+          !("name" in value) &&
+          !("tool" in value) &&
+          typeof nested === "object" &&
+          nested !== null &&
+          "value" in nested)
+      ) {
+        sensitive = true;
+        return false;
+      }
       remainingFields -= 1;
       remainingCharacters -= key.length;
-      if (
-        remainingFields < 0 ||
-        remainingCharacters < 0 ||
-        !fits(Reflect.get(value, key), depth + 1)
-      )
-        return false;
+      if (remainingFields < 0 || remainingCharacters < 0 || !fits(nested, depth + 1)) return false;
     }
     ancestors.delete(value);
     return true;
@@ -377,7 +404,7 @@ export function boundProviderEventForLogging(event: unknown): unknown {
   try {
     if (fits(event, 0)) return event;
   } catch {}
-  return summarizeProviderEvent(event);
+  return sensitive ? REDACTED : summarizeProviderEvent(event);
 }
 
 const writeBatchedMessages = Effect.fnUntraced(function* (

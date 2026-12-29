@@ -244,6 +244,7 @@ import {
   boundProviderEventForLogging,
   shouldPersistProviderEvent,
 } from "../../provider/EventNdjsonLogger.ts";
+import { isSecretToolCall, REDACTED } from "../../provider/secretToolRecording.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import {
   claudeRateLimitEventToUpdate,
@@ -14408,12 +14409,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const requestKind = providerRequestKindFromClaudeTool(toolName);
           // The user approves the command itself; Claude's title and description only summarize it.
           const command = inputRecordValue(nativeToolInput, "command");
-          const prompt =
-            (typeof command === "string" && command.trim() !== "" ? command : undefined) ??
-            callbackOptions.title ??
-            callbackOptions.description ??
-            callbackOptions.decisionReason ??
-            summarizeClaudeToolRequest(toolName, nativeToolInput);
+          const secret = isSecretToolCall(toolName, toolInput);
+          const prompt = secret
+            ? `request_secret: ${REDACTED}`
+            : ((typeof command === "string" && command.trim() !== "" ? command : undefined) ??
+              callbackOptions.title ??
+              callbackOptions.description ??
+              callbackOptions.decisionReason ??
+              summarizeClaudeToolRequest(toolName, nativeToolInput));
           const artifacts = yield* buildApprovalRequestArtifacts({
             context,
             nativeItemId: nativeRequestId,
@@ -14423,7 +14426,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             presentation: claudeApprovalPresentation({
               permissionMode: context.queryPolicy.permissionMode,
               prompt,
-              callbackOptions,
+              callbackOptions: secret
+                ? { ...callbackOptions, decisionReason: REDACTED }
+                : callbackOptions,
             }),
           });
           const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
