@@ -75,6 +75,7 @@ const Dependency = Schema.Union([
   }),
   Schema.Struct({ kind: Schema.Literal("task"), taskId: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("approval"), requestId: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("time"), dueAt: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("access"), ref: Schema.NonEmptyString }),
   Schema.Struct({
     kind: Schema.Literals(["pull_request", "pull_request_merge"]),
@@ -115,7 +116,8 @@ export const OwnerWorkToolkit = Toolkit.make(
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_work_list", {
     ...shared,
-    description: "Full list. compact omits next steps.",
+    description:
+      "Stalled: only close with proof, never restart without user resume. compact omits next steps.",
     parameters: Schema.Struct({ compact: Schema.optional(Schema.Boolean) }),
     success: Schema.Struct({ open: Schema.Array(Schema.Union([WorkItemView, CompactItem])) }),
   })
@@ -162,7 +164,8 @@ export const OwnerWorkToolkit = Toolkit.make(
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("task_blocked", {
     ...shared,
-    description: "Park item/task. Watch PRs first. User steps need itemId.",
+    description:
+      "Park item/task. time needs future ISO dueAt with offset. Watch PRs first. User steps need itemId.",
     parameters: Schema.Struct({
       itemId: Schema.optional(ItemId),
       task: Schema.optional(

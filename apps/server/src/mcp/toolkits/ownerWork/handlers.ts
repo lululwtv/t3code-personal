@@ -81,7 +81,9 @@ const itemView = (item: WorkItem) => ({
 const compactItem = (item: WorkItem) => ({ ...itemView(item), seq: item.seq });
 
 const openItems = (state: OwnerWorkState) =>
-  state.items.filter(isOpen).toSorted((a, b) => a.seq - b.seq);
+  state.items
+    .filter((item) => isOpen(item) || item.status === "stalled")
+    .toSorted((a, b) => a.seq - b.seq);
 
 const open = (state: OwnerWorkState) =>
   openItems(state).map((item) => ({

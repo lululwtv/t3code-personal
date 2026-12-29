@@ -124,6 +124,29 @@ describe("blocked completion", () => {
     assert.equal(done.next?.itemId, id("b"));
     assert.isTrue(ok(responseSettled(done.state, answer)).duplicate);
   });
+  it("keeps long timed waits parked and honors holds at the deadline", () => {
+    const dueAt = "1970-01-05T00:00:00.000Z";
+    const time = { kind: "time", dueAt } as const;
+    const waiting = ok(blockTask(opened, { ...input, dependency: time })).state;
+    const aged = {
+      ...waiting,
+      items: waiting.items.map((item) => ({ ...item, blockedSince: "1970-01-01T00:00:00.000Z" })),
+    };
+    assert.isTrue(ok(expireBlocked(aged, Date.parse(dueAt))).duplicate);
+    const control = (state: OwnerWorkState, action: "pause" | "cancel" | "resume") =>
+      ok(holdTask(state, { ...input, actor: user, action }));
+    const due = (state: OwnerWorkState) =>
+      ok(dependencyResolved(state, { actor: system, dependency: time }));
+    assert.isTrue(due(control(waiting, "cancel").state).duplicate);
+    const paused = control(waiting, "pause").state;
+    assert.equal(status(control(paused, "resume").state, "a"), "blocked");
+    const held = due(paused);
+    assert.isNull(held.next);
+    assert.equal(status(held.state, "a"), "paused");
+    const resumed = control(held.state, "resume");
+    assert.equal(resumed.next?.itemId, input.itemId);
+    assert.isTrue(due(resumed.state).duplicate);
+  });
   it("respects holds, cancellation and pending approval", () => {
     for (const action of ["pause", "cancel"] as const) {
       const held = ok(holdTask(blocked, { ...input, actor: user, action })).state;
@@ -133,6 +156,11 @@ describe("blocked completion", () => {
       blockTask(opened, { ...input, dependency: { kind: "approval", requestId: "release" } }),
     ).state;
     assert.isFalse(taskCompleted(approval, complete).ok);
+    const expired = {
+      ...approval,
+      items: approval.items.map((item) => ({ ...item, status: "stalled" as const })),
+    };
+    assert.deepEqual(taskCompleted(expired, complete), { ok: false, reason: "pending_approval" });
   });
 });
 

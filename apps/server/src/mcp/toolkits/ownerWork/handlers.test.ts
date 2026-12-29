@@ -28,6 +28,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -39,6 +40,7 @@ import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as OwnerWorkIngress from "../../../orchestration-v2/OwnerWorkIngress.ts";
+import * as Scheduler from "../../../scheduling/Scheduler.ts";
 import * as OwnerWorkLoop from "../../../orchestration-v2/OwnerWorkLoop.ts";
 import * as OwnerWorkStore from "../../../orchestration-v2/OwnerWorkStore.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
@@ -505,7 +507,13 @@ const serverLayer = (fixture: Fixture, dbPath: string, loop: "service" | "runtim
   );
   const ownerWork = (loop === "runtime" ? OwnerWorkLoop.layer : OwnerWorkLoop.layerService).pipe(
     Layer.provide(
-      Layer.mergeAll(store, fixture.threads, fixture.orchestrator, fixture.projections),
+      Layer.mergeAll(
+        Scheduler.layer,
+        store,
+        fixture.threads,
+        fixture.orchestrator,
+        fixture.projections,
+      ),
     ),
   );
   return Layer.mergeAll(
@@ -822,6 +830,85 @@ describe("delivery loops through owner MCP tools", () => {
             assert.equal(yield* statusOf(OWNER, item("b")), "active");
             assert.equal(yield* statusOf(OWNER, item("c")), "ready");
             assert.equal(fixture.turns.filter((id) => id === "command:b").length, 1);
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        }),
+      ),
+  );
+
+  it.effect("parks timed work until its deadline and wakes once after downtime", () =>
+    withTempDb((dbPath) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture;
+        yield* Effect.gen(function* () {
+          structured(yield* send("a", "Timed work"));
+          structured(yield* send("b", "Next work"));
+          const block = (dueAt: string) =>
+            call(OWNER, "task_blocked", { itemId, dependency: { kind: "time", dueAt } });
+          for (const invalid of ["1970-01-01T00:00:00Z", "2099-02-30T00:00Z", "2099-01-01T00:00"]) {
+            assert.include(errorText(yield* block(invalid)), "future ISO");
+          }
+          const result = structured(yield* block("1970-01-01T08:01:00+08:00"));
+          assert.equal(result.started?.id, item("b"));
+          assert.equal(
+            structured<WorkList>(yield* call(OWNER, "t3_work_list")).open[0]?.waitsOn,
+            "time:1970-01-01T00:01:00.000Z",
+          );
+          yield* awaitSent(2);
+          structured(
+            yield* call(OWNER, "task_completed", {
+              itemId: item("b"),
+              evidence: "CI green at abc",
+            }),
+          );
+          yield* TestClock.adjust("55 seconds");
+          assert.equal(yield* statusOf(OWNER, itemId), "blocked");
+          assert.isEmpty(ownerDispatches(fixture));
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+        yield* TestClock.adjust("10 seconds");
+        yield* Effect.gen(function* () {
+          yield* awaitSent(3);
+          yield* TestClock.adjust("10 seconds");
+          assert.lengthOf(ownerDispatches(fixture), 1);
+          assert.equal(
+            structured(
+              yield* call(OWNER, "task_completed", { itemId, evidence: "CI green at abc" }),
+            ).changed.status,
+            "completed",
+          );
+        }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
+      }),
+    ),
+  );
+
+  it.live(
+    "lists and closes a previously stalled item only with owner proof, leaving current work alone",
+    () =>
+      withTempDb((dbPath) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeFixture;
+          yield* Effect.gen(function* () {
+            const store = yield* OwnerWorkStore.OwnerWorkStore;
+            yield* store.apply(OWNER, stalledAssignment);
+          }).pipe(Effect.provide(serverLayer(fixture, dbPath, "service")));
+          yield* Effect.gen(function* () {
+            structured(yield* send("b", "New work"));
+            const list = structured<WorkList>(yield* call(OWNER, "t3_work_list"));
+            assert.equal(list.open.find((row) => row.id === itemId)?.status, "stalled");
+            const complete = (thread: ThreadId, evidence: string) =>
+              call(thread, "task_completed", { itemId, evidence });
+            assert.isTrue((yield* complete(PEER, "CI green at abc")).isError);
+            assert.isTrue((yield* complete(OWNER, "unverified")).isError);
+            assert.isTrue(
+              (yield* call(OWNER, "task_blocked", {
+                itemId,
+                dependency: { kind: "user", reason: "resume" },
+              })).isError,
+            );
+            assert.equal(
+              structured(yield* complete(OWNER, "CI green at abc")).changed.status,
+              "completed",
+            );
+            assert.equal(yield* statusOf(OWNER, item("b")), "active");
           }).pipe(Effect.provide(serverLayer(fixture, dbPath, "runtime")));
         }),
       ),

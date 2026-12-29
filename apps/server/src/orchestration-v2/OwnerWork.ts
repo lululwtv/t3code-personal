@@ -22,6 +22,7 @@ export type WorkDependency =
   | { readonly kind: "task"; readonly taskId: string }
   | { readonly kind: "approval"; readonly requestId: string }
   | { readonly kind: "user"; readonly reason: string }
+  | { readonly kind: "time"; readonly dueAt: string }
   | { readonly kind: "access"; readonly ref: string };
 
 export type WorkItemStatus =
@@ -180,6 +181,8 @@ export const dependencyKey = (dependency: WorkDependency): string => {
       return `approval:${dependency.requestId}`;
     case "user":
       return `user:${dependency.reason}`;
+    case "time":
+      return `time:${dependency.dueAt}`;
     case "access":
       return `access:${dependency.ref}`;
   }
@@ -698,7 +701,8 @@ const finish = (
     }).items,
     dispatches: cancelDispatches(state.dispatches, new Set([item.id])),
   };
-  if (isDeferredWork(item) || hasParkedQueue(completed)) return changed(completed);
+  if (item.status === "stalled" || isDeferredWork(item) || hasParkedQueue(completed))
+    return changed(completed);
   return advanceQueue(completed);
 };
 
@@ -726,7 +730,8 @@ function advanceQueue(completed: OwnerWorkState) {
 }
 
 const canComplete = (state: OwnerWorkState, item: WorkItem) =>
-  (item.status === "blocked" && item.dependency?.kind !== "approval") ||
+  ((item.status === "blocked" || item.status === "stalled") &&
+    item.dependency?.kind !== "approval") ||
   (item.status === "active" && (isDeferredWork(item) || currentItem(state)?.id === item.id));
 
 /** Shortest claim matched against a receipt or answer; shorter text matches too easily. */
@@ -756,7 +761,10 @@ export function taskCompleted(
   if (item.status === "paused") return { ok: false, reason: "held" };
   if (item.status === "cancelled" || item.status === "superseded")
     return { ok: false, reason: "closed" };
-  if (item.status === "blocked" && item.dependency?.kind === "approval")
+  if (
+    (item.status === "blocked" || item.status === "stalled") &&
+    item.dependency?.kind === "approval"
+  )
     return { ok: false, reason: "pending_approval" };
   if (!canComplete(state, item)) return { ok: false, reason: "not_active" };
   const blocker = loopCompletionBlocker(item);
@@ -885,7 +893,8 @@ export function blockTask(
     }).items,
     dispatches: cancelDispatches(state.dispatches, new Set([item.id])),
   };
-  return input.dependency.kind === "user" && currentItem(state)?.id === item.id
+  return (input.dependency.kind === "user" || input.dependency.kind === "time") &&
+    currentItem(state)?.id === item.id
     ? advanceQueue(blocked)
     : changed(blocked);
 }
@@ -894,6 +903,7 @@ export function expireBlocked(state: OwnerWorkState, now: number): WorkResult {
   const items = state.items.map((item) =>
     item.status === "blocked" &&
     item.dependency?.kind !== "user" &&
+    item.dependency?.kind !== "time" &&
     item.blockedSince &&
     now - Date.parse(item.blockedSince) > 72 * 3600_000
       ? { ...item, status: "stalled" as const }
@@ -1233,7 +1243,7 @@ export function ownerWorkCheckpoint(state: OwnerWorkState): string {
     "Durable open work for this chat (owner work loop). Only `task_completed` with evidence finishes an item; `task_blocked` parks it on an exact dependency. Only the user can pause, cancel or resume.",
     ...(stalled.length > 0
       ? [
-          "Previous work is parked after its run ended. Do not continue or repeat it unless the user explicitly resumes it.",
+          "Stalled work may only be closed with proof of work already done. Do not continue or repeat it unless the user explicitly resumes it.",
         ]
       : []),
     ...open.map((item) =>

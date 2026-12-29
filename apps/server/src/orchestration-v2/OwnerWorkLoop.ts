@@ -1,6 +1,7 @@
 import type { OwnerQueueAction } from "@t3tools/contracts";
 import {
   CommandId,
+  ScheduledTaskOnceSchedule,
   isDelegatedAppThread,
   RuntimeRequestId,
   type OrchestrationV2RuntimeRequest,
@@ -22,6 +23,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as Scheduler from "../scheduling/Scheduler.ts";
 import { writeHeldPendingAttachments } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -253,6 +255,8 @@ export class OwnerWorkLoopError extends Schema.TaggedError<OwnerWorkLoopError>()
   "OwnerWorkLoopError",
   { message: Schema.String },
 ) {}
+
+const isDeadline = Schema.is(ScheduledTaskOnceSchedule.fields.runAt);
 
 const toLoopError = (cause: unknown) =>
   new OwnerWorkLoopError({ message: cause instanceof Error ? cause.message : String(cause) });
@@ -903,7 +907,9 @@ const make = Effect.gen(function* () {
     store.resolveDependency(dependency, { kind: "system" }, owner).pipe(
       Effect.flatMap((results) => Effect.forEach(results, deliverNext, { discard: true })),
       Effect.catchCause((cause) =>
-        Effect.logWarning("Owner work dependency wake failed", { dependency, cause }),
+        Effect.logWarning("Owner work dependency wake failed", { dependency, cause }).pipe(
+          Effect.andThen(dependency.kind === "time" ? store.dueHint.invalidate : Effect.void),
+        ),
       ),
     );
 
@@ -1001,6 +1007,19 @@ const make = Effect.gen(function* () {
     owner: ThreadId,
     dependency: BlockDependency,
   ) {
+    if (dependency.kind === "time") {
+      if (
+        !isDeadline(dependency.dueAt) ||
+        Date.parse(dependency.dueAt) <= DateTime.toEpochMillis(yield* DateTime.now)
+      )
+        return yield* new OwnerWorkLoopError({
+          message: "Use a future ISO date and time with an offset for dueAt.",
+        });
+      return {
+        kind: "time" as const,
+        dueAt: DateTime.formatIso(DateTime.makeUnsafe(dependency.dueAt)),
+      };
+    }
     if (dependency.kind === "task") {
       const records = Option.isNone(projections)
         ? undefined
@@ -1445,7 +1464,7 @@ const make = Effect.gen(function* () {
             })
           : blockTask(state, { itemId: itemId!, actor: { kind: "owner" }, dependency }),
       );
-      if (result.ok && dependency.kind !== "user")
+      if (result.ok && dependency.kind !== "user" && dependency.kind !== "time")
         yield* reconcileDependency(input.callerThreadId, dependency);
       return result;
     }),
@@ -1824,6 +1843,7 @@ export const layer = Layer.effect(
     } = yield* make;
     const engine = yield* Orchestrator.OrchestratorV2;
     const roadmap = yield* OwnerWorkStore.OwnerWorkStore;
+    const scheduler = yield* Scheduler.Scheduler;
     yield* reconcileFollowUps;
     const recoverStartup = yield* snapshotStartupRecovery;
     yield* forkParked(
@@ -1854,6 +1874,21 @@ export const layer = Layer.effect(
           );
         }
         return dependency === null ? Effect.void : resolve(dependency, event.threadId);
+      }),
+    );
+    yield* scheduler.register(
+      "owner-work",
+      Effect.gen(function* () {
+        const now = DateTime.toEpochMillis(yield* DateTime.now);
+        const due = roadmap.dueHint;
+        if (yield* due.isIdle(now)) return;
+        const version = yield* due.version;
+        for (const { dueAt } of yield* roadmap.timedWaits) {
+          const at = Date.parse(dueAt);
+          if (at > now) return yield* due.record(version, at, now);
+          yield* resolve({ kind: "time", dueAt });
+        }
+        yield* due.record(version, Infinity, now);
       }),
     );
     yield* forkParked(

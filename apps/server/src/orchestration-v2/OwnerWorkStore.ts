@@ -18,6 +18,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
+import * as DueHint from "../scheduling/DueHint.ts";
 import { PersistenceDecodeError, PersistenceSqlError } from "../persistence/Errors.ts";
 import {
   CI_POLL_LIMIT,
@@ -102,6 +103,7 @@ const DependencyJson = Schema.fromJsonString(
     Schema.Struct({ kind: Schema.Literal("task"), taskId: Schema.String }),
     Schema.Struct({ kind: Schema.Literal("approval"), requestId: Schema.String }),
     Schema.Struct({ kind: Schema.Literal("user"), reason: Schema.String }),
+    Schema.Struct({ kind: Schema.Literal("time"), dueAt: Schema.String }),
     Schema.Struct({ kind: Schema.Literal("access"), ref: Schema.String }),
   ]),
 );
@@ -272,6 +274,8 @@ export class OwnerWorkStore extends Context.Service<
       actor: WorkActor,
       owner?: string,
     ) => Effect.Effect<ReadonlyArray<WorkResult>, PersistenceSqlError | PersistenceDecodeError>;
+    readonly dueHint: ReturnType<typeof DueHint.make>;
+    readonly timedWaits: Effect.Effect<ReadonlyArray<{ dueAt: string }>, PersistenceSqlError>;
     /** Startup reconciliation: each owner's exact waits, to check against projections. */
     readonly blockedDependencies: () => Effect.Effect<
       ReadonlyArray<{ readonly ownerThreadId: string; readonly dependency: WorkDependency }>,
@@ -310,6 +314,7 @@ export class OwnerWorkStore extends Context.Service<
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const dueHint = DueHint.make();
   const committed = yield* PubSub.unbounded<string>();
   const publish = (results: ReadonlyArray<StoreResult>, owners: ReadonlyArray<string>) =>
     results.some((result) => result.ok && !result.duplicate)
@@ -398,6 +403,8 @@ const make = Effect.gen(function* () {
                     excluded.pending_run_id, excluded.revision)
         `;
       const prior = previousItems.get(item.id);
+      if (item.dependency?.kind === "time" && prior?.dependency !== item.dependency)
+        yield* sql.afterCommit(dueHint.invalidate);
       if (item.loop && !prior?.loopUnreadable && prior?.loop !== item.loop) {
         const json = yield* encodeLoop(item.loop);
         yield* sql`
@@ -839,6 +846,17 @@ const make = Effect.gen(function* () {
         return results;
       },
     ),
+    dueHint,
+    timedWaits: sql<{ dueAt: string }>`
+      SELECT DISTINCT substr(dependency_key, 6) AS dueAt FROM owner_work_items
+      WHERE dependency_key GLOB 'time:*'
+        AND (status = 'blocked' OR (status = 'paused' AND held_status = 'blocked'))
+      ORDER BY dueAt
+    `.pipe(
+      Effect.mapError(
+        (cause) => new PersistenceSqlError({ operation: "timedOwnerWorkDependencies", cause }),
+      ),
+    ),
     blockedDependencies: Effect.fn("OwnerWorkStore.blockedDependencies")(function* () {
       const rows = yield* sql<{
         readonly owner_thread_id: string;
@@ -846,7 +864,7 @@ const make = Effect.gen(function* () {
       }>`
         SELECT owner_thread_id, dependency_json FROM owner_work_items
         WHERE (status = 'blocked' OR (status = 'paused' AND held_status = 'blocked'))
-          AND dependency_json IS NOT NULL AND dependency_key NOT LIKE 'user:%'
+          AND dependency_json IS NOT NULL AND dependency_key NOT LIKE 'user:%' AND dependency_key NOT GLOB 'time:*'
       `.pipe(Effect.mapError(sqlError("blockedOwnerWorkDependencies")));
       return yield* Effect.forEach(rows, (row) =>
         decodeDependency(row.dependency_json).pipe(
@@ -861,7 +879,7 @@ const make = Effect.gen(function* () {
         readonly pending_run_id: string;
       }>`
         SELECT owner_thread_id, pending_run_id FROM owner_work_items
-        WHERE status IN ('active', 'blocked') AND pending_run_id IS NOT NULL
+        WHERE status IN ('active', 'blocked', 'stalled') AND pending_run_id IS NOT NULL
         ORDER BY owner_thread_id, seq
       `.pipe(
         Effect.mapError(
